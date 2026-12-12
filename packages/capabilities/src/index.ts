@@ -58,7 +58,6 @@ export interface CapabilityEnv extends AudioEnv {
   MOTIONSHOT_TTS_MODEL?: string
   MOTIONSHOT_TTS_VOICE?: string
   MOTIONSHOT_OPENAI_TTS_KEY?: string
-  MOTIONSHOT_MINIMAX_KEY?: string
   MOTIONSHOT_MIMO_KEY?: string
   MOTIONSHOT_VOLCENGINE_KEY?: string
   /** 语音回查(可选):OpenAI 兼容 /audio/transcriptions */

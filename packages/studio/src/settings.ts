@@ -22,11 +22,23 @@ export interface SettingGroup {
 export const SETTING_GROUPS: SettingGroup[] = [
   {
     title: '模型',
-    note: '任意 OpenAI 兼容的 chat/completions 接口。密钥与模型名一起填才生效;留空密钥表示不改动。',
+    note: '任意 OpenAI 兼容的 chat/completions 接口。密钥与模型名一起填才生效;留空密钥表示不改动。要用多家入口,在 .env 里加 MOTIONSHOT_LLM_PROVIDER_<ID>_BASE_URL / _KEY / _MODELS(逗号分隔模型名),之后在输入框上方的菜单里只挑模型,路由自动走对应入口。',
     fields: [
       { key: 'MOTIONSHOT_LLM_BASE_URL', label: '接口地址', placeholder: 'https://api.openai.com/v1' },
       { key: 'MOTIONSHOT_LLM_KEY', label: '密钥', secret: true },
       { key: 'MOTIONSHOT_LLM_MODEL', label: '模型名', placeholder: 'gpt-4o' },
+      {
+        key: 'MOTIONSHOT_LLM_REASONING_EFFORT',
+        label: '思考强度',
+        options: [
+          { value: '', label: '不指定(跟随网关,多数推理模型默认最高档)' },
+          { value: 'low', label: 'low · 最快最省' },
+          { value: 'medium', label: 'medium · 日常够用' },
+          { value: 'high', label: 'high' },
+          { value: 'xhigh', label: 'xhigh' },
+          { value: 'max', label: 'max · 最充分最慢' },
+        ],
+      },
     ],
   },
   {
@@ -59,8 +71,11 @@ export const SETTING_GROUPS: SettingGroup[] = [
   },
   {
     title: '配乐 / 音效(可选)',
-    note: '缺省用本地采样包或代码合成,不需要密钥。生成式来源按次计费,只在 agent 点名时用:ElevenLabs(复用旁白密钥)、Stable Audio、Suno(第三方线路,无官方 API)、fal、Replicate;Freesound、Jamendo 用来找现成素材,许可与作者会写进 credits。',
+    note: '缺省用本地采样包或代码合成,不需要密钥。生成式来源按次计费,只在 agent 点名时用:ElevenLabs(复用旁白密钥)、MiniMax(复用旁白密钥,也可以单填音乐密钥)、Stable Audio、Suno(第三方线路,无官方 API)、fal、Replicate;Freesound、Jamendo 用来找现成素材,许可与作者会写进 credits。',
     fields: [
+      { key: 'MOTIONSHOT_MINIMAX_MUSIC_KEY', label: 'MiniMax 音乐密钥', secret: true, placeholder: '留空则用上面的 MiniMax 旁白密钥' },
+      { key: 'MOTIONSHOT_MINIMAX_MUSIC_BASE_URL', label: 'MiniMax 音乐地址', placeholder: '缺省 https://api.minimax.io/v1(国内密钥用 https://api.minimax.cn/v1)' },
+      { key: 'MOTIONSHOT_MINIMAX_MUSIC_MODEL', label: 'MiniMax 音乐模型', placeholder: 'music-3.0' },
       { key: 'MOTIONSHOT_SUNO_KEY', label: 'Suno 密钥(第三方)', secret: true },
       { key: 'MOTIONSHOT_SUNO_BASE_URL', label: 'Suno 渠道地址', placeholder: 'https://api.kunavo.com/v1' },
       { key: 'MOTIONSHOT_SUNO_MODEL', label: 'Suno 模型', placeholder: 'suno-v5-5' },
@@ -144,10 +159,11 @@ export function formatEnvValue(key: string, value: string): string {
 
 /**
  * 校验并整理表单提交的值:只认设置里的键,两端空白去掉,接口地址必须是 http(s) 地址。
- * 模型这一项按"提交的 + 现有的"合起来看:密钥与模型名要一起有,要么都不配(没有模型就只能浏览)。
+ * 模型这一项按"提交的 + 现有的"合起来看:要么密钥与模型名都有,要么都没有(没有模型就只能浏览)。
+ * 密钥也可以来自别的入口(MOTIONSHOT_LLM_PROVIDER_<ID>_KEY),所以把 env 一起传进来判断。
  * 返回可直接写进 .env 的键值。
  */
-export function validateSettings(input: unknown, current: Record<string, string> = {}): Record<string, string> {
+export function validateSettings(input: unknown, current: Record<string, string> = {}, env: Record<string, string | undefined> = {}): Record<string, string> {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw new SettingsError('需要 values 对象')
   const values: Record<string, string> = {}
   for (const [key, raw] of Object.entries(input as Record<string, unknown>)) {
@@ -168,7 +184,10 @@ export function validateSettings(input: unknown, current: Record<string, string>
   }
   const key = values.MOTIONSHOT_LLM_KEY ?? current.MOTIONSHOT_LLM_KEY ?? ''
   const model = values.MOTIONSHOT_LLM_MODEL ?? current.MOTIONSHOT_LLM_MODEL ?? ''
-  if ((key === '') !== (model === '')) throw new SettingsError('模型的密钥与模型名要一起填')
+  // 别的入口配了密钥时,模型名可以单独存在:它走那一家的地址与密钥
+  const otherKey = Object.entries(env).some(([name, value]) => /^MOTIONSHOT_LLM_PROVIDER_[A-Z0-9]+_KEY$/.test(name) && Boolean(value?.trim()))
+  if (model !== '' && key === '' && !otherKey) throw new SettingsError('模型的密钥与模型名要一起填')
+  if (model === '' && key !== '') throw new SettingsError('模型的密钥与模型名要一起填')
   return values
 }
 

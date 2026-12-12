@@ -618,12 +618,12 @@ function initHome() {
 
 // ───────── 工作区页:片子为主,规划对照,共同约束 ─────────
 const WS_FIELDS = [
-  ['背景', 'background'],
-  ['意图', 'intent'],
-  ['目标', 'goals'],
-  ['受众', 'audience'],
-  ['平台', 'platform'],
-  ['风格', 'style'],
+  ['背景', 'background', '这个系列为什么值得做'],
+  ['意图', 'intent', '想让人记住什么'],
+  ['目标', 'goals', '看完之后能做什么'],
+  ['受众', 'audience', '主要讲给谁听'],
+  ['平台', 'platform', '发在哪个平台'],
+  ['风格', 'style', '画面与语气的气质'],
 ]
 
 /** 规划的总述:几部、合计多长 */
@@ -643,7 +643,9 @@ function renderWorkspace() {
   const rows = plan?.films ?? []
   // 用户在工作台手改过的字段:agent 不再覆盖,这里标出来
   const human = new Set(st.humanFields ?? [])
-  const fields = WS_FIELDS.map(([label, key]) => [label, key, Array.isArray(st[key]) ? st[key].join('；') : st[key]])
+  const fields = WS_FIELDS.map(([label, key, hint]) => [label, key, Array.isArray(st[key]) ? st[key].join('；') : st[key], hint])
+  /** 共同约束定了几项:标题下的进度条与项目卡上的「设定 x/6」都看它 */
+  const filled = fields.filter(([, , value]) => String(value ?? '').trim()).length
   // 规划行对上已经开出来的片子:卡片直接打开它,不再重复开
   const filmByTitle = new Map(films.map((film) => [film.title, film]))
   const firstRow = rows[0]
@@ -656,42 +658,59 @@ function renderWorkspace() {
   const primary = firstRow
     ? `<button class="btn btn-dark btn-compact" data-plan-start="0" title="按第一集直接开工,不用再打一遍">${ic('i-play')}开始第一片</button>`
     : `<button class="btn btn-dark btn-compact" data-plan-edit>${ic('i-book')}写规划</button>`
+  /** 小节的序号:像一份项目档案,01 / 02 / 03 顺着读下来 */
+  let sectionIndex = 0
+  const sectionHead = (title, small = '', action = '') =>
+    `<header class="wsp-sec-head"><span class="wsp-sec-no" aria-hidden="true">${String(++sectionIndex).padStart(2, '0')}</span><h2>${title}${small ? `<small>${small}</small>` : ''}</h2>${action}</header>`
   box.innerHTML = `
     <div class="wsp-progress" aria-hidden="true"><i id="wspProgress"></i></div>
     <div class="wsp">
       <header class="wsp-masthead">
-        <div class="wsp-eyebrow">
-          <span class="wsp-kicker">系列项目</span>
-          ${counts.map((text) => `<span class="wsp-dot" aria-hidden="true"></span><span>${text}</span>`).join('')}
-        </div>
-        <div class="wsp-masthead-main">
-          <div class="wsp-titleblock">
-            <h1>${esc(st.title ?? st.name)}</h1>
-            <p class="wsp-desc">${esc(st.description || '还没定一句话。先在右边聊聊:这个项目要做什么、给谁看、什么调性。')}</p>
+        <div class="wsp-masthead-top">
+          <div class="wsp-eyebrow">
+            <span class="wsp-kicker">系列项目</span>
+            ${counts.map((text) => `<span class="wsp-dot" aria-hidden="true"></span><span>${text}</span>`).join('')}
           </div>
-          ${st.coverUrl ? `<span class="wsp-cover"><img src="${esc(st.coverUrl)}" alt=""></span>` : ''}
           <div class="wsp-actions">
             <button class="btn btn-compact" data-edit>编辑设定</button>
             ${films.length ? '' : `<button class="btn btn-compact" data-add title="开一部空片,内容由你来定">${ic('i-plus')}加一部</button>${primary}`}
           </div>
         </div>
-        ${meta.length ? `<div class="wsp-meta">${meta.map(([label, value, full]) => `<span title="${esc(full)}"><i>${label}</i>${esc(value)}</span>`).join('')}</div>` : ''}
+        <div class="wsp-masthead-main">
+          <div class="wsp-titleblock">
+            <h1>${esc(st.title ?? st.name)}</h1>
+            <p class="wsp-desc${st.description ? '' : ' empty'}">${esc(st.description || '还没定一句话。先在右边聊聊:这个项目要做什么、给谁看、什么调性。')}</p>
+          </div>
+          ${st.coverUrl ? `<span class="wsp-cover"><img src="${esc(st.coverUrl)}" alt=""></span>` : ''}
+        </div>
+        <div class="wsp-mastfoot">
+          ${meta.length
+            ? `<div class="wsp-meta">${meta.map(([label, value, full]) => `<span title="${esc(full)}"><i>${label}</i>${esc(value)}</span>`).join('')}</div>`
+            : '<span class="wsp-meta-hint">平台、风格、受众定了之后会摆在这里</span>'}
+          <span class="wsp-complete" title="每聊定一项共同约束,这里就填上一格">
+            <span>设定 <b>${filled}/${WS_FIELDS.length}</b></span>
+            <span class="wsp-complete-bars" aria-hidden="true">${fields.map(([, , value]) => `<i class="${String(value ?? '').trim() ? 'on' : ''}"></i>`).join('')}</span>
+          </span>
+        </div>
         ${st.draft ? '<p class="wsp-draft">这个项目还没保存:聊一句或改一下设定,它才真正建出来;什么都不做就离开,不会留下任何东西。</p>' : ''}
       </header>
       ${films.length ? `<section class="wsp-section">
-        <header class="wsp-sec-head"><h2>片子 <small>${films.length} 部</small></h2><button class="btn btn-compact" data-add>${ic('i-plus')}加一部</button></header>
+        ${sectionHead('片子', `${films.length} 部`, `<button class="btn btn-compact" data-add>${ic('i-plus')}加一部</button>`)}
         <div class="wsp-films">${films.map(filmCardHtml).join('')}</div>
       </section>` : ''}
       <section class="wsp-section">
-        <header class="wsp-sec-head"><h2>剧集规划 <small>${planSum(rows)}</small></h2><button class="btn btn-compact" data-plan-edit>${rows.length ? '改规划' : '写规划'}</button></header>
+        ${sectionHead('剧集规划', planSum(rows), `<button class="btn btn-compact" data-plan-edit>${rows.length ? '改规划' : '写规划'}</button>`)}
         ${plan?.note ? `<p class="wsp-plan-note">${esc(plan.note)}</p>` : ''}
         ${rows.length
           ? `<ol class="wsp-series">${rows.map((row, index) => seriesCardHtml(row, index, filmByTitle.get(row.title))).join('')}</ol>`
-          : '<p class="ws-hint">还没有规划:在右边说一句「帮我规划 15 片,每片讲什么」,agent 会写好;也可以自己点「写规划」。</p>'}
+          : `<div class="wsp-empty">
+              <div class="wsp-empty-strip" aria-hidden="true"><i></i><i></i><i></i></div>
+              <div class="wsp-empty-copy"><b>还没有剧集规划</b><p>在右边说一句「帮我规划 15 片,每片讲什么」,agent 会写好;也可以点右上「写规划」自己排。</p></div>
+            </div>`}
       </section>
       <section class="wsp-section">
-        <header class="wsp-sec-head"><h2>共同约束 <small>这个项目里每部片子都照着做</small></h2></header>
-        <dl class="wsp-fields">${fields.map(([label, key, value]) => `<div class="wsp-field${human.has(key) ? ' human' : ''}"><dt>${label}${human.has(key) ? '<em title="你手改过的字段,agent 不再覆盖">你改过</em>' : ''}</dt><dd${value ? '' : ' class="empty"'}>${value ? esc(value) : '还没聊'}</dd></div>`).join('')}</dl>
+        ${sectionHead('共同约束', '这个项目里每部片子都照着做')}
+        <dl class="wsp-fields">${fields.map(([label, key, value, hint]) => `<div class="wsp-field${human.has(key) ? ' human' : ''}${String(value ?? '').trim() ? '' : ' empty'}"><dt>${label}${human.has(key) ? '<em title="你手改过的字段,agent 不再覆盖">你改过</em>' : ''}</dt><dd>${String(value ?? '').trim() ? esc(value) : `<span class="wsp-todo">待定</span><small>${esc(hint)}</small>`}</dd></div>`).join('')}</dl>
       </section>
     </div>`
   syncWorkspaceProgress()
@@ -3135,15 +3154,20 @@ async function voiceDialog() {
   await load()
 }
 
-// 顶栏:主题(放映室深色 / 纸面浅色)与对话栏收放
+// 主题(放映室深色 / 纸面浅色):顶栏和侧栏各有一个入口,首页只有侧栏
 const THEME_KEY = 'motionshot.theme'
 function applyTheme(theme) {
+  const dark = theme === 'dark'
   document.documentElement.dataset.theme = theme
   localStorage.setItem(THEME_KEY, theme)
-  $('themeBtn').innerHTML = ic(theme === 'dark' ? 'i-sun' : 'i-moon')
+  $('themeBtn').innerHTML = ic(dark ? 'i-sun' : 'i-moon')
+  $('sbTheme').innerHTML = `${ic(dark ? 'i-sun' : 'i-moon', 'ic')}<span>${dark ? '浅色' : '深色'}</span>`
+  $('sbTheme').title = `切换到${dark ? '浅色' : '深色'}`
 }
 applyTheme(localStorage.getItem(THEME_KEY) === 'light' ? 'light' : 'dark')
-$('themeBtn').onclick = () => applyTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark')
+const toggleTheme = () => applyTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark')
+$('themeBtn').onclick = toggleTheme
+$('sbTheme').onclick = toggleTheme
 $('chatToggle').onclick = () => {
   // 宽屏对话栏与主区并排:点一下收起;窄屏它是浮层:点一下展开
   if (window.matchMedia('(max-width: 980px)').matches) app.classList.toggle('chat-open')
@@ -3492,7 +3516,11 @@ function filmHandoffHtml(name) {
 
 /** 确认卡上勾了哪些候选:可以多选,点「确认」一起答复 */
 const askPicked = new Set()
-const askOptions = (pause) => pause.options ?? []
+/** agent 偶尔把整段候选用 <item> 包在一个参数里:这里统一拆开,旧对话里存下的也照样显示 */
+const askOptions = (pause) => [...new Set((pause.options ?? [])
+  .flatMap((option) => String(option).split(/<\/?item[^>]*>|\r?\n/i))
+  .map((option) => option.trim().replace(/^[-*•]\s+/, '').trim())
+  .filter(Boolean))]
 
 /** 确认卡的选项:批准卡是「批准 / 不批准」;提问卡是候选(可多选)+ 确认 + 自己写,没有候选时是确认 + 自己写 */
 function askActionsHtml(pause) {
@@ -3706,8 +3734,8 @@ function syncDraft() {
   if (send) send.disabled = !S.library?.llm || box.value.trim() === ''
 }
 
-/** 模型列表:接口列出来的 + 现在用的;读不到就只留现在用的,菜单里可以直接输入 */
-const models = { list: [], current: '', reason: '', loaded: false, loading: false, failed: false }
+/** 模型列表:各家入口的模型并成一张表;读不到就只留现在用的,菜单里可以直接输入 */
+const models = { list: [], providers: [], current: '', provider: '', reason: '', loaded: false, loading: false, failed: false }
 
 async function loadModels(force = false) {
   if (models.loading || (models.loaded && !models.failed && !force)) return
@@ -3715,11 +3743,14 @@ async function loadModels(force = false) {
   try {
     const data = await api('/api/models')
     models.list = Array.isArray(data.models) ? data.models : []
+    models.providers = Array.isArray(data.providers) ? data.providers.filter((item) => item && Array.isArray(item.models)) : []
     models.current = data.current ?? ''
+    models.provider = data.provider ?? ''
     models.reason = data.reason ?? ''
     models.failed = false
   } catch (error) {
     models.list = []
+    models.providers = []
     models.reason = /没有这个地址/.test(error.message) ? '这台工作台还没有模型列表接口:重启工作台后再试。' : `读不到模型列表:${error.message}`
     models.failed = true
   } finally {
@@ -3727,6 +3758,12 @@ async function loadModels(force = false) {
     models.loading = false
     renderModelPicker()
   }
+}
+
+/** 模型属于哪家入口:同名时优先当前入口,免得两家都列了同一个名字时挑错 */
+function providerOfModel(id) {
+  const hits = models.providers.filter((item) => item.models.includes(id))
+  return hits.find((item) => item.id === models.provider) ?? hits[0] ?? null
 }
 
 function renderModelPicker() {
@@ -3737,7 +3774,8 @@ function renderModelPicker() {
   if (!ready) return closeModelMenu()
   const button = $('modelBtn')
   $('modelName').textContent = models.current || '模型'
-  button.title = models.current ? `当前模型:${models.current}(点一下切换)` : '选择模型'
+  const active = providerOfModel(models.current)
+  button.title = models.current ? `当前模型:${models.current}${active ? `(${active.label})` : ''}(点一下切换)` : '选择模型'
   button.disabled = Boolean(S.streaming)
   if (!models.loaded) void loadModels()
   if (!$('modelMenu').hidden) renderModelList()
@@ -3756,6 +3794,14 @@ function renderModelList() {
     item.className = `model-item${id === models.current ? ' on' : ''}`
     item.setAttribute('role', 'option')
     item.textContent = id
+    // 多家入口时标出这个模型走哪家:名字可能重,用户要看得见路由
+    const provider = providerOfModel(id)
+    if (models.providers.length > 1 && provider) {
+      const tag = document.createElement('span')
+      tag.className = 'model-src'
+      tag.textContent = provider.label
+      item.append(tag)
+    }
     if (id === models.current) item.insertAdjacentHTML('beforeend', ic('i-check'))
     item.onclick = () => void chooseModel(id)
     list.append(item)
@@ -3795,10 +3841,12 @@ async function chooseModel(model) {
   closeModelMenu()
   if (!wanted || wanted === models.current) return
   try {
-    const result = await api('/api/model', { model: wanted })
+    const provider = providerOfModel(wanted)
+    const result = await api('/api/model', provider ? { model: wanted, provider: provider.id } : { model: wanted })
     models.current = result.model ?? wanted
+    if (result.provider) models.provider = result.provider
     if (!models.list.includes(models.current)) models.list = [...models.list, models.current]
-    toast(`已切到 ${models.current}${result.persisted ? '' : '(只在这一启动内有效)'}`)
+    toast(`已切到 ${models.current}${provider ? `(${provider.label})` : ''}${result.persisted ? '' : '(只在这一启动内有效)'}`)
     // 服务端把会话重建了:列表、状态与事件订阅都重来一遍
     await refresh()
     void attach()

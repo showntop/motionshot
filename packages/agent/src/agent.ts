@@ -7,7 +7,8 @@ import { resolve } from 'node:path'
 import { calibrateCharsPerToken, contextViewWithStats, projectForModel, type FoldState } from './context.js'
 import { ConversationShard, pauseTool, plainUserText, readRounds, readUsage, rebuild, toolLine, type ConversationView, type EventType, type ShardLine } from './conversation.js'
 import { SpanLog, type SpanHandle } from './otel.js'
-import { createOpenAILLM, countImageMessages, hydrateImages, pruneImages, visionMessage, IMAGE_CAPTION, LLMTimeoutError, type LLM, type LLMMessage } from './llm.js'
+import { countImageMessages, hydrateImages, pruneImages, visionMessage, IMAGE_CAPTION, LLMTimeoutError, type LLM, type LLMMessage } from './llm.js'
+import { llmFromProviders } from './providers.js'
 import { resetReferenceReads } from './reference.js'
 import { lemoPackInfo, listReferences, type ReferenceOptions } from '@motionshot/guides'
 import { type CheckpointDecision, type PlanOption, type StyleOption } from '@motionshot/protocol'
@@ -926,23 +927,9 @@ export class Agent {
   }
 }
 
-/** 从环境变量装配 LLM(任意 OpenAI 兼容接口);密钥或模型名没配齐返回 null */
+/** 从环境变量装配 LLM:模型名决定走哪家入口(见 providers.ts);一个入口都没配齐返回 null */
 export function llmFromEnv(env: Record<string, string | undefined> = process.env): LLM | null {
-  const apiKey = env.MOTIONSHOT_LLM_KEY?.trim()
-  const model = env.MOTIONSHOT_LLM_MODEL?.trim()
-  if (!apiKey || !model) return null
-  const baseUrl = env.MOTIONSHOT_LLM_BASE_URL?.trim()
-  const timeout = Number(env.MOTIONSHOT_LLM_TIMEOUT_MS)
-  const retries = Number(env.MOTIONSHOT_LLM_RETRIES)
-  const promptCache = env.MOTIONSHOT_LLM_PROMPT_CACHE?.trim().toLowerCase()
-  return createOpenAILLM({
-    apiKey,
-    model,
-    ...(baseUrl ? { baseUrl } : {}),
-    ...(Number.isFinite(timeout) && timeout > 0 ? { timeoutMs: timeout } : {}),
-    ...(Number.isFinite(retries) && retries >= 0 ? { retries: Math.floor(retries) } : {}),
-    ...(promptCache === 'anthropic' ? { promptCache: 'anthropic' as const } : {}),
-  })
+  return llmFromProviders(env)
 }
 
 /** 从环境变量装配:LLM、能力、工作区。record 与 human 由调用方从库里取:片子在库里的那一行,以及写人的决定的那条通道 */

@@ -7,7 +7,7 @@ import { spawn } from 'node:child_process'
 import { copyFileSync, createReadStream, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { dirname, extname, join, resolve } from 'node:path'
-import { Agent, FilmWorkspace, audioSources, fillOpenClips, llmFromEnv, readPending, readViews, referenceNote, roundLabel, runChapters, shardFile, storeReferences, workspaceScopeTools, workspaceSystemPrompt, type AgentEvent, type AgentOutcome, type ConversationItem, type LLM, type Pause, type RoundUsage, type StoredReference } from '@motionshot/agent'
+import { Agent, FilmWorkspace, audioSources, fillOpenClips, llmFromEnv, llmProviders, providerBaseUrl, readPending, readViews, referenceNote, resolveLLMProvider, roundLabel, runChapters, shardFile, storeReferences, workspaceScopeTools, workspaceSystemPrompt, type AgentEvent, type AgentOutcome, type ConversationItem, type LLM, type Pause, type RoundUsage, type StoredReference } from '@motionshot/agent'
 import { capabilitySummary, createCapabilities, selectTts, type Capabilities } from '@motionshot/capabilities'
 import { lemoPackInfo, listReferences, type ReferenceOptions } from '@motionshot/guides'
 import { filmKey, pruneSegmentCache, renderFilmSmart, renderStills } from '@motionshot/render'
@@ -573,7 +573,7 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
   // 模型与能力是"现在生效的":在设置里改了就换新的(见 /api/settings)
   let llm: LLM | null = options.llm ?? null
   // 模型列表问一次接口就缓存一分钟:切换模型、清设置时作废
-  let modelsCache: { at: number; models: string[]; reason: string } | null = null
+  let modelsCache: { at: number; models: string[]; providers: Array<{ id: string; label: string; models: string[]; reason?: string }>; reason: string } | null = null
   let capabilities: Capabilities = options.capabilities
   const settings = { envFile: options.envFile ?? null, fromShell: options.envFromShell ?? [] }
 
@@ -1322,7 +1322,7 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
         if (!settings.envFile) return json(res, 405, { error: '这台工作台没有开放设置写入:启动时用 --env 指定 .env' })
         const body = await readBody(req, maxBody)
         const current = Object.fromEntries(SETTING_KEYS.map((key) => [key, process.env[key]?.trim() ?? '']))
-        const values = validateSettings(body.values, current)
+        const values = validateSettings(body.values, current, process.env)
         if ([...sessions.values()].some((session) => session.busy)) return json(res, 409, { error: '有一轮还在进行,等它结束再改设置' })
         writeFileSync(settings.envFile, updateEnv(existsSync(settings.envFile) ? readFileSync(settings.envFile, 'utf8') : null, values), { mode: 0o600 })
         for (const [key, value] of Object.entries(values)) {
@@ -1338,49 +1338,66 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
         modelsCache = null
         return json(res, 200, { ok: true, envFile: settings.envFile, ...settingsView(process.env, settings.fromShell) })
       }
-      // 模型选择:列出接口有的模型(OpenAI 兼容的 /models),并换一个模型
+      // 模型选择:把每家入口的模型并成一张表;用户只挑模型,走哪家由入口决定
       if (path === '/api/models' && req.method === 'GET') {
-        const key = process.env.MOTIONSHOT_LLM_KEY?.trim() ?? ''
+        const providers = llmProviders(process.env)
         const current = process.env.MOTIONSHOT_LLM_MODEL?.trim() ?? ''
-        if (!key || !current) return json(res, 200, { models: [], current, reason: '还没有配置模型:先在「设置」里填接口地址、密钥与模型名' })
+        const active = resolveLLMProvider(process.env)?.provider.id ?? ''
+        if (providers.length === 0) return json(res, 200, { models: [], current, provider: active, providers: [], reason: '还没有配置模型:先在「设置」里填接口地址、密钥与模型名' })
         const cached = modelsCache && Date.now() - modelsCache.at < 60_000 ? modelsCache : null
-        if (cached) return json(res, 200, { models: cached.models, current, ...(cached.reason ? { reason: cached.reason } : {}) })
-        const baseUrl = (process.env.MOTIONSHOT_LLM_BASE_URL?.trim() || 'https://api.openai.com/v1').replace(/\/+$/, '')
-        let models: string[] = [current]
-        let reason = ''
-        try {
-          const response = await fetch(`${baseUrl}/models`, { headers: { Authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(15_000) })
-          if (!response.ok) reason = `接口没有列出模型(HTTP ${response.status}):可以直接输入模型名`
-          else {
-            const data = (await response.json()) as { data?: Array<{ id?: unknown }> }
-            const ids = [...new Set((data.data ?? []).map((item) => item?.id).filter((id): id is string => typeof id === 'string' && id.trim() !== '').map((id) => id.trim()))].sort()
-            models = ids.includes(current) ? ids : [current, ...ids]
+        if (cached) return json(res, 200, { models: cached.models, current, provider: active, providers: cached.providers, ...(cached.reason ? { reason: cached.reason } : {}) })
+        // 每家自己探 /models;探不到就用配置里写的 MODELS,都没有就留空靠手输(别让一家拖住整张表)
+        const listed = await Promise.all(providers.map(async (provider) => {
+          let models = provider.models.slice()
+          let reason = ''
+          try {
+            const response = await fetch(`${providerBaseUrl(provider)}/models`, { headers: { Authorization: `Bearer ${provider.apiKey}` }, signal: AbortSignal.timeout(8_000) })
+            if (!response.ok) reason = `HTTP ${response.status}`
+            else {
+              const data = (await response.json()) as { data?: Array<{ id?: unknown }> }
+              const ids = [...new Set((data.data ?? []).map((item) => item?.id).filter((id): id is string => typeof id === 'string' && id.trim() !== '').map((id) => id.trim()))].sort()
+              models = [...new Set([...models, ...ids])]
+            }
+          } catch (error) {
+            reason = error instanceof Error ? error.message : String(error)
           }
-        } catch (error) {
-          reason = `连不上接口的模型列表(${error instanceof Error ? error.message : String(error)}):可以直接输入模型名`
-        }
-        modelsCache = { at: Date.now(), models, reason }
-        return json(res, 200, { models, current, ...(reason ? { reason } : {}) })
+          return { id: provider.id, label: provider.label, models, ...(reason ? { reason } : {}) }
+        }))
+        const models = [...new Set(listed.flatMap((item) => item.models))]
+        // 现在用的模型也要在列表里,否则菜单里看不到「当前」那一项
+        if (current && !models.includes(current)) models.unshift(current)
+        const failed = listed.filter((item) => item.reason)
+        const reason = failed.length ? `${failed.map((item) => `${item.label}:${item.reason}`).join(';')}(可以直接输入模型名)` : ''
+        modelsCache = { at: Date.now(), models, providers: listed, reason }
+        return json(res, 200, { models, current, provider: active, providers: listed, ...(reason ? { reason } : {}) })
       }
       if (path === '/api/model' && req.method === 'POST') {
-        const body = (await readBody(req, maxBody)) as { model?: unknown }
+        const body = (await readBody(req, maxBody)) as { model?: unknown; provider?: unknown }
         const model = typeof body.model === 'string' ? body.model.trim() : ''
+        const named = typeof body.provider === 'string' ? body.provider.trim().toLowerCase() : ''
         if (!model) return json(res, 400, { error: '模型名不能为空' })
         try {
           formatEnvValue('MOTIONSHOT_LLM_MODEL', model)
         } catch (error) {
           return json(res, 400, { error: error instanceof Error ? error.message : String(error) })
         }
-        if (!process.env.MOTIONSHOT_LLM_KEY?.trim()) return json(res, 400, { error: '还没有配置模型密钥:先在「设置」里配好接口与密钥' })
+        if (named && !llmProviders(process.env).some((provider) => provider.id === named)) return json(res, 400, { error: `没有这个入口:${named}` })
+        // 点名入口就认它;没点名按模型名找,找不到再退默认,和 llmFromEnv 的规则保持一致
+        const resolved = resolveLLMProvider(named ? { ...process.env, MOTIONSHOT_LLM_PROVIDER: named } : process.env, model)
+        if (!resolved) return json(res, 400, { error: '这个模型没有可用的入口:先在「设置」里配好密钥,或在 .env 里加一段 MOTIONSHOT_LLM_PROVIDER_<ID>_*' })
         if ([...sessions.values()].some((session) => session.busy)) return json(res, 409, { error: '有一轮还在进行,等它结束再换模型' })
-        if (settings.envFile) writeFileSync(settings.envFile, updateEnv(existsSync(settings.envFile) ? readFileSync(settings.envFile, 'utf8') : null, { MOTIONSHOT_LLM_MODEL: model }), { mode: 0o600 })
-        process.env.MOTIONSHOT_LLM_MODEL = model
+        const patch = { MOTIONSHOT_LLM_MODEL: model, MOTIONSHOT_LLM_PROVIDER: resolved.provider.id === 'default' ? '' : resolved.provider.id }
+        if (settings.envFile) writeFileSync(settings.envFile, updateEnv(existsSync(settings.envFile) ? readFileSync(settings.envFile, 'utf8') : null, patch), { mode: 0o600 })
+        for (const [key, value] of Object.entries(patch)) {
+          if (value) process.env[key] = value
+          else delete process.env[key]
+        }
         // 换模型和改设置一样:已有的会话还攥着旧模型,全部重建(状态都在磁盘上),页面会重新订阅
         for (const session of sessions.values()) for (const viewer of session.viewers) viewer.res.end()
         sessions.clear()
         llm = llmFromEnv(process.env)
         modelsCache = null
-        return json(res, 200, { ok: true, model, persisted: settings.envFile !== null })
+        return json(res, 200, { ok: true, model, provider: resolved.provider.id, persisted: settings.envFile !== null })
       }
       // 旁白音色:列出某家供应商的音色;试听一句(返回音频字节,不落盘)
       if (path === '/api/tts/voices' && req.method === 'GET') {

@@ -6,7 +6,7 @@ import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { capabilitySummary, createCapabilities } from '@motionshot/capabilities'
-import { audioSources, llmFromEnv } from '@motionshot/agent'
+import { audioSources, llmFromEnv, providerBaseUrl, resolveLLMProvider } from '@motionshot/agent'
 import { lemoPackInfo } from '@motionshot/guides'
 import { libraryRoot } from '@motionshot/protocol'
 import { openfilmBin } from '@motionshot/render'
@@ -53,12 +53,11 @@ function checkFfmpeg(): Check {
 
 function checkModel(env: Record<string, string | undefined>): Check[] {
   const llm = llmFromEnv(env)
-  const model = env.MOTIONSHOT_LLM_MODEL?.trim()
-  const base = env.MOTIONSHOT_LLM_BASE_URL?.trim()
+  const resolved = resolveLLMProvider(env)
   return [
     {
       label: '模型',
-      text: llm ? `已配置:${model}(接口 ${base || 'https://api.openai.com/v1'})` : '未配置(只能浏览,不能创作)',
+      text: resolved ? `已配置:${resolved.model}(${resolved.provider.id === 'default' ? '' : `入口 ${resolved.provider.id} · `}接口 ${providerBaseUrl(resolved.provider)})` : '未配置(只能浏览,不能创作)',
       ...(llm ? {} : { fix: '运行 motionshot studio,在左下角「设置」里填接口地址、密钥与模型名(任意 OpenAI 兼容接口)' }),
     },
     { label: '配置文件', text: existsSync('.env') ? `${process.cwd()}${process.platform === 'win32' ? '\\' : '/'}.env` : '当前目录没有 .env(在工作台「设置」里保存会建一个)' },

@@ -66,11 +66,19 @@ export interface LLMUsage {
   cacheReadTokens?: number
 }
 
+/** 推理强度:推理模型按它决定思考深度;不填就不发,由网关定缺省 */
+export type ReasoningEffort = 'low' | 'medium' | 'high' | 'xhigh' | 'max'
+
 export interface OpenAIOptions {
   apiKey: string
   model: string
   baseUrl?: string
   temperature?: number
+  /**
+   * 思考强度(可选)。MiniMax-M4 缺省是最高档 max,日常活填 low/medium 能明显降延迟与费用;
+   * 不认这个字段的网关会 400,所以留空时一个字节都不发。
+   */
+  reasoningEffort?: ReasoningEffort
   fetchImpl?: FetchLike
   /** 单次请求的超时(毫秒);缺省 180 秒 */
   timeoutMs?: number
@@ -202,6 +210,7 @@ export function createOpenAILLM(options: OpenAIOptions): LLM {
             body: JSON.stringify({
               model: options.model,
               temperature,
+              ...(options.reasoningEffort ? { reasoning_effort: options.reasoningEffort } : {}),
               ...(tools ? { tools, tool_choice: 'auto' } : {}),
               messages: request.messages.map((message): Record<string, unknown> => {
                 // 前缀缓存:system 与工具定义每一步都一样,给 system 打上断点,网关就能复用这一段前缀

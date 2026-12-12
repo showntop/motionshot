@@ -37,8 +37,14 @@ describe('createCapabilities(缺密钥 = 明确不可用)', () => {
     })
     expect(summary.audio).toMatchObject({ available: false, reason: '没有配置任何音频来源', auto: [] })
     expect(summary.audio.providers.map((provider) => provider.id)).toEqual([
-      'elevenlabs-music', 'elevenlabs-sfx', 'stability', 'suno', 'fal', 'replicate', 'freesound', 'jamendo',
+      'elevenlabs-music', 'elevenlabs-sfx', 'stability', 'minimax', 'suno', 'fal', 'replicate', 'freesound', 'jamendo',
     ])
+    expect(summary.audio.providers.find((provider) => provider.id === 'minimax')).toMatchObject({
+      cost: 'paid',
+      modes: ['generate'],
+      available: false,
+      reason: '未配置 MOTIONSHOT_MINIMAX_MUSIC_KEY(或 MOTIONSHOT_MINIMAX_KEY)',
+    })
     expect(summary.audio.providers.find((provider) => provider.id === 'suno')).toMatchObject({
       cost: 'paid',
       modes: ['generate'],

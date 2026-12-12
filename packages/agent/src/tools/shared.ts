@@ -218,6 +218,20 @@ export function numbers(args: Record<string, unknown>, key: string): number[] {
   return value as number[]
 }
 
+/**
+ * 候选清单:约定是一行一个,模型实际会用 <item> 把整段候选包在一个参数里,也会带列表符号。
+ * 统一按换行与 <item>/</item> 拆开,去掉标记、列表符号、空项和重复项。没有候选返回 undefined。
+ */
+export function optionList(value: unknown): string[] | undefined {
+  const raw = Array.isArray(value) ? value.map((item) => String(item)).join('\n') : typeof value === 'string' ? value : ''
+  const items = raw
+    .split(/<\/?item[^>]*>|\r?\n/i)
+    .map((item) => item.trim().replace(/^[-*•]\s+/, '').trim())
+    .filter(Boolean)
+  const unique = [...new Set(items)]
+  return unique.length > 0 ? unique : undefined
+}
+
 export function readText(path: string): string | null {
   try {
     return readFileSync(path, 'utf8')

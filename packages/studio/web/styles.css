@@ -292,8 +292,9 @@ h1, h2, h3, h4, p { margin: 0; }
 
 /* 浮在舞台上的层:制作中的进度、等你确认的卡 */
 .overlay { position: absolute; left: 12px; right: 12px; bottom: 12px; z-index: 6; display: flex; flex-direction: column; }
-.overlay .card-q { background: color-mix(in srgb, var(--card) 94%, transparent); backdrop-filter: blur(14px); box-shadow: var(--shadow-pop); }
-.overlay .q-actions { grid-auto-flow: column; grid-auto-columns: 1fr; }
+.overlay .card-q { background: color-mix(in srgb, var(--card) 94%, transparent); backdrop-filter: blur(14px); box-shadow: var(--shadow-pop); max-height: min(72vh, 560px); overflow: auto; }
+/* 批准/确认这类短按钮并排;多选候选是列表,竖着排,别挤成一根根细条 */
+.overlay .q-actions:not(:has(.q-check)) { grid-auto-flow: column; grid-auto-columns: 1fr; }
 .overlay .make { padding: 14px 16px 13px; gap: 11px; border-radius: 14px; background: color-mix(in srgb, var(--card) 94%, transparent); backdrop-filter: blur(14px); box-shadow: var(--shadow-pop); }
 .overlay .make-orb { width: 34px; height: 34px; border-radius: 11px; }
 .overlay .make-orb .ic { width: 17px; height: 17px; }
@@ -721,30 +722,57 @@ h1, h2, h3, h4, p { margin: 0; }
 .wsp-progress i { display: block; width: 0; height: 100%; border-radius: 0 2px 2px 0; background: linear-gradient(90deg, var(--accent), var(--accent-ink)); opacity: .6; transition: width .12s linear; }
 .wsp { width: 100%; max-width: 1060px; margin: 0 auto; padding: 4px 2px 36px; display: flex; flex-direction: column; gap: 28px; }
 
-.wsp-masthead { display: flex; flex-direction: column; gap: 10px; padding: 10px 0 22px; border-bottom: 1px solid var(--line); }
+/* 项目封面:一张纸面卡片,标题、状态、动作都收在里面,页面一进来先看到「这是一个项目」 */
+.wsp-masthead {
+  position: relative; display: flex; flex-direction: column; gap: 14px;
+  padding: 22px 24px 18px; border: 1px solid var(--line); border-radius: 18px;
+  background:
+    radial-gradient(120% 150% at 100% 0%, color-mix(in srgb, var(--accent) 9%, transparent), transparent 58%),
+    linear-gradient(180deg, var(--panel), color-mix(in srgb, var(--panel) 45%, var(--bg)) 100%);
+  box-shadow: var(--shadow-card);
+}
+.wsp-masthead::before { content: ""; position: absolute; left: 24px; right: 24px; top: 0; height: 2px; border-radius: 0 0 2px 2px; background: linear-gradient(90deg, var(--accent), color-mix(in srgb, var(--accent) 22%, transparent) 48%, transparent 82%); opacity: .8; }
+.wsp-masthead-top { display: flex; align-items: center; gap: 10px 14px; flex-wrap: wrap; }
 .wsp-eyebrow { display: flex; align-items: center; flex-wrap: wrap; gap: 0 8px; font-size: 10.5px; letter-spacing: .06em; color: var(--muted); }
 .wsp-kicker { color: var(--accent-ink); font-weight: 600; letter-spacing: .14em; }
 .wsp-dot { width: 3px; height: 3px; margin: 0 2px; border-radius: 50%; background: var(--faint); }
 .wsp-masthead-main { display: flex; align-items: flex-start; flex-wrap: wrap; gap: 16px; }
 .wsp-titleblock { flex: 1 1 320px; min-width: 0; }
-.wsp-titleblock h1 { font: 700 clamp(24px, 2.4vw, 31px)/1.24 var(--serif); letter-spacing: -.01em; }
-.wsp-desc { margin: 8px 0 0; max-width: 62ch; font-size: 13px; line-height: 1.72; color: var(--ink-2); }
+.wsp-titleblock h1 { font: 700 clamp(26px, 2.8vw, 35px)/1.2 var(--serif); letter-spacing: -.015em; }
+.wsp-desc { margin: 7px 0 0; max-width: 64ch; font-size: 13px; line-height: 1.72; color: var(--ink-2); }
+.wsp-desc.empty { color: var(--muted); }
 .wsp-cover { width: 124px; height: 70px; flex: none; margin-top: 2px; border-radius: 10px; overflow: hidden; background: var(--raise); box-shadow: inset 0 0 0 1px var(--line); }
 .wsp-cover img { width: 100%; height: 100%; object-fit: cover; display: block; }
-.wsp-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; flex: none; }
-.wsp-meta { display: flex; flex-wrap: wrap; gap: 4px 22px; font-size: 12px; color: var(--ink-2); }
-.wsp-meta span { display: inline-flex; align-items: baseline; gap: 6px; min-width: 0; }
-.wsp-meta i { font-style: normal; font-size: 10.5px; letter-spacing: .06em; color: var(--muted); white-space: nowrap; }
+.wsp-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; flex: none; margin-left: auto; }
+.wsp-mastfoot { display: flex; align-items: center; gap: 10px 16px; flex-wrap: wrap; }
+.wsp-meta { display: flex; flex-wrap: wrap; gap: 6px; font-size: 11.5px; color: var(--ink-2); }
+.wsp-meta span { display: inline-flex; align-items: baseline; gap: 6px; min-width: 0; padding: 3px 10px; border-radius: var(--r-pill); border: 1px solid var(--line); background: color-mix(in srgb, var(--ink) 3%, transparent); }
+.wsp-meta i { font-style: normal; font-size: 10px; letter-spacing: .08em; color: var(--muted); white-space: nowrap; }
+.wsp-meta-hint { font-size: 11.5px; color: var(--muted); }
+.wsp-complete { margin-left: auto; display: inline-flex; align-items: center; gap: 8px; font-size: 11px; color: var(--muted); white-space: nowrap; }
+.wsp-complete b { color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.wsp-complete-bars { display: inline-flex; gap: 3px; }
+.wsp-complete-bars i { width: 13px; height: 4px; border-radius: 99px; background: color-mix(in srgb, var(--ink) 12%, transparent); }
+.wsp-complete-bars i.on { background: var(--accent); }
 .wsp-draft { margin: 2px 0 0; font-size: 11.5px; line-height: 1.6; color: var(--warn); }
 
 .wsp-section { display: flex; flex-direction: column; gap: 12px; }
 .wsp-sec-head { display: flex; align-items: center; gap: 10px; min-height: 26px; }
-.wsp-sec-head h2 { display: flex; align-items: baseline; gap: 8px; font-size: 12.5px; font-weight: 600; letter-spacing: .06em; }
-.wsp-sec-head h2::before { content: ""; align-self: center; width: 14px; height: 1px; background: var(--accent); }
+.wsp-sec-no { flex: none; font: 600 10px/1 var(--mono); letter-spacing: .14em; color: var(--muted); }
+.wsp-sec-head h2 { display: flex; align-items: baseline; gap: 8px; font-size: 13px; font-weight: 600; letter-spacing: .04em; }
 .wsp-sec-head h2 small { font-weight: 400; letter-spacing: 0; font-size: 11.5px; color: var(--muted); }
 .wsp-sec-head .btn { margin-left: auto; }
 .wsp-plan-note { margin: 0; max-width: 84ch; font-size: 11.5px; line-height: 1.7; color: var(--muted); }
 .ws-plan-note { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.7; }
+
+/* 空的规划:一截空胶片,说明它还等着被排出来 */
+.wsp-empty { display: flex; align-items: center; gap: 16px; padding: 15px 17px; border: 1px dashed var(--line-2); border-radius: 14px; background: color-mix(in srgb, var(--card) 45%, transparent); }
+.wsp-empty-strip { display: flex; gap: 5px; flex: none; }
+.wsp-empty-strip i { width: 38px; height: 24px; border-radius: 5px; border: 1px dashed var(--line-2); background: linear-gradient(135deg, color-mix(in srgb, var(--accent) 14%, transparent), transparent 80%); }
+.wsp-empty-strip i:nth-child(2) { opacity: .62; }
+.wsp-empty-strip i:nth-child(3) { opacity: .34; }
+.wsp-empty-copy b { font-size: 12.5px; font-weight: 600; }
+.wsp-empty-copy p { margin: 3px 0 0; font-size: 11.5px; line-height: 1.65; color: var(--muted); }
 
 /* 规划:一张张可以点的「剧集卡」,整张都是开片/打开的入口 */
 .wsp-series { display: grid; grid-template-columns: repeat(auto-fill, minmax(224px, 1fr)); gap: 10px; margin: 0; padding: 0; list-style: none; }
@@ -801,13 +829,17 @@ h1, h2, h3, h4, p { margin: 0; }
 .btn-danger { background: var(--danger); border-color: var(--danger); color: #fff; font-weight: 600; }
 .btn-danger:hover { background: var(--danger); border-color: var(--danger); filter: brightness(1.07); }
 
-/* 共同约束:标签在上、内容在下,用细线分隔,读起来像一份项目说明 */
-.wsp-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px 30px; margin: 0; }
-.wsp-field { min-width: 0; padding-top: 9px; border-top: 1px solid var(--line); }
+/* 共同约束:一格一项的小卡片,空着的用虚线框,一眼看出还差什么 */
+.wsp-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin: 0; }
+.wsp-field { min-width: 0; padding: 11px 14px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); box-shadow: var(--shadow-card); }
+.wsp-field.empty { border-style: dashed; background: transparent; box-shadow: none; }
+.wsp-field.human { border-color: var(--accent-line); }
 .wsp-field dt { display: flex; align-items: center; gap: 6px; font-size: 10.5px; font-weight: 500; letter-spacing: .1em; color: var(--muted); }
 .wsp-field dt em { padding: 0 6px; border-radius: var(--r-pill); background: var(--accent-soft); color: var(--accent-ink); font-style: normal; font-size: 9.5px; letter-spacing: 0; font-weight: 600; }
-.wsp-field dd { margin: 5px 0 0; font-size: 12.5px; line-height: 1.68; color: var(--ink); overflow-wrap: anywhere; }
-.wsp-field dd.empty { color: var(--faint); }
+.wsp-field dd { margin: 6px 0 0; font-size: 12.5px; line-height: 1.68; color: var(--ink); overflow-wrap: anywhere; }
+.wsp-field dd small { display: block; margin-top: 2px; font-size: 11px; color: var(--muted); }
+.wsp-todo { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
+.wsp-todo::before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: var(--faint); }
 
 .ws-empty, .ws-hint { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.7; }
 .ws-plan-rows { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 0; list-style: none; }
@@ -848,7 +880,7 @@ h1, h2, h3, h4, p { margin: 0; }
 .m-agent { display: grid; grid-template-columns: 24px minmax(0, 1fr); gap: 10px; }
 .m-agent > .av { width: 24px; height: 24px; margin-top: 1px; border-radius: 8px; background: var(--card-2); border: 1px solid var(--line); display: grid; place-items: center; }
 .m-agent .av svg { width: 14px; height: 14px; }
-.m-body { display: flex; flex-direction: column; gap: 8px; padding-top: 1px; min-width: 0; }
+.m-body { display: flex; flex-direction: column; gap: 8px; min-width: 0; padding: 10px 12px 11px; border-radius: 13px; background: var(--card); border: 1px solid var(--line); }
 /* 这一轮的 token 用量与耗时:接在这一轮最后一条消息下面的一行小字,不抢正文 */
 .m-usage { font-size: 11px; line-height: 1.5; color: var(--faint); font-variant-numeric: tabular-nums; }
 .m-body p { margin: 0; }
@@ -976,6 +1008,10 @@ h1, h2, h3, h4, p { margin: 0; }
 .model-item.on { color: var(--accent-ink); font-weight: 600; }
 .model-item .ic { width: 13px; height: 13px; margin-left: auto; opacity: 0; }
 .model-item.on .ic { opacity: 1; }
+/* 多家入口时标出模型走哪家;有标记时勾号不再抢走整段空隙 */
+.model-item .model-src { margin-left: auto; font-size: 10px; color: var(--faint); letter-spacing: .02em; }
+.model-item:has(.model-src) .ic { margin-left: 0; }
+.model-item.on .model-src { color: var(--accent-ink); opacity: .75; }
 .model-note { margin: 6px 4px 2px; font-size: 10.5px; line-height: 1.5; color: var(--faint); }
 /* 托管:小开关 + 一个词,状态靠开关颜色与文字深浅表达 */
 .tool-toggle { position: relative; display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 9px 0 6px; border-radius: var(--r-pill); font-size: 11.5px; color: var(--muted); cursor: pointer; user-select: none; transition: background .15s, color .15s; }
@@ -1181,20 +1217,23 @@ h1, h2, h3, h4, p { margin: 0; }
   .set-foot { flex-wrap: wrap; padding: 12px 16px; }
   .set-field .inp { font-size: 16px; }
   .wsp { gap: 22px; padding-bottom: 28px; }
-  .wsp-masthead { padding-bottom: 18px; }
+  .wsp-masthead { padding: 18px 16px 16px; }
   .wsp-cover { order: -1; width: 100%; height: 136px; margin: 0; }
-  .wsp-actions { width: 100%; }
+  .wsp-actions { width: 100%; margin-left: 0; }
+  .wsp-complete { margin-left: 0; }
   .wsp-series { grid-template-columns: minmax(0, 1fr); }
   .wsp-films { grid-template-columns: repeat(auto-fill, minmax(148px, 1fr)); gap: 10px; }
-  .wsp-fields { grid-template-columns: minmax(0, 1fr); gap: 14px; }
+  .wsp-fields { grid-template-columns: minmax(0, 1fr); gap: 10px; }
   .style-board { grid-template-columns: minmax(0, 1fr); }
-  .overlay .q-actions { grid-auto-flow: row; }
+  .overlay .q-actions, .overlay .q-actions:not(:has(.q-check)) { grid-auto-flow: row; }
   .pl-zoom { display: none; }
 }
 @media (max-width: 620px) {
   .topbar { gap: 8px; padding: 0 8px; }
   .ws-head b { max-width: 30vw; }
   .viewseg button { padding: 3px 8px; }
+  .wsp-empty { align-items: flex-start; }
+  .wsp-empty-strip { display: none; }
   .idearow, .idearow.all { grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); }
   .overlay .make { padding: 12px 12px 11px; gap: 9px; }
   .overlay .make-bars { display: none; }

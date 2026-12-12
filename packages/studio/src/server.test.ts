@@ -1519,7 +1519,7 @@ describe('工作台:旁白音色与试听', () => {
 
 describe('模型选择', () => {
   const JSON_HEADERS = { 'content-type': 'application/json' }
-  const LLM_KEYS = ['MOTIONSHOT_LLM_KEY', 'MOTIONSHOT_LLM_BASE_URL', 'MOTIONSHOT_LLM_MODEL']
+  const LLM_KEYS = ['MOTIONSHOT_LLM_KEY', 'MOTIONSHOT_LLM_BASE_URL', 'MOTIONSHOT_LLM_MODEL', 'MOTIONSHOT_LLM_PROVIDER', 'MOTIONSHOT_LLM_PROVIDER_GLM_BASE_URL', 'MOTIONSHOT_LLM_PROVIDER_GLM_KEY', 'MOTIONSHOT_LLM_PROVIDER_GLM_MODELS']
   const saved = Object.fromEntries(LLM_KEYS.map((key) => [key, process.env[key]]))
   const realFetch = globalThis.fetch
   afterEach(() => {
@@ -1601,6 +1601,48 @@ describe('模型选择', () => {
 
       delete process.env.MOTIONSHOT_LLM_KEY
       expect((await api.post('/api/model', { model: 'x' })).error).toContain('密钥')
+    } finally {
+      await server.close()
+    }
+  })
+
+  it('多家入口:模型表合并两家;切模型同时换地址与密钥', async () => {
+    const envFile = join(root, '.env')
+    writeFileSync(envFile, [
+      'MOTIONSHOT_LLM_KEY=sk-a',
+      'MOTIONSHOT_LLM_BASE_URL=http://provider.test/v1',
+      'MOTIONSHOT_LLM_MODEL=alpha',
+      'MOTIONSHOT_LLM_PROVIDER_GLM_BASE_URL=http://provider.test/glm',
+      'MOTIONSHOT_LLM_PROVIDER_GLM_KEY=sk-b',
+      'MOTIONSHOT_LLM_PROVIDER_GLM_MODELS=glm-5.4',
+      '',
+    ].join('\n'))
+    process.env.MOTIONSHOT_LLM_KEY = 'sk-a'
+    process.env.MOTIONSHOT_LLM_BASE_URL = 'http://provider.test/v1'
+    process.env.MOTIONSHOT_LLM_MODEL = 'alpha'
+    process.env.MOTIONSHOT_LLM_PROVIDER_GLM_BASE_URL = 'http://provider.test/glm'
+    process.env.MOTIONSHOT_LLM_PROVIDER_GLM_KEY = 'sk-b'
+    process.env.MOTIONSHOT_LLM_PROVIDER_GLM_MODELS = 'glm-5.4'
+    vi.stubGlobal('fetch', async (input: any, init?: any) => {
+      const url = String(input?.url ?? input)
+      if (url === 'http://provider.test/v1/models') return new Response(JSON.stringify({ data: [{ id: 'alpha' }, { id: 'beta' }] }), { status: 200, headers: JSON_HEADERS })
+      if (url === 'http://provider.test/glm/models') return new Response(JSON.stringify({ data: [{ id: 'glm-5.4' }, { id: 'glm-4.6' }] }), { status: 200, headers: JSON_HEADERS })
+      return realFetch(input, init)
+    })
+    const server = await open({ envFile })
+    const api = room(server)
+    try {
+      const listed = await api.get('/api/models')
+      expect(listed.models).toEqual(['alpha', 'beta', 'glm-5.4', 'glm-4.6'])
+      expect(listed.providers.map((provider: { id: string }) => provider.id)).toEqual(['default', 'glm'])
+      expect(listed.provider).toBe('default')
+
+      const switched = await api.post('/api/model', { model: 'glm-4.6', provider: 'glm' })
+      expect(switched).toMatchObject({ ok: true, model: 'glm-4.6', provider: 'glm', persisted: true })
+      expect(process.env.MOTIONSHOT_LLM_PROVIDER).toBe('glm')
+      const text = readFileSync(envFile, 'utf8')
+      expect(text).toContain('MOTIONSHOT_LLM_MODEL=glm-4.6')
+      expect(text).toContain('MOTIONSHOT_LLM_PROVIDER=glm')
     } finally {
       await server.close()
     }

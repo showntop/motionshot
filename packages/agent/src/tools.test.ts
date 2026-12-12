@@ -1651,7 +1651,7 @@ describe('剪辑单与门禁', () => {
     const caps = result.result.capabilities as { audio: { available: boolean; auto: string[]; providers: Array<{ id: string; kinds: string[]; cost: string; available: boolean }> } }
     const audio = caps.audio
     expect(audio).toMatchObject({ available: true, auto: ['sampler', 'synth'] })
-    expect(audio.providers.map((source) => source.id)).toEqual(['sampler', 'synth', 'service', 'elevenlabs-music', 'elevenlabs-sfx', 'stability', 'suno', 'fal', 'replicate', 'freesound', 'jamendo'])
+    expect(audio.providers.map((source) => source.id)).toEqual(['sampler', 'synth', 'service', 'elevenlabs-music', 'elevenlabs-sfx', 'stability', 'minimax', 'suno', 'fal', 'replicate', 'freesound', 'jamendo'])
     // 原来的 list_audio_sources 只多一个 kind 过滤:每项自带 kinds,模型自己就能挑
     expect(audio.providers.every((source) => Array.isArray(source.kinds) && source.kinds.length > 0)).toBe(true)
     expect(audio.providers.find((source) => source.id === 'sampler')).toMatchObject({ cost: expect.any(String), available: expect.any(Boolean) })
@@ -1793,6 +1793,14 @@ describe('参考', () => {
     expect(question.pause).toEqual({ kind: 'question', question: '要竖屏吗?', options: ['竖屏', '横屏'] })
     const approval = await run('request_approval', { stage: 'look', summary: '两个镜头的静帧' })
     expect(approval.pause).toMatchObject({ kind: 'approval', stage: 'look' })
+  })
+
+  it('ask_user 的候选兼容 <item> 标记、列表符号与重复项', async () => {
+    const question = await run('ask_user', {
+      question: '确认哪几项?',
+      options: '<item>按建议全部确认</item><item>目标选 A</item>\n- 风格换蓝图\n<item>目标选 A</item>',
+    })
+    expect(question.pause?.options).toEqual(['按建议全部确认', '目标选 A', '风格换蓝图'])
   })
 
   it('propose_options:2–3 个分镜版本挂起等用户挑;数量、镜头、id 与推荐数都校验', async () => {

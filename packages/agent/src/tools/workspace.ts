@@ -6,7 +6,7 @@ import { FILM_META_FILE, PLAN_NOTE_LOCK, PLAN_ROW_PREFIX, addFilm, cleanFilmTitl
 import type { FilmWorkspace, Stage } from '../film-workspace.js'
 import { isReferenceSrc } from '../reference.js'
 import { referenceTools } from './references.js'
-import { arr, buildCommand, done, errorsFor, fail, guardedFile, invalidArgs, listFilmFiles, LIST_FILES_LIMIT, num, READ_FILE_DEFAULT_CHARS, workspaceOverview, workspaceSummary, readText, schema, siblingDir, siblingFile, str, text, tryRead, type PlanOption, type PlanShot, type StyleOption, type ToolDefinition } from './shared.js'
+import { arr, buildCommand, done, errorsFor, fail, guardedFile, invalidArgs, listFilmFiles, LIST_FILES_LIMIT, num, optionList, READ_FILE_DEFAULT_CHARS, workspaceOverview, workspaceSummary, readText, schema, siblingDir, siblingFile, str, text, tryRead, type PlanOption, type PlanShot, type StyleOption, type ToolDefinition } from './shared.js'
 
 /**
  * 读文件 / 查片段。
@@ -154,9 +154,9 @@ export const workspaceTools: ToolDefinition[] = [
   {
     name: 'ask_user',
     description: '向用户提一个开放问题或简单的文字选择(横屏还是竖屏这类)并等待答复。只问一次,把要定的事问全。需要逐版看画面的风格/结构用 propose_options,不要用这个。',
-    parameters: schema({ question: str('问题'), options: str('候选,每行一个;可空') }, ['question']),
+    parameters: schema({ question: str('问题'), options: str('候选,每行一个,不要加 <item> 之类的标记;可空') }, ['question']),
     async run(args) {
-      const options = typeof args.options === 'string' ? (args.options as string).split('\n').map((item) => item.trim()).filter(Boolean) : undefined
+      const options = optionList(args.options)
       return done({ waiting: true }, [], { kind: 'question', question: text(args, 'question'), ...(options ? { options } : {}) })
     },
   },

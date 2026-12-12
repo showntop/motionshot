@@ -5,6 +5,7 @@ import { elevenLabsMusicSource, elevenLabsSfxSource } from './elevenlabs.js'
 import { freesoundSource } from './freesound.js'
 import { jamendoSource } from './jamendo.js'
 import { falSource } from './fal.js'
+import { miniMaxMusicSource } from './minimax.js'
 import { replicateSource } from './replicate.js'
 import { sunoSource } from './suno.js'
 import { stabilitySource } from './stability.js'
@@ -12,8 +13,8 @@ import { stabilitySource } from './stability.js'
 const audioResponse = (bytes = [1, 2, 3], type = 'audio/mpeg'): Response =>
   new Response(new Uint8Array(bytes), { status: 200, headers: { 'content-type': type } })
 
-const jsonResponse = (body: unknown): Response =>
-  new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } })
+const jsonResponse = (body: unknown, status = 200): Response =>
+  new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
 
 describe('提示词', () => {
   it('用户给了 prompt 就原样用,否则从情绪与段落拼一句', () => {
@@ -70,6 +71,46 @@ describe('Stable Audio', () => {
     const source = stabilitySource({ apiKey: 'sk-test', fetchImpl })
     const rendered = await source.generate!({ kind: 'music', prompt: 'cinematic strings', seconds: 20 })
     expect(rendered).toMatchObject({ provider: 'stability', ext: 'mp3', seconds: 20 })
+  })
+})
+
+describe('MiniMax 音乐', () => {
+  it('按纯音乐请求提交;url 输出时立刻下载音频', async () => {
+    const calls: string[] = []
+    const fetchImpl = vi.fn(async (url: string | URL, init?: RequestInit) => {
+      calls.push(String(url))
+      if (String(url).endsWith('/music_generation')) {
+        expect((init?.headers as Record<string, string>).authorization).toBe('Bearer k')
+        expect(JSON.parse(String(init?.body))).toMatchObject({
+          model: 'music-3.0',
+          is_instrumental: true,
+          stream: false,
+          output_format: 'url',
+          audio_setting: { sample_rate: 44100, bitrate: 256000, format: 'mp3' },
+        })
+        expect(JSON.parse(String(init?.body)).prompt).toContain('warm piano')
+        return jsonResponse({ data: { audio: 'https://cdn.example.invalid/a.mp3', status: 2 }, base_resp: { status_code: 0, status_msg: 'success' } })
+      }
+      return audioResponse([9, 8, 7])
+    }) as unknown as FetchLike
+    const source = miniMaxMusicSource({ apiKey: 'k', baseUrl: 'https://api.minimax.cn/v1/', fetchImpl })
+    const rendered = await source.generate!({ kind: 'music', prompt: 'warm piano', seconds: 30 })
+    expect(rendered).toMatchObject({ provider: 'minimax', ext: 'mp3' })
+    expect(rendered.credits[0]?.source).toBe('MiniMax 音乐')
+    expect(calls[0]).toBe('https://api.minimax.cn/v1/music_generation')
+  })
+
+  it('hex 音频直接解码;base_resp 报错时把状态码与说明带出来', async () => {
+    const hex = (async () => jsonResponse({ data: { audio: '0102ff', status: 2 }, base_resp: { status_code: 0 } })) as unknown as FetchLike
+    const rendered = await miniMaxMusicSource({ apiKey: 'k', fetchImpl: hex }).generate!({ kind: 'music', prompt: 'lofi' })
+    expect([...rendered.bytes]).toEqual([1, 2, 255])
+
+    const bad = (async () => jsonResponse({ base_resp: { status_code: 1004, status_msg: 'invalid api key' }, trace_id: 't1' })) as unknown as FetchLike
+    await expect(miniMaxMusicSource({ apiKey: 'k', fetchImpl: bad }).generate!({ kind: 'music', prompt: 'lofi' })).rejects.toThrow(/1004.*invalid api key.*t1/)
+
+    // 账号没有音乐权限时给出可执行的建议,而不是只报状态码(真实接口是 HTTP 410 + 正文里的 2153)
+    const denied = (async () => jsonResponse({ base_resp: { status_code: 2153, status_msg: 'This Music API is no longer available to new users.' }, trace_id: 't2' }, 410)) as unknown as FetchLike
+    await expect(miniMaxMusicSource({ apiKey: 'k', fetchImpl: denied }).generate!({ kind: 'music', prompt: 'lofi' })).rejects.toThrow(/2153.*没有权限.*fal \/ replicate \/ suno.*t2/)
   })
 })
 

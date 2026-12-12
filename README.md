@@ -252,7 +252,7 @@ pnpm studio --root <别的目录> --port 8787 --max-steps 24
 | `generate_voice` | 合成一句旁白,返回真实时长与逐词时间(`words` 里每个词的起止秒,同名 `.vtt` 里是同一份);全片同一个供应商与音色(第一句给了 `provider` / `voice` 就记进 `film.json`);可选语音回查(语音接口不给词时间时,用回查听到的词时间兜底;回查语种按文案判断,第一句给了 `language` 就沿用);不可用时如实返回,继续做默片 |
 | `list_voices` | 列出当前或指定供应商的音色(ID、名字、语种、性别、是否自带逐词时间),支持搜索与语种过滤;换音色或用户问有哪些声音时先查它,不要自己编音色 ID |
 | `get_media` | 取一份素材进 `assets/`:`kind=image` 时 `query` 用素材检索(带许可)、`prompt` 用图片生成;`kind=video` 时只能用 `query` 检索实拍视频(传 `prompt` 会明确报错),返回尺寸与素材时长,供剪辑单写 `start` / `end`;不可用则明确返回 |
-| `make_music` / `make_sfx` | 配乐或音效:不填来源就走本地采样/代码合成;`elevenlabs-music`、`elevenlabs-sfx`、`stability`、`suno`、`fal`、`replicate` 是生成式付费来源,必须点名;可用来源与每项能做什么看 `get_workspace` 的 `capabilities.audio.providers`;配乐按情绪与段落能量生成,长片按章分段,超过 2 分钟自动压成 flac |
+| `make_music` / `make_sfx` | 配乐或音效:不填来源就走本地采样/代码合成;`elevenlabs-music`、`elevenlabs-sfx`、`stability`、`minimax`、`suno`、`fal`、`replicate` 是生成式付费来源,必须点名;可用来源与每项能做什么看 `get_workspace` 的 `capabilities.audio.providers`;配乐按情绪与段落能量生成,长片按章分段,超过 2 分钟自动压成 flac |
 | `find_audio` / `use_audio` | 在 Freesound(音效与音乐)、Jamendo(音乐)里检索现成素材,拿回时长、标签、许可与试听地址;选定后用候选 id 取回并落进 `assets/`,许可与作者写进 credits |
 | `use_lib` / `use_font` | 把页面要用的第三方库(p5、three、gsap、lottie、katex)与开源字体(Google Fonts,OFL;中文只带用到的字形)放进 `assets/`,渲染时不联网;版本与许可记进 `credits`。换库版本会让分段缓存失效、整片重渲 |
 | `mix_audio` | 按旁白给配乐让路:有人声的时间段把配乐压低,写进剪辑单的 `volume` 覆盖(用户手改过或锁定的片段不动),并报出旁白比画面长的镜头 |
@@ -302,12 +302,17 @@ LLM 必配;素材检索、图片生成、旁白 TTS、语音回查都是可选,
 也可以配 OpenAI 兼容接口、MiniMax、小米 MiMo、ElevenLabs 或火山豆包 3.0;每部片子的供应商与音色在「概览」里单独选,试听后再用;agent 定旁白时也会按题材先推荐一个。模型与密钥见 `.env.example`。
 模型请求默认 180 秒超时、失败重试 2 次(429 / 408 / 5xx 与网络错误指数退避;401 / 403 / 400 这类配置错误与单次超时不重试),
 可用 `MOTIONSHOT_LLM_TIMEOUT_MS` 与 `MOTIONSHOT_LLM_RETRIES` 调整。
+推理模型的思考强度用 `MOTIONSHOT_LLM_REASONING_EFFORT`(`low` / `medium` / `high` / `xhigh` / `max`)调,留空不发;
+MiniMax-M4 省略时按最高档 `max` 跑,日常活降到 `low` / `medium` 能省下不少输出 token。
+要多家用同时挂着不用改代码:在 `.env` 里按 `MOTIONSHOT_LLM_PROVIDER_<ID>_BASE_URL` / `_KEY` / `_MODELS` 加一段入口
+(`<ID>` 只用大写字母与数字,`_MODELS` 逗号分隔),之后在输入框上方的模型菜单里只挑模型,
+路由按模型名选入口(选一次会把 `MOTIONSHOT_LLM_PROVIDER` 记下来);菜单里会标出每个模型走哪家。
 走 Anthropic 协议的网关可以把 `MOTIONSHOT_LLM_PROMPT_CACHE=anthropic` 打开:给 system 消息加 `cache_control` 断点,让每一步都一样的 system 与工具定义被复用;
 缺省不发这个字段(多数 OpenAI 兼容接口自己会缓存前缀,多带字段反而可能被 400 拒掉)。
 其中 edge、MiniMax、ElevenLabs 与豆包原生返回逐词时间;OpenAI 兼容接口与 MiMo 不返回,需要配语音回查兜底。
 
 配乐与音效同样按"来源注册表"装配:缺省用本地采样包或代码合成,不需要密钥。接好的来源有:
-**生成式**(按次计费、只在点名时用)——ElevenLabs Music、ElevenLabs 音效、Stable Audio、Suno(第三方线路)、
+**生成式**(按次计费、只在点名时用)——ElevenLabs Music、ElevenLabs 音效、Stable Audio、MiniMax 音乐(纯音乐,单次最长 5 分钟)、Suno(第三方线路)、
 fal(Stable Audio 3,模型可换)、Replicate(MusicGen);
 **检索**(找现成素材、许可与作者自动写进 `credits`)——Freesound(音效与音乐)、Jamendo(音乐);
 也可以把 `MOTIONSHOT_MUSIC_URL` 指向自己的配乐服务。Suno 没有官方公开 API,默认接 Kunavo($0.09/次、失败不计费),

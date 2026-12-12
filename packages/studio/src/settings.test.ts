@@ -43,6 +43,8 @@ describe('设置:.env 的改写、校验与脱敏', () => {
     expect(() => validateSettings({ MOTIONSHOT_LLM_BASE_URL: 'not a url' })).toThrow('http(s) 地址')
     // 只提交模型名:现有的没有密钥,合起来还是缺一半
     expect(() => validateSettings({ MOTIONSHOT_LLM_MODEL: 'm' }, {})).toThrow('一起填')
+    // 密钥来自别的入口时,模型名可以单独存在(多家入口共用一套设置页)
+    expect(validateSettings({ MOTIONSHOT_LLM_MODEL: 'glm-5.4' }, {}, { MOTIONSHOT_LLM_PROVIDER_GLM_KEY: 'k' })).toEqual({ MOTIONSHOT_LLM_MODEL: 'glm-5.4' })
     // 现有的已经有密钥:只换模型名可以;把模型名清掉不行
     expect(validateSettings({ MOTIONSHOT_LLM_MODEL: 'm2' }, { MOTIONSHOT_LLM_KEY: 'k', MOTIONSHOT_LLM_MODEL: 'm1' })).toEqual({ MOTIONSHOT_LLM_MODEL: 'm2' })
     expect(() => validateSettings({ MOTIONSHOT_LLM_MODEL: '' }, { MOTIONSHOT_LLM_KEY: 'k', MOTIONSHOT_LLM_MODEL: 'm1' })).toThrow('一起填')

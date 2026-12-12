@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { createOpenAILLM, ScriptedLLM, toolCall, type LLMUsage } from './llm.js'
+import { llmFromEnv } from './agent.js'
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -265,6 +266,72 @@ describe('createOpenAILLM', () => {
     expect(seen?.aborted).toBe(false)
     controller.abort()
     expect(seen?.aborted).toBe(true)
+  })
+})
+
+describe('思考强度', () => {
+  const stubFetch = (bodies: Array<Record<string, unknown>>): (() => void) => {
+    const original = globalThis.fetch
+    globalThis.fetch = (async (_input: string | URL | Request, init?: RequestInit) => {
+      bodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>)
+      return jsonResponse({ choices: [{ message: { content: 'ok' } }] })
+    }) as typeof globalThis.fetch
+    return () => {
+      globalThis.fetch = original
+    }
+  }
+
+  it('配置了就发 reasoning_effort,没配置就一个字都不发', async () => {
+    const bodies: Array<Record<string, unknown>> = []
+    const restore = stubFetch(bodies)
+    try {
+      await createOpenAILLM({ apiKey: 'k', model: 'm', reasoningEffort: 'low' }).chat({ messages: [], tools: [] })
+      await createOpenAILLM({ apiKey: 'k', model: 'm' }).chat({ messages: [], tools: [] })
+    } finally {
+      restore()
+    }
+    expect(bodies[0]).toMatchObject({ reasoning_effort: 'low' })
+    expect(bodies[1]).not.toHaveProperty('reasoning_effort')
+  })
+
+  it('环境变量大小写与空白都认;不认识的值(比如 none)不发', async () => {
+    const bodies: Array<Record<string, unknown>> = []
+    const restore = stubFetch(bodies)
+    try {
+      await llmFromEnv({ MOTIONSHOT_LLM_KEY: 'k', MOTIONSHOT_LLM_MODEL: 'm', MOTIONSHOT_LLM_REASONING_EFFORT: ' Medium ' })!.chat({ messages: [], tools: [] })
+      await llmFromEnv({ MOTIONSHOT_LLM_KEY: 'k', MOTIONSHOT_LLM_MODEL: 'm', MOTIONSHOT_LLM_REASONING_EFFORT: 'none' })!.chat({ messages: [], tools: [] })
+    } finally {
+      restore()
+    }
+    expect(bodies[0]).toMatchObject({ reasoning_effort: 'medium' })
+    expect(bodies[1]).not.toHaveProperty('reasoning_effort')
+  })
+})
+
+describe('多入口', () => {
+  it('模型名决定入口:地址与密钥跟着走;点名入口优先', async () => {
+    const seen: Array<{ url: string; auth: string }> = []
+    const original = globalThis.fetch
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      seen.push({ url: String(input), auth: String((init?.headers as Record<string, string>).Authorization) })
+      return jsonResponse({ choices: [{ message: { content: 'ok' } }] })
+    }) as typeof globalThis.fetch
+    const env = {
+      MOTIONSHOT_LLM_KEY: 'k1',
+      MOTIONSHOT_LLM_BASE_URL: 'https://a.example/v1',
+      MOTIONSHOT_LLM_MODEL: 'glm-5.4',
+      MOTIONSHOT_LLM_PROVIDER_GLM_BASE_URL: 'https://b.example/v1',
+      MOTIONSHOT_LLM_PROVIDER_GLM_KEY: 'k2',
+      MOTIONSHOT_LLM_PROVIDER_GLM_MODELS: 'glm-5.4',
+    }
+    try {
+      await llmFromEnv(env)!.chat({ messages: [], tools: [] })
+      await llmFromEnv({ ...env, MOTIONSHOT_LLM_MODEL: 'deepseek-reasoner', MOTIONSHOT_LLM_PROVIDER: 'default' })!.chat({ messages: [], tools: [] })
+    } finally {
+      globalThis.fetch = original
+    }
+    expect(seen[0]).toEqual({ url: 'https://b.example/v1/chat/completions', auth: 'Bearer k2' })
+    expect(seen[1]).toEqual({ url: 'https://a.example/v1/chat/completions', auth: 'Bearer k1' })
   })
 })
 
