@@ -1,6 +1,7 @@
 // @motionshot/store — 门禁、手改补丁、决策审计:只能由人写的走这里,agent 拿不到这个 Store。
 import { randomUUID } from 'node:crypto'
 import { json, type SqlDriver } from './driver.js'
+import { stamp } from './stamp.js'
 import type { DecisionOwner, DecisionStore } from './store.js'
 import type { CheckpointRow, DecisionRow, OverrideRow } from './types.js'
 
@@ -38,8 +39,6 @@ const toCheckpoint = (row: RawCheckpoint): CheckpointRow => ({ ...row, approved:
 const toOverride = (row: RawOverride): OverrideRow => ({ ...row, value: parseJson(row.value) })
 const toDecision = (row: RawDecision): DecisionRow => ({ ...row, payload: parseJson(row.payload) })
 
-const now = (): string => new Date().toISOString()
-
 const ownerColumns = (owner: DecisionOwner): { filmId: string | null; workspaceId: string | null } =>
   'filmId' in owner ? { filmId: owner.filmId, workspaceId: null } : { filmId: null, workspaceId: owner.workspaceId }
 
@@ -60,7 +59,7 @@ export function decisionStore(driver: SqlDriver): DecisionStore {
           'SELECT summary, decision FROM checkpoint WHERE film_id = ? AND stage = ?',
           [filmId, stage],
         )
-        const at = now()
+        const at = stamp()
         const summary = input.summary ?? before?.summary ?? null
         const decision = input.decision !== undefined ? input.decision : parseJson(before?.decision ?? null)
         const stored = decision === null ? null : json(decision)
@@ -79,7 +78,7 @@ export function decisionStore(driver: SqlDriver): DecisionStore {
     overrides: (filmId) => driver.all<RawOverride>(`SELECT ${OVERRIDE_COLUMNS} FROM override WHERE film_id = ? ORDER BY clip_id, field`, [filmId]).map(toOverride),
 
     setOverride: (filmId, clipId, field, value) => {
-      const updatedAt = now()
+      const updatedAt = stamp()
       const existing = driver.get('SELECT 1 AS ok FROM override WHERE film_id = ? AND clip_id = ? AND field = ?', [filmId, clipId, field])
       if (existing) {
         driver.run('UPDATE override SET value = ?, updated_at = ? WHERE film_id = ? AND clip_id = ? AND field = ?', [json(value), updatedAt, filmId, clipId, field])
@@ -102,7 +101,7 @@ export function decisionStore(driver: SqlDriver): DecisionStore {
     appendDecision: (owner, payload, conversationId) => {
       const { filmId, workspaceId } = ownerColumns(owner)
       const id = randomUUID()
-      const at = now()
+      const at = stamp()
       driver.run('INSERT INTO decision (id, film_id, workspace_id, conversation_id, at, payload) VALUES (?, ?, ?, ?, ?, ?)', [
         id,
         filmId,
@@ -112,6 +111,21 @@ export function decisionStore(driver: SqlDriver): DecisionStore {
         json(payload),
       ])
       return { id, filmId, workspaceId, conversationId: conversationId ?? null, at, payload }
+    },
+
+    copy: (sourceFilmId, targetFilmId) => {
+      driver.transaction(() => {
+        driver.run(
+          `INSERT INTO checkpoint (film_id, stage, approved, summary, decision, at)
+  SELECT ?, stage, approved, summary, decision, at FROM checkpoint WHERE film_id = ?`,
+          [targetFilmId, sourceFilmId],
+        )
+        driver.run(
+          `INSERT INTO override (film_id, clip_id, field, value, updated_at)
+  SELECT ?, clip_id, field, value, updated_at FROM override WHERE film_id = ?`,
+          [targetFilmId, sourceFilmId],
+        )
+      })
     },
   }
 }

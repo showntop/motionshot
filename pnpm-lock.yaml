@@ -55,6 +55,9 @@ importers:
       '@motionshot/review':
         specifier: workspace:*
         version: link:../review
+      '@motionshot/store':
+        specifier: workspace:*
+        version: link:../store
       gsap:
         specifier: ^3.15.1
         version: 3.15.1
@@ -126,7 +129,11 @@ importers:
 
   packages/review: {}
 
-  packages/store: {}
+  packages/store:
+    dependencies:
+      '@motionshot/protocol':
+        specifier: workspace:*
+        version: link:../protocol
 
   packages/studio:
     dependencies:

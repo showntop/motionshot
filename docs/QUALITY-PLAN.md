@@ -230,7 +230,7 @@ P0–P4 的代码都已落地并已提交;当前 `pnpm typecheck` 通过,默认 
 
 | 项 | 落点 |
 |---|---|
-| 案例数据 | `protocol/src/cases.ts`:`listCases`、`readCase`、`forkCase`(源文件与素材带过去,成片、状态、门禁不带) |
+| 案例数据 | `protocol/src/cases.ts`:`listCases`、`readCase`;`store/src/library.ts`:`libraryService.forkCase`(源文件与素材带过去,成片、状态、门禁不带;同时写库与文件) |
 | 案例接口 | `GET /api/cases`、`GET /api/cases/:id/poster` 与 `/film`、`POST /api/cases/:id/fork` |
 | 示例片与封面 | `cases/code-is-picture`(7.5 秒,1280×720,默片)与 `cases/logo-sting`(8 秒,1920×1080,−14.6 LUFS),都带随片字体、真实封面与示例片;`pnpm cases` 重新生成(2026-12-12 起案例不随仓库提供,片头的源码要先手工放回) |
 | 界面 | 另一会话的 `app.js` 里 `CASES` 仍是写死的数组,等那边提交后改成读 `/api/cases` |

@@ -25,6 +25,7 @@
     "@motionshot/protocol": "workspace:*",
     "@motionshot/render": "workspace:*",
     "@motionshot/review": "workspace:*",
+    "@motionshot/store": "workspace:*",
     "gsap": "^3.15.1",
     "katex": "^0.19.1",
     "lottie-web": "^5.13.0",

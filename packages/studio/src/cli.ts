@@ -6,7 +6,8 @@ import { resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import { audioSources, llmFromEnv, qualityProfile } from '@motionshot/agent'
 import { createCapabilities } from '@motionshot/capabilities'
-import { createWorkspace, libraryRoot, listWorkspaces } from '@motionshot/protocol'
+import { libraryRoot, listWorkspaces } from '@motionshot/protocol'
+import { libraryService, openLibraryDatabase } from '@motionshot/store'
 import { SETTING_KEYS } from './settings.js'
 import { startStudioServer } from './server.js'
 import { usageLogger } from './usage.js'
@@ -36,11 +37,15 @@ async function main(): Promise<void> {
   const capabilities = createCapabilities({ audioSources: audioSources() })
   // 空库也要有入口:一个工作区都没有时先建默认工作区,顶栏下拉不会空着
   if (listWorkspaces(root).length === 0) {
+    // 库只在 bootstrap 这一下开一次;服务启动后自己会再开一个连接
+    const database = openLibraryDatabase(root)
     try {
-      createWorkspace(root, 'default', { title: '默认工作区' })
+      libraryService(root, database.driver).createWorkspace({ name: 'default', info: { title: '默认工作区' } })
       console.log('工作区库是空的,已建默认工作区:default')
     } catch (error) {
       console.error(`没能建默认工作区:${error instanceof Error ? error.message : String(error)}`)
+    } finally {
+      database.close()
     }
   }
   const studio = await startStudioServer({

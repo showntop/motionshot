@@ -13,10 +13,10 @@ import { lemoPackInfo, listReferences, type ReferenceOptions } from '@motionshot
 import { filmKey, pruneSegmentCache, renderFilmSmart, renderStills } from '@motionshot/render'
 import { SETTING_GROUPS, SETTING_KEYS, SettingsError, formatEnvValue, settingsView, updateEnv, validateSettings } from './settings.js'
 import { usageLogger } from './usage.js'
-import { openLibraryDatabase } from '@motionshot/store'
+import { libraryService, openLibraryDatabase } from '@motionshot/store'
 import { ffmpegPath, grabFrame, probe, review } from '@motionshot/review'
 import {
-  FILM_FILE, STATE_DIR, addFilm, cleanFilmTitle, clipLength, createWorkspace, filmDuration, findFilm, forkCase, isCapabilityQuestion, isChitchat, isPureDirective, libraryRoot, listCases, listWorkspaces, markHumanPlan, markHumanWorkspaceFields, normalizePlan, parseFilm, readCase, readFilmMeta, readHumanWorkspaceFields, readPlan, readProject, readWorkspaceInfo, slug, uniqueName, validName, writeFilm, writeFilmMeta, writePlan, writeWorkspaceInfo,
+  FILM_FILE, STATE_DIR, cleanFilmTitle, clipLength, filmDuration, findFilm, isCapabilityQuestion, isChitchat, isPureDirective, libraryRoot, listCases, listWorkspaces, markHumanPlan, markHumanWorkspaceFields, normalizePlan, parseFilm, readCase, readFilmMeta, readHumanWorkspaceFields, readPlan, readProject, readWorkspaceInfo, slug, uniqueName, validName, writeFilm, writeFilmMeta, writePlan, writeWorkspaceInfo,
   type Clip, type FilmDoc, type Override, type WorkspaceEntry, type WorkspaceInfo, type WorkspacePlan,
 } from '@motionshot/protocol'
 
@@ -90,8 +90,9 @@ function json(res: ServerResponse, status: number, body: unknown): void {
 }
 
 /** 请求体里的工作区层字段:只取有内容的,空的不写进 workspace.json */
-function workspaceFields(body: Record<string, unknown>): Record<string, unknown> {
-  const fields: Record<string, unknown> = {}
+type WorkspaceFields = Partial<Pick<WorkspaceInfo, 'description' | 'background' | 'intent' | 'audience' | 'platform' | 'style' | 'goals'>>
+function workspaceFields(body: Record<string, unknown>): WorkspaceFields {
+  const fields: WorkspaceFields = {}
   for (const key of ['description', 'background', 'intent', 'audience', 'platform', 'style'] as const) {
     const value = typeof body[key] === 'string' ? (body[key] as string).trim() : ''
     if (value) fields[key] = value
@@ -516,6 +517,9 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
   mkdirSync(root, { recursive: true })
   // 库:结构升级失败就拒绝启动,不带着半新半旧的结构跑
   const database = openLibraryDatabase(root)
+  const library = libraryService(root, database.driver)
+  // 磁盘上已有的工作区与片子先补上行:用户自己拷进来的文件夹、agent 开的片子
+  library.sync()
   const recordUsage = usageLogger(root)
   const web = join(import.meta.dirname, '..', 'web')
   const sessions = new Map<string, Session>()
@@ -1253,7 +1257,7 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
   }
 
     /** 左侧工作区列表:每个工作区下有哪些片子、各自到哪一步了 */
-  const library = () => ({
+  const libraryView = () => ({
     workspaces: listWorkspaces(root).map((workspace) => ({
       ...workspaceView(workspace),
       films: workspace.films.map((film) => summaryOf(workspace.name, film.dir, sessionFor(workspace.name, film.name, film.dir))),
@@ -1289,7 +1293,7 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
       if (path === '/api/references' && req.method === 'GET') {
         return json(res, 200, { references: listReferences({ casesDir, ...(options.references ?? {}) }, '').map(({ id, kind, title, description, source }) => ({ id, kind, title, description, source })) })
       }
-      if (path === '/api/library' && req.method === 'GET') return json(res, 200, library())
+      if (path === '/api/library' && req.method === 'GET') return json(res, 200, libraryView())
       // 案例:可以照着开工的灵感。fork 把案例的片子带进一个新的工作区
       if (path === '/api/cases' && req.method === 'GET') {
         return json(res, 200, {
@@ -1312,8 +1316,8 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
         const body = await readBody(req, maxBody)
         const name = typeof body.name === 'string' ? body.name.trim() : undefined
         try {
-          const forked = forkCase(casesDir, caseFork[1]!, root, name || undefined)
-          return json(res, 200, { name: forked.workspace.name, film: forked.film.name, state: stateOf(forked.workspace.name, forked.film.name) })
+          const forked = library.forkCase(casesDir, caseFork[1]!, name || undefined)
+          return json(res, 200, { name: forked.workspace.slug, film: forked.film.slug, state: stateOf(forked.workspace.slug, forked.film.slug) })
         } catch (error) {
           return json(res, error instanceof HttpError ? error.status : 404, { error: error instanceof Error ? error.message : String(error) })
         }
@@ -1433,11 +1437,11 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
         const name = title ? slug(title, 'untitled') : uniqueName(taken, 'untitled')
         if (title && taken.has(name)) return json(res, 400, { error: `已经有这个名字的工作区:${name}` })
         const label = title || `未命名工作区${name === 'untitled' ? '' : ` ${name.split('-').pop()}`}`
-        const workspace = createWorkspace(root, name, { title: label, ...workspaceFields(body) })
+        const workspace = library.createWorkspace({ name, info: { title: label, ...workspaceFields(body) } })
         // 默认只建工作区:先聊清楚共同约束,再显式加片子(body.film 给出时才顺手带一部 main)
-        if (body.film !== true) return json(res, 200, { name: workspace.name })
-        const film = addFilm(root, workspace.name, 'main', { label: title || '未命名' })
-        return json(res, 200, { name: workspace.name, film: film.name })
+        if (body.film !== true) return json(res, 200, { name: workspace.slug })
+        const film = library.createFilm({ workspace: workspace.slug, name: 'main', options: { label: title || '未命名' } })
+        return json(res, 200, { name: workspace.slug, film: film.slug })
       }
       // 改工作区层的信息:名称、描述、意图、目标、受众、平台、风格。给空串就是清掉那一项
       const patchWorkspace = /^\/api\/workspaces\/([a-z0-9-]+)$/.exec(path)
@@ -1446,7 +1450,7 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
         if (!entry) return json(res, 404, { error: `工作区不存在:${patchWorkspace[1]}` })
         const body = await readBody(req, maxBody)
         const info = readWorkspaceInfo(entry.dir) ?? { name: entry.name, createdAt: new Date().toISOString() }
-        const next: WorkspaceInfo = { ...info, ...(workspaceFields(body) as Partial<WorkspaceInfo>) }
+        const next: WorkspaceInfo = { ...info, ...workspaceFields(body) }
         // 没提到的字段不动;给了空串的清掉
         for (const key of ['title', 'description', 'background', 'intent', 'audience', 'platform', 'style'] as const) {
           if (typeof body[key] !== 'string') continue
@@ -1552,8 +1556,8 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
         const number = /^film-(\d+)$/.exec(name)?.[1] ?? /^.+variant-(\d+)$/.exec(name)?.[1]
         const base = source ? `《${readFilmMeta(source.dir).label ?? source.name}》的变体` : '新片子'
         const label = title || `${base}${number ? ` ${number}` : ''}`
-        const film = addFilm(root, ws, name, { label, ...(variantOf ? { variantOf } : {}) })
-        return json(res, 200, { name: film.name, state: stateOf(ws, film.name) })
+        const film = library.createFilm({ workspace: ws, name, options: { label, ...(variantOf ? { variantOf } : {}) } })
+        return json(res, 200, { name: film.slug, state: stateOf(ws, film.slug) })
       }
       // 删掉一部片子:整个文件夹一起删(画面、素材、成片、对话都在里面),删了就回不来
       const dropFilm = /^\/api\/workspaces\/([a-z0-9-]+)\/films\/([a-z0-9-]+)$/.exec(path)
@@ -1564,11 +1568,11 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
         if (!entry) return json(res, 404, { error: `片子不存在:${ws}/${film}` })
         const session = sessions.get(`${ws}/${film}`)
         if (session?.busy) return json(res, 409, { error: '这一轮还在进行:等它结束再删' })
-        // 先断开还开着的订阅,再删文件夹:留着的事件流会去读一个已经不在的目录
+        // 先断开还开着的订阅,再删:留着的事件流会去读一个已经不在的目录
         for (const viewer of session?.viewers ?? []) viewer.res.end()
         sessions.delete(`${ws}/${film}`)
         sticky.delete(`${ws}/${film}`)
-        rmSync(entry.dir, { recursive: true, force: true })
+        library.deleteFilm(ws, film)
         return json(res, 200, { ok: true })
       }
       const upload = /^\/api\/workspaces\/([a-z0-9-]+)\/assets$/.exec(path)

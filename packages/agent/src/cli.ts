@@ -4,9 +4,10 @@
 // 工作区或片子不存在就建(片子带上一份工作区层的共享素材);之后进入交互:每输入一句返修意见就是新一轮。
 // 返修的改动先落在草稿里,agent 交付且片子合规才合并;没合并就退出时草稿保留,下次开工前丢掉。
 import { createInterface } from 'node:readline'
-import { resolve } from 'node:path'
+import { join, resolve } from 'node:path'
 import { createCapabilities } from '@motionshot/capabilities'
-import { addFilm, createWorkspace, findFilm, listWorkspaces, slug } from '@motionshot/protocol'
+import { libraryRoot, slug } from '@motionshot/protocol'
+import { libraryService, openLibraryDatabase, type LibraryService } from '@motionshot/store'
 import { createAgent, type Agent, type AgentEvent, type AgentOutcome } from './agent.js'
 import { audioSources } from './audio.js'
 import { runChapters } from './director.js'
@@ -17,7 +18,7 @@ interface Options {
   brief?: string
   variantOf?: string
   label?: string
-  /** 库根:下面是"工作区/片子"两级 */
+  /** 用户给的库根目录(缺省 ./films);库在它的 .motionshot/ 之下,下面是"工作区/片子"两级 */
   root: string
   workspace?: string
   film?: string
@@ -68,22 +69,21 @@ function parse(argv: string[]): Options {
   return options
 }
 
-/** 定位要做的片子:给 --dir 就用那个文件夹;否则在库根下找"工作区/片子",不存在就建 */
-function locate(options: Options): { dir: string; created: boolean } {
-  if (options.dir) return { dir: resolve(options.dir), created: false }
-  const root = resolve(options.root)
+/** 定位要做的片子:给 --dir 就用那个文件夹;否则在库里找"工作区/片子",不存在就建 */
+function locate(options: Options, library: LibraryService): string {
   const workspace = slug(options.workspace ?? '', 'untitled')
   const film = slug(options.film ?? '', 'main')
+  const dir = join(library.root, workspace, film)
   if (options.variantOf) {
-    const source = findFilm(root, workspace, options.variantOf)
-    if (!source) throw new Error(`找不到要复用的片子:${workspace}/${options.variantOf}`)
-    return { dir: addFilm(root, workspace, film, { variantOf: options.variantOf, label: options.label ?? film }).dir, created: true }
+    if (!library.findFilm(workspace, options.variantOf)) throw new Error(`找不到要复用的片子:${workspace}/${options.variantOf}`)
+    library.createFilm({ workspace, name: film, options: { variantOf: options.variantOf, label: options.label ?? film } })
+    return dir
   }
-  const existing = findFilm(root, workspace, film)
-  if (existing) return { dir: existing.dir, created: false }
+  if (library.findFilm(workspace, film)) return dir
   // 工作区或片子不存在就建;新片子自动带上一份工作区层的共享素材
-  const entry = listWorkspaces(root).find((item) => item.name === workspace) ?? createWorkspace(root, workspace)
-  return { dir: addFilm(root, entry.name, film).dir, created: true }
+  if (!library.findWorkspace(workspace)) library.createWorkspace({ name: workspace })
+  library.createFilm({ workspace, name: film })
+  return dir
 }
 
 function showPause(pause: { question: string; options?: string[] }): void {
@@ -116,7 +116,18 @@ function onEvent(event: AgentEvent): void {
 
 async function main(): Promise<void> {
   const options = parse(process.argv.slice(2))
-  const filmDir = locate(options).dir
+  const root = libraryRoot(options.root)
+  // 库:工作区与片子的行在库里;给了 --dir 就不碰库
+  const database = options.dir ? null : openLibraryDatabase(root)
+  try {
+    const filmDir = options.dir ? resolve(options.dir) : locate(options, libraryService(root, database!.driver))
+    await run(options, filmDir)
+  } finally {
+    database?.close()
+  }
+}
+
+async function run(options: Options, filmDir: string): Promise<void> {
   if (options.chapters) {
     // 按章推进:每章一个干净上下文,跑到等用户确认的章就停;批准永远由用户给
     const llm = llmFromEnv()

@@ -1,11 +1,12 @@
 // @motionshot/protocol — 案例:一份可以直接开工的灵感。
 //   cases/<id>/case.json          标题、一句话需求、标签、时长与画幅
-//   cases/<id>/film/              一个完整的片子文件夹(fork 时整个带过去)
+//   cases/<id>/film/              一个完整的片子文件夹(开工时整个带过去)
 //   cases/<id>/poster.png         真实封面(可选)
 //   cases/<id>/film.mp4           示例片(可选)
-import { copyFileSync, existsSync, linkSync, mkdirSync, readFileSync, readdirSync, statSync } from 'node:fs'
-import { dirname, join } from 'node:path'
-import { addFilm, createWorkspace, listWorkspaces, listSourceFiles, slug, uniqueName, validName, type FilmEntry, type WorkspaceEntry } from './library.js'
+// 「照案例开工」要同时写库与文件,编排放在 @motionshot/store 的 libraryService.forkCase。
+import { existsSync, readFileSync, readdirSync } from 'node:fs'
+import { join } from 'node:path'
+import { validName } from './library.js'
 
 export interface CaseInfo {
   /** 目录名,也是 id */
@@ -68,48 +69,4 @@ export function listCases(casesDir: string): CaseInfo[] {
 /** 案例里片子文件夹的位置 */
 export function caseFilmDir(casesDir: string, id: string): string {
   return join(casesDir, id, 'film')
-}
-
-/**
- * 用一个案例开工:在库根下建一个工作区,把案例片子的源文件与素材带过去。
- * 成片、状态、对话不带:新工作区从案例的策划与镜头开始,由用户接着改。
- */
-export function forkCase(casesDir: string, id: string, root: string, name?: string): { workspace: WorkspaceEntry; film: FilmEntry } {
-  const info = readCase(casesDir, id)
-  if (!info) throw new Error(`没有这个案例:${id}`)
-  const source = caseFilmDir(casesDir, id)
-  if (!existsSync(join(source, 'film.html'))) throw new Error(`案例 ${id} 缺片子文件夹:${source}`)
-  const taken = new Set(listWorkspaces(root).map((workspace) => workspace.name))
-  const workspaceName = uniqueName(taken, name && validName(name) ? name : slug(info.id, info.id))
-  const workspace = createWorkspace(root, workspaceName, {
-    title: info.title,
-    description: info.description || info.say,
-    ...(info.background ? { background: info.background } : {}),
-    ...(info.intent ? { intent: info.intent } : {}),
-    ...(info.audience ? { audience: info.audience } : {}),
-    ...(info.platform ? { platform: info.platform } : {}),
-    ...(info.style ? { style: info.style } : {}),
-  })
-  const film = addFilm(root, workspaceName, 'main', { label: info.title, brief: info.say })
-  for (const file of listSourceFiles(source)) {
-    const target = join(film.dir, file)
-    mkdirSync(dirname(target), { recursive: true })
-    copyFileSync(join(source, file), target)
-  }
-  // 素材按内容命名,硬链接过来不占空间
-  const assets = join(source, 'assets')
-  if (!existsSync(assets)) return { workspace, film }
-  for (const file of readdirSync(assets)) {
-    const from = join(assets, file)
-    if (!statSync(from).isFile()) continue
-    const to = join(film.dir, 'assets', file)
-    mkdirSync(dirname(to), { recursive: true })
-    if (existsSync(to)) continue
-    try {
-      linkSync(from, to)
-    } catch {
-      copyFileSync(from, to)
-    }
-  }
-  return { workspace, film }
 }

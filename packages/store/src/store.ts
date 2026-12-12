@@ -19,10 +19,14 @@ export interface LibraryStore {
   findWorkspace(slug: string): WorkspaceRow | null
   listFilms(workspaceId: string): FilmRow[]
   findFilm(workspaceId: string, slug: string): FilmRow | null
-  createWorkspace(input: { slug: string }): WorkspaceRow
-  createFilm(input: { workspaceId: string; slug: string; variantOf?: string }): FilmRow
+  /** createdAt:同步索引时沿用文件里记的创建时间;不给就是现在 */
+  createWorkspace(input: { slug: string; createdAt?: string }): WorkspaceRow
+  /** reviewRounds:变体沿用来源片子的审查轮次;createdAt 同 createWorkspace */
+  createFilm(input: { workspaceId: string; slug: string; variantOf?: string; reviewRounds?: number; createdAt?: string }): FilmRow
   renameFilm(filmId: string, slug: string): FilmRow
   deleteFilm(filmId: string): void
+  /** 删工作区:它的片子跟着没 */
+  deleteWorkspace(workspaceId: string): void
   /** 审查轮次 + 1,返回新的轮次数 */
   addReviewRound(filmId: string): number
   /** 派生列重算:workspace.json 变了之后调用 */
@@ -46,6 +50,8 @@ export interface DecisionStore {
   clearOverride(filmId: string, clipId: string, field: string): void
   decisions(owner: DecisionOwner): DecisionRow[]
   appendDecision(owner: DecisionOwner, payload: unknown, conversationId?: string): DecisionRow
+  /** 变体沿用来源片子的人工决定:门禁与手改原样搬过去,决策审计不搬 */
+  copy(sourceFilmId: string, targetFilmId: string): void
 }
 
 /** 对话状态、撤销、用量聚合 */

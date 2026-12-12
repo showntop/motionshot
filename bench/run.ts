@@ -4,12 +4,13 @@
 //   pnpm bench --all                       全跑(30 分钟的简报会跑很久)
 // 需要 .env 里的 MOTIONSHOT_LLM_KEY 与 MOTIONSHOT_LLM_MODEL;能力(旁白、图片)按环境变量可用性降级。
 // 提问与门禁由脚本代答:提问回「按你的判断来」,门禁回「可以」。这不代表用户,只用来量流程是否走得通。
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { join, resolve } from 'node:path'
-import { addFilm, createWorkspace, filmDuration, libraryRoot, readProject } from '@motionshot/protocol'
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { filmDuration, libraryRoot, readProject } from '@motionshot/protocol'
 import { createAgent, type AgentEvent, type AgentOutcome } from '../packages/agent/src/agent.js'
 import { defaultOut } from '../packages/render/src/render.js'
 import { review } from '../packages/review/src/inspect.js'
+import { libraryService, openLibraryDatabase, type LibraryService } from '../packages/store/src/index.js'
 
 interface Brief {
   id: string
@@ -40,12 +41,13 @@ function loadBriefs(): Brief[] {
     .map((name) => JSON.parse(readFileSync(join(briefsDir, name), 'utf8')) as Brief)
 }
 
-async function runBrief(brief: Brief, root: string, maxSteps: number): Promise<Record<string, unknown>> {
+async function runBrief(brief: Brief, library: LibraryService, maxSteps: number): Promise<Record<string, unknown>> {
   const workspace = brief.id
-  const workspaceDir = join(root, workspace)
-  rmSync(workspaceDir, { recursive: true, force: true })
-  createWorkspace(root, workspace, { title: brief.title, description: brief.description })
-  const film = addFilm(root, workspace, 'main', { label: brief.title })
+  // 重跑同一条简报:上一次的片子连同库里的行一起清掉
+  if (library.findWorkspace(workspace) || existsSync(join(library.root, workspace))) library.deleteWorkspace(workspace)
+  library.createWorkspace({ name: workspace, info: { title: brief.title, description: brief.description } })
+  library.createFilm({ workspace, name: 'main', options: { label: brief.title } })
+  const filmDir = join(library.root, workspace, 'main')
 
   const tools: Record<string, { calls: number; failed: number }> = {}
   let steps = 0
@@ -59,7 +61,7 @@ async function runBrief(brief: Brief, root: string, maxSteps: number): Promise<R
   }
 
   const started = Date.now()
-  const agent = createAgent({ filmDir: film.dir, maxSteps, onEvent })
+  const agent = createAgent({ filmDir, maxSteps, onEvent })
   let outcome: AgentOutcome = await agent.send(brief.say)
   const answers: string[] = []
   while (outcome.status === 'paused') {
@@ -69,8 +71,8 @@ async function runBrief(brief: Brief, root: string, maxSteps: number): Promise<R
   }
   const minutes = Math.round((Date.now() - started) / 6000) / 10
 
-  const read = readProject(film.dir)
-  const out = join(film.dir, defaultOut(film.dir))
+  const read = readProject(filmDir)
+  const out = join(filmDir, defaultOut(filmDir))
   const clips = read.project.film.tracks.flatMap((track) => track.clips)
   const hasVoice = clips.some((clip) => clip.kind === 'audio' && clip.shot)
   const hasMusic = clips.some((clip) => clip.kind === 'audio' && !clip.shot)
@@ -130,13 +132,19 @@ async function main(): Promise<void> {
   if (wanted.length === 0) throw new Error('没有选中简报:用 --list 看有哪些,或 --all')
   mkdirSync(root, { recursive: true })
   mkdirSync(join(here, 'results'), { recursive: true })
-  for (const brief of wanted) {
-    console.log(`\n=== ${brief.id}(${brief.expect.seconds}s ${brief.expect.orientation})`)
-    const result = await runBrief(brief, root, maxSteps)
-    const file = join(here, 'results', `${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}-${brief.id}.json`)
-    writeFileSync(file, `${JSON.stringify(result, null, 2)}\n`)
-    console.log(`状态 ${result.status} · ${result.minutes} 分钟 · 工具 ${result.toolCalls} 次 · 检查 ${JSON.stringify(result.checks)}`)
-    console.log(`结果:${file}`)
+  const database = openLibraryDatabase(root)
+  try {
+    const library = libraryService(root, database.driver)
+    for (const brief of wanted) {
+      console.log(`\n=== ${brief.id}(${brief.expect.seconds}s ${brief.expect.orientation})`)
+      const result = await runBrief(brief, library, maxSteps)
+      const file = join(here, 'results', `${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}-${brief.id}.json`)
+      writeFileSync(file, `${JSON.stringify(result, null, 2)}\n`)
+      console.log(`状态 ${result.status} · ${result.minutes} 分钟 · 工具 ${result.toolCalls} 次 · 检查 ${JSON.stringify(result.checks)}`)
+      console.log(`结果:${file}`)
+    }
+  } finally {
+    database.close()
   }
 }
 
