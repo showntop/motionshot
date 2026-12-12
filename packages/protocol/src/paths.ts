@@ -12,7 +12,7 @@ export const LIBRARY_DIR = '.motionshot'
  */
 export const STATE_DIR = '.state'
 
-/** 用户给的库根(缺省 ./films)→ 库的实际目录 */
+/** 用户给的库根(缺省当前目录)→ 库的实际目录 */
 export function libraryRoot(baseDir: string): string {
   return join(resolve(baseDir), LIBRARY_DIR)
 }

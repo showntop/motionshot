@@ -41,7 +41,7 @@ protocol ────────┤
 
 ```bash
 npx motionshot doctor     # 先体检:Node、ffmpeg、模型配没配,附渲染器自己的检查
-npx motionshot studio     # 对话工作台,http://127.0.0.1:8787,工作区建在当前目录的 films/
+npx motionshot studio     # 对话工作台,http://127.0.0.1:8787,库建在当前目录的 .motionshot/
 ```
 
 打开工作台后点左下角「设置」填模型接口、密钥与模型名(任意 OpenAI 兼容接口),保存后立刻生效,
@@ -79,9 +79,9 @@ pnpm agent --brief "做一个 10 秒横屏短片,向开发者介绍 Motionshot" 
 pnpm agent --brief "同一个片子,换成竖版" --workspace intro --film vertical --variant-of main   # 变体
 ```
 
-片子放在库根(`films/.motionshot/`)下的 `<工作区>/<片子>/` 里:一个工作区是一份简报、一种风格、一批共享素材,下面可以有多部片子;
+片子放在库根(`.motionshot/`,缺省在当前目录下;`--root <目录>` 可指别处)下的 `<工作区>/<片子>/` 里:一个工作区是一份简报、一种风格、一批共享素材,下面可以有多部片子;
 工作区或片子不存在就建,新片子自动带上一份工作区层的共享素材(硬链接,不占空间)。
-门禁、手改与决策审计在库里(`films/.motionshot/db/library.db`),所以片子必须在库中:没有库的散文件夹做不了片。
+门禁、手改与决策审计在库里(`.motionshot/db/library.db`),所以片子必须在库中:没有库的散文件夹做不了片。
 
 agent 会先读指南、只问你一轮、推荐风格让你选,然后往下走。之后命令行进入交互:
 每输入一句返修意见就是新一轮,`exit` 退出。
@@ -104,7 +104,7 @@ agent 会先读指南、只问你一轮、推荐风格让你选,然后往下走�
 ### 交付物
 
 ```
-films/.motionshot/           整个库:库根 = 你给的目录(如 films)之下的 .motionshot/
+.motionshot/                  整个库:库根 = 你给的目录(缺省当前目录)之下的 .motionshot/
 ├── db/library.db            库:工作区与片子的列表、门禁与用户决定、人工手改、决策日志、审查轮次、素材索引与渲染记录
 ├── intro/                   工作区:简报、风格、共享素材
 │   ├── .state/workspace.json
@@ -113,7 +113,7 @@ films/.motionshot/           整个库:库根 = 你给的目录(如 films)之下
 │   │   └── …(下面这些)
 │   └── vertical/            另一部片子;变体会把来源片子的剪辑单、页面、素材原样带过来
 
- films/.motionshot/intro/main/
+ .motionshot/intro/main/
 ├── film.html          剪辑单:轨道、片段、声音、手改的 overrides
 ├── shots/<id>.html    每镜一页,暴露 window.film = { duration, ready, frame(t) }
 ├── timeline.js         共享时间线,页面和配乐读同一份
@@ -171,8 +171,8 @@ films/.motionshot/           整个库:库根 = 你给的目录(如 films)之下
 ## 对话工作台
 
 ```bash
-pnpm studio                                    # http://127.0.0.1:8787,库根 films/
-pnpm studio --root films --port 8787 --max-steps 24
+pnpm studio                                    # http://127.0.0.1:8787,库根缺省当前目录(库在 ./.motionshot/)
+pnpm studio --root <别的目录> --port 8787 --max-steps 24
 ```
 
 - **左侧栏**:去哪儿在上、工具在下。品牌下面是「首页」(开始新的);中间是工作区列表,当前工作区展开它的片子,片子在这里切换(主区不再有片子条);

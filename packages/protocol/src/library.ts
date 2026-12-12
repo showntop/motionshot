@@ -5,7 +5,7 @@
 //   │   ├── .state/            工作区自己的状态(workspace.json、series.json、对话)
 //   │   └── <片子>/            每部片子一个文件夹(OpenFilm 眼里的 project):剪辑单、页面、素材
 //   │       └── .state/        片子自己的状态
-// 下面这些函数收的 root 一律是库根(libraryRoot(baseDir)),不是用户给的 films 目录。
+// 下面这些函数收的 root 一律是库根(libraryRoot(baseDir)),不是用户给的那个目录。
 import { copyFileSync, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { serializeFilm } from './film-doc.js'

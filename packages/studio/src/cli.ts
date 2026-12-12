@@ -1,5 +1,5 @@
 // @motionshot/studio — 启动工作台:
-//   pnpm studio --root films --port 8787
+//   pnpm studio --port 8787            库根缺省是当前目录(库在 <当前目录>/.motionshot/);--root 可指别处
 // 没有 LLM 密钥也能启动,只是 agent 端点返回 503(可浏览已有项目与成片);
 // 模型密钥与可选项在左下角「设置」里填,写进 .env(缺省当前目录,--env 可指定),保存后立刻生效。
 import { resolve } from 'node:path'
@@ -14,7 +14,7 @@ import { startStudioServer } from './server.js'
 async function main(): Promise<void> {
   const { values } = parseArgs({
     options: {
-      root: { type: 'string', default: 'films' },
+      root: { type: 'string', default: '.' },
       port: { type: 'string', default: '8787' },
       host: { type: 'string', default: '127.0.0.1' },
       'max-steps': { type: 'string', default: String(qualityProfile().maxSteps) },
@@ -30,7 +30,7 @@ async function main(): Promise<void> {
   } catch {
     // 没有 .env 时继续用进程环境变量
   }
-  const root = libraryRoot(values.root ?? 'films')
+  const root = libraryRoot(values.root ?? '.')
   const llm = llmFromEnv(process.env) ?? undefined
   const capabilities = createCapabilities({ audioSources: audioSources() })
   // 空库也要有入口:一个工作区都没有时先建默认工作区,顶栏下拉不会空着

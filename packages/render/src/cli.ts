@@ -1,6 +1,6 @@
 // @motionshot/render — 命令行:一键重建一个项目,项目的 build.sh 调的就是它。
-//   pnpm render --dir films/demo                 成片 + 体检 + 海报
-//   pnpm render --dir films/demo --no-poster     只渲成片
+//   pnpm render --dir .motionshot/demo/main                 成片 + 体检 + 海报
+//   pnpm render --dir .motionshot/demo/main --no-poster     只渲成片
 import { existsSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'

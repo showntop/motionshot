@@ -20,8 +20,8 @@ const HELP = `motionshot — 用一句话做一支片:agent 把画面写成代�
 
 用法:motionshot <命令> [选项]
 
-  motionshot studio [--root films] [--port 8787]    对话工作台(推荐),库根缺省是当前目录下的 films/
-  motionshot agent --brief "一句话简报" [--root films --workspace <名> --film <名>]
+  motionshot studio [--root <目录>] [--port 8787]    对话工作台(推荐),库根缺省是当前目录(库在 <当前目录>/.motionshot/)
+  motionshot agent --brief "一句话简报" [--root <目录> --workspace <名> --film <名>]
   motionshot render --dir <片子文件夹> [--no-poster]
   motionshot doctor                                 检查 Node、ffmpeg 与模型配置
 

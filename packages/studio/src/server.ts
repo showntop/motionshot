@@ -20,7 +20,7 @@ import {
 } from '@motionshot/protocol'
 
 export interface StudioOptions {
-  /** 用户给的库根目录(缺省 ./films);库在它的 .motionshot/ 之下 */
+  /** 用户给的库根目录(缺省当前目录);库在它的 .motionshot/ 之下 */
   rootDir: string
   host?: string
   port?: number

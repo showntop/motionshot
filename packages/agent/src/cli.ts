@@ -1,5 +1,6 @@
 // @motionshot/agent — 命令行:用一句话让 agent 从简报开始做片。
-//   pnpm agent --brief "做一个 15 秒竖屏介绍,主题是代码即画面" --root films --workspace demo --film main
+//   pnpm agent --brief "做一个 15 秒竖屏介绍,主题是代码即画面" --workspace demo --film main
+// 库根缺省是当前目录(库在 <当前目录>/.motionshot/);--root 可指别处。
 // 工作区或片子不存在就建(片子带上一份工作区层的共享素材);之后进入交互:每输入一句返修意见就是新一轮。
 // 门禁、手改与决策审计在库里:片子必须在库中(--root 指向的那个库),没有库的散文件夹做不了片。
 // 每一轮的改动直接落在片子里并记进库里的变更集:做错了在界面上撤销这一轮,文件回到开工前的样子。
@@ -18,7 +19,7 @@ interface Options {
   brief?: string
   variantOf?: string
   label?: string
-  /** 用户给的库根目录(缺省 ./films);库在它的 .motionshot/ 之下,下面是"工作区/片子"两级 */
+  /** 用户给的库根目录(缺省当前目录);库在它的 .motionshot/ 之下,下面是"工作区/片子"两级 */
   root: string
   workspace?: string
   film?: string
@@ -33,16 +34,16 @@ interface Options {
   budget?: number
 }
 
-const HELP = `用法:pnpm agent [--brief "一句话简报"] [--root films --workspace <名> --film <名>] [--variant-of <同工作区的片子>] [--max-steps 600]
-      pnpm agent --chapters [--root films --workspace <名> --film <名>] [--budget 400] [--auto-answer]
-  工作区或片子不存在就建;没给工作区时缺省 --workspace untitled --film main
+const HELP = `用法:pnpm agent [--brief "一句话简报"] [--root <目录> --workspace <名> --film <名>] [--variant-of <同工作区的片子>] [--max-steps 600]
+      pnpm agent --chapters [--root <目录> --workspace <名> --film <名>] [--budget 400] [--auto-answer]
+  库根缺省是当前目录(库在 <当前目录>/.motionshot/);工作区或片子不存在就建;没给工作区时缺省 --workspace untitled --film main
   --variant-of:做一部变体,剪辑单、页面、素材原样带过来,只重做你要求的部分
   --chapters:长片按章推进,每章一个干净上下文;跑到等用户确认的章就停
   --auto-answer:无人值守;提问自动回「按你的判断来」,候选方案自动挑推荐的那一版
   --auto-approve:门禁自动批准,只给测试集用`
 
 function parse(argv: string[]): Options {
-  const options: Options = { root: 'films', maxSteps: qualityProfile().maxSteps, chapters: false, autoAnswer: false, autoApprove: false }
+  const options: Options = { root: '.', maxSteps: qualityProfile().maxSteps, chapters: false, autoAnswer: false, autoApprove: false }
   const take = (index: number): string => argv[index + 1] ?? ''
   for (let index = 0; index < argv.length; index++) {
     const arg = argv[index] ?? ''

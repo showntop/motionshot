@@ -88,7 +88,7 @@ function checkCapabilities(env: Record<string, string | undefined>): Check[] {
 }
 
 function checkRoot(root: string): Check {
-  const dir = libraryRoot(root === 'films' ? join(process.cwd(), 'films') : root)
+  const dir = libraryRoot(root)
   return { label: '项目根', text: existsSync(dir) ? dir : `${dir}(还没有,第一次做片时会建)` }
 }
 
@@ -123,7 +123,7 @@ export function doctor(options: {
   openfilmReport?: () => string | null
 }): { lines: string[]; ok: boolean } {
   const env = options.env
-  const checks = [checkNode(), checkFfmpeg(), checkRoot(options.root ?? 'films'), ...checkModel(env), ...checkCapabilities(env), checkStyles(env)]
+  const checks = [checkNode(), checkFfmpeg(), checkRoot(options.root ?? '.'), ...checkModel(env), ...checkCapabilities(env), checkStyles(env)]
   const lines: string[] = ['Motionshot doctor', '']
   for (const check of checks) lines.push(`${check.fix ? '✗' : check.hint ? '○' : '✓'} ${pad(check.label, 9)}${check.text}`)
   const fixes = checks.flatMap((check) => (check.fix ? [`${check.label}:${check.fix}`] : []))
@@ -145,7 +145,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1
     // 没有 .env 时继续用进程环境变量
   }
   const asked = process.argv.indexOf('--root')
-  const root = asked >= 0 ? process.argv[asked + 1] ?? 'films' : 'films'
+  const root = asked >= 0 ? process.argv[asked + 1] ?? '.' : '.'
   const report = doctor({ env: process.env, root })
   console.log(report.lines.join('\n'))
   process.exitCode = report.ok ? 0 : 1
