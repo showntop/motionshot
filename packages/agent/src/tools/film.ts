@@ -230,7 +230,7 @@ export const filmTools: ToolDefinition[] = [
           if (shot) workspace.attachStill(shot, cached)
           return done({ image: cached, cached: true, shot }, [workspace.path(cached)])
         }
-        const { image } = await renderStills(workspace.dir, { src, ts }, undefined, ctx.signal)
+        const { image } = await renderStills(workspace.home, { src, ts }, undefined, ctx.signal)
         // OpenFilm 按时刻命名静帧,不同页面取同一时刻会互相覆盖;留一份按缓存键命名的副本
         const kept = `${STATE_DIR}/stills/${key}${extname(image) || '.png'}`
         mkdirSync(dirname(workspace.path(kept)), { recursive: true })
@@ -267,7 +267,7 @@ export const filmTools: ToolDefinition[] = [
       // 存量或手改的剪辑单可能有片段没写起止:补全并落盘,成片时长才算得出来。
       // 不补的话分段会退化成整片重渲,长片门禁也会因为时长是 null 被绕过。
       if (read) {
-        const open = await fillOpenClips(workspace.dir, read.project.film)
+        const open = await fillOpenClips(workspace.home, read.project.film)
         if (open.unfilled.length > 0) {
           return fail(`剪辑单里有片段的起止定不下来,先修再渲:\n${open.unfilled.map((item) => `- ${item.id}(${item.src}):${item.reason}`).join('\n')}\n在 put_film 里给它们写上 start 和 end`)
         }
@@ -279,7 +279,7 @@ export const filmTools: ToolDefinition[] = [
         // 渲染前预检:声音与视频片段的 #t= 不能超出素材自身长度。
         // 写剪辑单时已经查过一遍,但手改、存量或绕过 put_film 写进来的 film.html 没人查,
         // 越界会渲出尾部静音或静帧,白等一整片的时间。
-        const media = await mediaIssues(workspace.dir, read.project.film)
+        const media = await mediaIssues(workspace.home, read.project.film)
         if (media.length > 0) {
           return fail(`剪辑单里有片段的 #t= 超出素材长度,先修再渲:\n${media.map((issue) => `- ${issue.message}`).join('\n')}\n在 put_film 里把 end 改到素材长度之内`, media)
         }
@@ -306,7 +306,7 @@ export const filmTools: ToolDefinition[] = [
           workspace.appendDecision({ category: 'agent', subject: '画面密度不达标仍整片渲染', choice: `每分钟 ${density.shotsPerMinute} 个镜头,最长 ${density.longestShotSeconds} 秒` })
         }
       }
-      const key = filmKey(workspace.dir)
+      const key = filmKey(workspace.home)
       const cache = workspace.cache()
       const deliverOut = cache.film?.out ?? workspace.outName()
       const asked = typeof args.out === 'string' && args.out.trim() ? args.out.trim() : ''
@@ -321,16 +321,21 @@ export const filmTools: ToolDefinition[] = [
       } catch {
         return fail(`输出路径必须在片子里:${out}`)
       }
-      mkdirSync(dirname(target), { recursive: true })
       if (!range && cache.film?.key === key && cache.film.out === out && existsSync(target)) {
         return done({ out: target, cached: true, ...(warnings.length > 0 ? { warnings } : {}) })
       }
-      const film = await renderFilmSmart(workspace.dir, { out, signal: ctx.signal, ...(range ? { range: [range[0]!, range[1]!] as [number, number] } : {}) })
+      // 渲染器会原地改写输出文件(拼接、响度归一),没法边写边记账:
+      // 先渲到缓存目录(不进变更集),渲成了再按内容记账搬进片子
+      const staged = `${STATE_DIR}/cache/staged/render${extname(out) || '.mp4'}`
+      mkdirSync(dirname(workspace.path(staged)), { recursive: true })
+      const film = await renderFilmSmart(workspace.home, { out: staged, signal: ctx.signal, ...(range ? { range: [range[0]!, range[1]!] as [number, number] } : {}) })
       if (film.code !== 0) {
+        rmSync(workspace.path(staged), { force: true })
         // 整片失败时旧成片还在,但它已经不代表这一版剪辑单:记下来,别再当已交付
         if (!range) workspace.writeJson('cache.json', { ...cache, failed: { at: new Date().toISOString(), out, message: film.log.slice(-2_000) } })
         return fail(`渲染失败:\n${film.log.slice(-2_500)}`)
       }
+      workspace.adopt(out, workspace.path(staged))
       if (!range) {
         workspace.writeJson('cache.json', { ...cache, film: { key, out }, failed: null })
         // 整片出来了:每一章都记成已渲染
@@ -342,7 +347,7 @@ export const filmTools: ToolDefinition[] = [
       }
       // 整片按镜头分段:没改到的段直接复用,只重渲改过的。出片时已自动把整体响度调到目标
       return done({
-        out: film.out,
+        out: target,
         loudness: film.loudness,
         ...(range ? { range, sample: true } : { cached: false, segments: film.segments, reused: film.reused, rendered: film.rendered }),
         ...(warnings.length > 0 ? { warnings } : {}),
@@ -394,7 +399,7 @@ export const filmTools: ToolDefinition[] = [
       const report = await review(target, limits)
       // 轨道之间的和谐:人声与配乐的电平差、音效压人声、镜头里长时间不动
       const read = tryRead(workspace)
-      const tracks = read ? await reviewTracks(workspace.dir, read.project.film, limits) : null
+      const tracks = read ? await reviewTracks(workspace.home, read.project.film, limits) : null
       if (read && tracks) report.findings.push(...stillShots(read.project.film, report.freezes, limits), ...tracks.findings)
       // 画面密度也进体检报告:镜头时长与每分钟镜头数
       const density = read ? densityOf(read.project.film) : null
@@ -440,7 +445,7 @@ export const filmTools: ToolDefinition[] = [
       if (llm && args.critique !== false) {
         for (let attempt = 0; attempt < 2; attempt++) {
           try {
-            critique = await critiqueFilm({ llm, filmDir: workspace.dir, report, sheet: workspace.path(kept), stills: stills.map((ref) => workspace.path(ref)), ...(ctx.signal ? { signal: ctx.signal } : {}) })
+            critique = await critiqueFilm({ llm, filmDir: workspace.home, report, sheet: workspace.path(kept), stills: stills.map((ref) => workspace.path(ref)), ...(ctx.signal ? { signal: ctx.signal } : {}) })
             critiqueError = null
             break
           } catch (error) {
@@ -493,7 +498,11 @@ export const filmTools: ToolDefinition[] = [
       const at = typeof args.at === 'number' && args.at >= 0 ? args.at : Math.round((((await probe(workspace.path(source))).duration || 1) / 2) * 100) / 100
       const key = shortHash('poster', out, String(at), String(info.size), String(info.mtimeMs))
       if (workspace.cached(key) && existsSync(workspace.path(out))) return done({ poster: out, at, cached: true })
-      await grabFrame(workspace.path(source), at, workspace.path(out))
+      // 取帧是外部写手:先落到缓存目录,再按内容记账搬进片子
+      const staged = `${STATE_DIR}/cache/staged/poster${extname(out) || '.png'}`
+      mkdirSync(dirname(workspace.path(staged)), { recursive: true })
+      await grabFrame(workspace.path(source), at, workspace.path(staged))
+      workspace.adopt(out, workspace.path(staged))
       workspace.remember(key, out)
       return done({ poster: out, at, cached: false })
     },

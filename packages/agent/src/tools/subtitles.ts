@@ -2,7 +2,7 @@
 // 文本以旁白原文为准(voice-index 里记着,带标点),.vtt 只负责时间:
 // 早先从 .vtt 的逐词 token 拼字,而 token 在对齐阶段就被去掉了标点,导出的字幕和画面里手写的字幕对不上。
 import { existsSync, readFileSync } from 'node:fs'
-import { writeFileInProject, type Clip } from '@motionshot/protocol'
+import type { Clip } from '@motionshot/protocol'
 import { readVoiceIndex } from '../context.js'
 import { done, fail, guardedOut, num, schema, str, tryRead, type ToolDefinition } from './shared.js'
 
@@ -190,7 +190,7 @@ export const subtitleTools: ToolDefinition[] = [
       const guarded = guardedOut(workspace, out)
       if (guarded) return fail(guarded)
       const body = usable.map((cue, index) => `${index + 1}\n${srtStamp(cue.start)} --> ${srtStamp(cue.end)}\n${cue.text}\n`).join('\n')
-      writeFileInProject(workspace.dir, out, body)
+      workspace.write(out, body)
       return done({
         file: out,
         cues: usable.length,

@@ -7,7 +7,7 @@ import { spawn } from 'node:child_process'
 import { copyFileSync, createReadStream, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { dirname, extname, join, resolve } from 'node:path'
-import { Agent, FilmWorkspace, audioSources, fillOpenClips, llmFromEnv, readPending, readViews, referenceNote, runChapters, shardFile, storeReferences, undoWithoutAgent, workspaceScopeTools, workspaceSystemPrompt, type AgentEvent, type AgentOutcome, type ConversationItem, type LLM, type Pause, type RoundUsage, type StoredReference } from '@motionshot/agent'
+import { Agent, FilmWorkspace, audioSources, fillOpenClips, llmFromEnv, readPending, readViews, referenceNote, roundLabel, runChapters, shardFile, storeReferences, workspaceScopeTools, workspaceSystemPrompt, type AgentEvent, type AgentOutcome, type ConversationItem, type LLM, type Pause, type RoundUsage, type StoredReference } from '@motionshot/agent'
 import { capabilitySummary, createCapabilities, selectTts, type Capabilities } from '@motionshot/capabilities'
 import { lemoPackInfo, listReferences, type ReferenceOptions } from '@motionshot/guides'
 import { filmKey, pruneSegmentCache, renderFilmSmart, renderStills } from '@motionshot/render'
@@ -15,7 +15,7 @@ import { SETTING_GROUPS, SETTING_KEYS, SettingsError, formatEnvValue, settingsVi
 import { filmRecord, humanDecisions, libraryService, openLibraryDatabase, workspaceRecord, type FilmRow, type FilmStatus, type HumanDecisions, type WorkspaceRow } from '@motionshot/store'
 import { ffmpegPath, grabFrame, probe, review } from '@motionshot/review'
 import {
-  FILM_FILE, STATE_DIR, cleanFilmTitle, clipLength, filmDuration, findFilm, isCapabilityQuestion, isChitchat, isPureDirective, libraryRoot, listCases, listWorkspaces, markHumanPlan, markHumanWorkspaceFields, normalizePlan, parseFilm, readCase, readFilmMeta, readHumanWorkspaceFields, readPlan, readProject, readWorkspaceInfo, slug, uniqueName, validName, writeFilm, writeFilmMeta, writePlan, writeWorkspaceInfo,
+  FILM_FILE, STATE_DIR, cleanFilmTitle, clipLength, filmDuration, findFilm, isCapabilityQuestion, isChitchat, isPureDirective, libraryRoot, listCases, listWorkspaces, markHumanPlan, markHumanWorkspaceFields, normalizePlan, parseFilm, readCase, readFilmMeta, readHumanWorkspaceFields, readPlan, readProject, readWorkspaceInfo, serializeFilm, slug, uniqueName, validName, writeFilmMeta, writePlan, writeWorkspaceInfo,
   type Clip, type FilmDoc, type Override, type WorkspaceEntry, type WorkspaceInfo, type WorkspacePlan,
 } from '@motionshot/protocol'
 
@@ -405,10 +405,9 @@ const REVIEW_REF = /(^|\/)review-\d+\.png$/
 
 /**
  * 一部片子的制作进度:每一项都对应一件落盘的实物。
- * 草稿里也照这个读——这一轮写进草稿的东西立刻算数,不用等合并。
  */
 const progressOf = (workspace: FilmWorkspace): MakeProgress => {
-  const doc = readFilmDoc(workspace.dir)
+  const doc = readFilmDoc(workspace.home)
   const clips = clipsOf(doc)
   // 画面片段与它的旁白片段标同一个 data-shot;音乐音效没有 shot
   const pages = clips.filter((clip) => clip.kind === 'page' && clip.shot)
@@ -425,8 +424,7 @@ const progressOf = (workspace: FilmWorkspace): MakeProgress => {
     voices: voices.length,
     sound: sound.length,
     cut: pages.length > 0 && pages.every((clip) => clip.end !== null),
-    // 返修轮在草稿里做,草稿不带成片(大文件不拷):片子已经出过片就算出过
-    out: existsSync(workspace.path(outName)) || existsSync(join(workspace.home, outName)),
+    out: existsSync(workspace.path(outName)),
     poster: files.some((file) => POSTER_REF.test(file)),
     subtitles: files.some((file) => file.toLowerCase().endsWith('.srt')),
     credits: files.includes('credits.md'),
@@ -495,9 +493,9 @@ function isBlankFilm(workspace: FilmWorkspace): boolean {
   const realBrief = meta.brief && !isNotRequirement(meta.brief) ? meta.brief : ''
   if (realBrief || meta.topic) return false
   if (!workspace.sourceFiles().every((ref) => ref === 'film.html')) return false
-  if (!existsSync(join(workspace.dir, FILM_FILE))) return true
+  if (!existsSync(join(workspace.home, FILM_FILE))) return true
   try {
-    return readProject(workspace.dir).project.film.tracks.every((track) => track.clips.length === 0)
+    return readProject(workspace.home).project.film.tracks.every((track) => track.clips.length === 0)
   } catch {
     return true
   }
@@ -579,7 +577,7 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
   let capabilities: Capabilities = options.capabilities
   const settings = { envFile: options.envFile ?? null, fromShell: options.envFromShell ?? [] }
 
-  /** 每部片子一个会话:同一个 FilmWorkspace 实例,草稿状态才对得上 */
+  /** 每部片子一个会话:同一个 FilmWorkspace 实例,这一轮的记账状态才对得上 */
   const sessionOf = (ws: string, film: string): Session | null => {
     const entry = findFilm(root, ws, film)
     return entry ? sessionFor(ws, film, entry.dir) : null
@@ -631,8 +629,8 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
   }
 
   /**
-   * 工作区层的会话:只聊共同约束、开新片子。对话落在工作区目录,不开草稿也不拍快照
-   * (写工作区层的信息风险低,更不该把整个工作区复制一份)。
+   * 工作区层的会话:只聊共同约束、开新片子。对话落在工作区目录。
+   * (写工作区层的信息风险低,更不该把整个工作区复制一份。)
    */
   const workspaceSessionOf = (workspace: string): Session | null => {
     const entry = listWorkspaces(root).find((item) => item.name === workspace)
@@ -658,7 +656,6 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
               ...(options.maxSteps ? { maxSteps: options.maxSteps } : {}),
               scope: 'workspace',
               tools: workspaceScopeTools,
-              draft: false,
               system: () => {
                 const pack = lemoPackInfo({ casesDir, ...(options.references ?? {}) })
                 return (
@@ -733,11 +730,11 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
   }
 
   /**
-   * 一部片子到哪一步了:按磁盘上的实物算(挂起的问题、草稿标记、成片、剪辑单)。
+   * 一部片子到哪一步了:按磁盘上的实物算(挂起的问题、成片、剪辑单)。
    * 「这一轮在跑」是进程内的事,列表读库时再叠加,不落库。
    */
   const statusOf = (workspace: FilmWorkspace, doc: FilmDoc | null, outExists: boolean, pending: Pause | null): FilmStatus =>
-    pending ? 'waiting' : workspace.inDraft ? 'draft' : outExists ? 'ready' : doc && clipsOf(doc).length > 0 ? 'cut' : 'empty'
+    pending ? 'waiting' : outExists ? 'ready' : doc && clipsOf(doc).length > 0 ? 'cut' : 'empty'
 
   /** 库里的一行 → 列表里的一部片子:只读派生列,不碰文件 */
   const filmView = (ws: string, row: FilmRow): Record<string, unknown> => ({
@@ -754,7 +751,7 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
 
   /** 片子现在算出来的摘要写回库里(派生列):列表页下一回直接读库,不用再读文件 */
   const indexFilm = (row: FilmRow, workspace: FilmWorkspace): void => {
-    const doc = readFilmDoc(workspace.dir)
+    const doc = readFilmDoc(workspace.home)
     const outName = workspace.cache().film?.out ?? workspace.outName()
     library.library.refreshFilm(row.id, {
       label: readFilmMeta(workspace.home).label ?? null,
@@ -788,11 +785,12 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
   /**
    * 没写起止的片段按素材时长补全并落盘。
    * 存量片子与用户手改的剪辑单走这里:补完之后成片时长、逐镜分段、时间线都是确切值,不用估。
+   * 这是人自己动剪辑单:不记进变更集,撤销某一轮时它算用户的手改,留着不动。
    */
   const fillOpen = async (session: Session): Promise<{ filled: string[]; unfilled: Array<{ id: string; src: string; reason: string }> }> => {
-    const read = readProject(session.workspace.dir)
-    const result = await fillOpenClips(session.workspace.dir, read.project.film)
-    if (result.filled.length > 0) writeFilm(session.workspace.dir, read.project.film)
+    const read = readProject(session.workspace.home)
+    const result = await fillOpenClips(session.workspace.home, read.project.film)
+    if (result.filled.length > 0) session.workspace.writeHuman(FILM_FILE, serializeFilm(read.project.film))
     return result
   }
 
@@ -802,6 +800,12 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
       .rounds()
       .filter((row) => row.status !== 'voided')
       .map((row) => row.round)
+
+  /** 现在撤销会撤掉哪一轮:第几轮、用户当时说的第一句话(界面上确认时用);没有可撤的一轮返回 null */
+  const undoable = (workspace: FilmWorkspace): { round: number; label: string | null } | null => {
+    const round = aliveRounds(workspace).at(-1)
+    return round === undefined ? null : { round, label: roundLabel(workspace.home, round) }
+  }
 
   /**
    * 人侧对话:每轮一个分片文件,只读还活着的那几轮;每行里给人看的 view 就是气泡的内容。
@@ -867,17 +871,12 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
     // 打开这部片子:它现在算出来的摘要写回库里,列表页下一回直接读库
     if (row) indexFilm(row, workspace)
     const siblings = filmRowsOf(ws)
-    const dir = workspace.dir
+    const dir = workspace.home
     const read = existsSync(join(dir, FILM_FILE)) ? readProject(dir) : null
     const checkpoints = workspace.checkpoints()
     const cache = workspace.cache()
     const outName = cache.film?.out ?? workspace.outName()
-    // 草稿期返回的是片子真正文件夹里的上一版成片:草稿不拷成片,但用户仍要看已交付的那一版
-    const fileIn = (base: string, ref: string): string | null => {
-      const full = resolve(base, ref)
-      return full.startsWith(base + '/') ? full : null
-    }
-    const outFile = [fileIn(workspace.dir, outName), fileIn(workspace.home, outName)].find((file) => file !== null && existsSync(file)) ?? null
+    const outFile = existsSync(workspace.path(outName)) ? workspace.path(outName) : null
     const outExists = outFile !== null
     const failed = cache.failed ?? null
     const files = workspace.sourceFileStats()
@@ -909,8 +908,8 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
       },
       /** 同工作区里的其它片子:新建变体时选来源 */
       siblings: siblings.filter((item) => item.slug !== film).map((item) => ({ name: item.slug, title: item.idxLabel ?? item.slug })),
-      /** 这一轮在草稿里做(第一次制作也一样):交付且合规才合并;停在半路就留着这份草稿 */
-      draft: workspace.draft(),
+      /** 可以撤销的最近一轮:第几轮、用户当时说的第一句话;没有可撤的一轮是 null */
+      undo: undoable(workspace),
       dir: workspace.home,
       busy: session.busy,
       /** 按章推进在后台跑:前端按状态轮询,不走事件流 */
@@ -926,7 +925,6 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
       /** 长片的章:进度与是否已被用户确认 */
       chapters: chaptersOf(session),
       reviewRounds: workspace.reviewRounds(),
-      snapshots: workspace.snapshots(),
       credits: workspace.credits(),
       files: fileRefs,
       savedAt,
@@ -959,9 +957,8 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
         filmHtml: existsSync(join(dir, FILM_FILE)),
         clips: clipsOf(read?.project.film ?? null).length,
         issues: (read?.issues ?? []).length,
-        inDraft: workspace.inDraft,
         out: outExists ? outName : null,
-        dir: workspace.dir,
+        dir: workspace.home,
         /** 没写起止(#t=)的片段:按整段素材播,时长要量素材才知道,整片时长因此算不出来 */
         openClips: openClipsOf(read?.project.film ?? null),
       },
@@ -1114,7 +1111,7 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
     session.roundBefore = roundBefore
     running
       .then((outcome) => {
-        if (outcome.status !== 'paused' && !reported) publish(session, { type: 'done', text: outcome.text, status: outcome.status, ...(outcome.draft ? { draft: outcome.draft } : {}) })
+        if (outcome.status !== 'paused' && !reported) publish(session, { type: 'done', text: outcome.text, status: outcome.status })
       })
       .catch((error: unknown) => publish(session, { type: 'error', message: error instanceof Error ? error.message : String(error) }))
       .finally(() => {
@@ -1202,7 +1199,7 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
       if (existsSync(target)) return fileUrl(ws, film, workspace.rel(target))
       mkdirSync(dirname(target), { recursive: true })
       if (clip.kind === 'page') {
-        const still = await renderStills(workspace.dir, { src: clip.src, ts: [at] })
+        const still = await renderStills(workspace.home, { src: clip.src, ts: [at] })
         copyFileSync(workspace.path(still.image), target)
       } else if (clip.kind === 'video') await grabFrame(source, at, target)
       else return null
@@ -1238,13 +1235,14 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
   /** 手改:登记后立刻合并进剪辑单;agent 之后写剪辑单也覆盖不掉 */
   const setOverrides = (ws: string, film: string, session: Session, clipId: string, overrides: Override[]): { code: number; body: unknown } => {
     if (!Array.isArray(overrides) || typeof clipId !== 'string') return { code: 400, body: { error: '需要 clipId 与 overrides 数组' } }
-    const read = readProject(session.workspace.dir)
+    const read = readProject(session.workspace.home)
     const clip = clipsOf(read.project.film).find((item) => item.id === clipId)
     if (!clip) return { code: 404, body: { error: `没有片段 ${clipId}` } }
     if (!session.human) return { code: 400, body: { error: '工作区层没有手改:手改属于某一部片子' } }
     session.human.setOverrides(clipId, overrides)
     clip.overrides = overrides
-    writeFilm(session.workspace.dir, read.project.film)
+    // 人自己动剪辑单:不记进变更集,撤销某一轮时它算用户的手改,留着不动
+    session.workspace.writeHuman(FILM_FILE, serializeFilm(read.project.film))
     return { code: 200, body: { ok: true, state: stateOf(ws, film) } }
   }
 
@@ -1612,7 +1610,7 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
           return subscribe(res, session, Number.isFinite(after) ? after : null, false)
         }
         if (action === 'thumb' && req.method === 'GET') {
-          const doc = readFilmDoc(session.workspace.dir)
+          const doc = readFilmDoc(session.workspace.home)
           const clip = clipsOf(doc).find((item) => item.id === url.searchParams.get('clip'))
           if (!clip) return json(res, 404, { error: '没有这个片段' })
           // p:片段内的相对位置(0–1),胶片条按它取同一段素材的不同时刻
@@ -1706,7 +1704,6 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
             const spoken = video ? `${text}\n\n${referenceNote(video.rel)}` : text
             const withWorkspace = first && description && !smallTalk && !text.includes(description) ? `【工作区描述】${description}\n\n${spoken}` : spoken
             return agent.send(withWorkspace, {
-              snapshotLabel: text.slice(0, 60),
               ...(referenceNames.length > 0 ? { displayText: shown } : {}),
               ...(images.length > 0 ? { images } : {}),
             })
@@ -1714,7 +1711,7 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
           return
         }
         if (action === 'stop') {
-          // 叫停这一轮:在途的模型请求与渲染被打断,做完的改动留在草稿里;结束时会照常发一条 done
+          // 叫停这一轮:在途的模型请求与渲染被打断,做完的改动留在片子里;结束时会照常发一条 done
           if (!session.busy || !session.agent) return json(res, 409, { error: '现在没有在进行的一轮' })
           session.agent.abort()
           return json(res, 200, { ok: true })
@@ -1786,11 +1783,11 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
           return json(res, 200, { ok: true, state: stateOf(ws, film) })
         }
         if (action === 'undo') {
-          // 草稿没合并:对话以落盘的为准;已合并的一轮:文件和对话一起回到之前。
-          // 没有活跃 agent 时也要把库里那一轮标成撤销,不然重启后会把撤掉的那一轮又找回来
-          const agent = agentOf(session)
-          const undone = agent ? agent.undo() : undoWithoutAgent(session.workspace)
+          // 撤销最近一轮:库里那一轮标成撤销,文件按变更集逆序回到开工前的样子;
+          // 用户在这一轮里手改过的文件保留。对话按库里的行重读,撤掉的那一轮不再出现
+          const undone = session.workspace.undoLastRound()
           if (!undone) return json(res, 404, { error: '没有可撤销的一轮' })
+          session.agent?.reload()
           return json(res, 200, { ok: true, undone, state: stateOf(ws, film) })
         }
         if (action === 'fix-clips') {
@@ -1803,26 +1800,26 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
         }
         if (action === 'render') {
           // 没有剪辑单或剪辑单是空的:别渲一个空片出来,直接说清楚
-          if (!existsSync(join(session.workspace.dir, FILM_FILE))) return json(res, 400, { error: '这部片子还没有剪辑单(film.html):让 agent 先排剪辑单,再重新渲染' })
+          if (!existsSync(join(session.workspace.home, FILM_FILE))) return json(res, 400, { error: '这部片子还没有剪辑单(film.html):让 agent 先排剪辑单,再重新渲染' })
           // 存量或手改的剪辑单可能有片段没写起止:先按素材时长补全并落盘,成片时长与逐镜分段才算得准
           const open = await fillOpen(session)
           if (open.unfilled.length > 0) {
             return json(res, 400, { error: `有片段的起止定不下来,先修再渲:\n${open.unfilled.map((item) => `- ${item.id}(${item.src}):${item.reason}`).join('\n')}` })
           }
-          const read = readProject(session.workspace.dir)
+          const read = readProject(session.workspace.home)
           const errors = read.issues.filter((issue) => issue.level === 'error')
           if (errors.length > 0) return json(res, 400, { error: `片子不合规,先修好再渲:\n${errors.map((issue) => issue.message).join('\n')}` })
           if (clipsOf(read.project.film).length === 0) return json(res, 400, { error: '剪辑单里一个片段都没有:让 agent 重新排剪辑单(put_film),再渲染' })
           const cache = session.workspace.cache()
           const out = cache.film?.out ?? session.workspace.outName()
-          const result = await renderFilmSmart(session.workspace.dir, { out })
+          const result = await renderFilmSmart(session.workspace.home, { out })
           if (result.code !== 0) {
             // 失败时旧成片还在,但它已经不是这一版的产物:记下来,状态页别再说"已交付"
-            session.workspace.writeJson('cache.json', { ...cache, failed: { at: new Date().toISOString(), out, message: result.log.slice(-2_000) } })
+            session.workspace.writeHumanState('cache.json', { ...cache, failed: { at: new Date().toISOString(), out, message: result.log.slice(-2_000) } })
             return json(res, 500, { error: `渲染失败:\n${result.log.slice(-2_000)}` })
           }
-          session.workspace.writeJson('cache.json', { ...cache, film: { key: filmKey(session.workspace.dir), out }, failed: null })
-          pruneSegmentCache(session.workspace.dir, read.project.film)
+          session.workspace.writeHumanState('cache.json', { ...cache, film: { key: filmKey(session.workspace.home), out }, failed: null })
+          pruneSegmentCache(session.workspace.home, read.project.film)
           return json(res, 200, { ok: true, mode: result.mode, segments: result.segments, reused: result.reused, rendered: result.rendered, loudness: result.loudness, report: await review(result.out), state: stateOf(ws, film) })
         }
       }
@@ -1835,15 +1832,9 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
         const session = tail.length > 0 ? sessionOf(ws!, film!) : null
         if (session) {
           const rel = tail.join('/')
-          const dir = session.workspace.dir
-          let target = resolve(dir, rel)
+          const dir = session.workspace.home
+          const target = resolve(dir, rel)
           if (!target.startsWith(dir + '/')) return json(res, 400, { error: '路径落在片子外' })
-          // 草稿里没有的文件(已交付成片、海报)回落到片子真正的文件夹
-          if (!existsSync(target) && session.workspace.inDraft && !rel.split('/').includes('..')) {
-            const home = session.workspace.home
-            const fallback = resolve(home, rel)
-            if (fallback.startsWith(home + '/') && existsSync(fallback)) target = fallback
-          }
           return serveFile(target, req, res)
         }
         const entry = listWorkspaces(root).find((item) => item.name === ws)

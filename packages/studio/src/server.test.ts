@@ -84,7 +84,7 @@ function makeFilm(dir: string): void {
   writeFileSync(join(dir, 'shots/one.html'), PAGE)
 }
 
-/** 只用 outName / writeJson / beginDraft / snapshot 的用例:给片子一份内存库里的记录就够 */
+/** 只用 outName / writeJson 的用例:给片子一份内存库里的记录就够 */
 function filmOf(dir: string): FilmWorkspace {
   const database = openDatabase(openSqlite(':memory:'))
   const library = libraryStore(database.driver)
@@ -441,7 +441,7 @@ describe('工作台:状态', () => {
   })
 })
 
-describe('工作台:对话与草稿', () => {
+describe('工作台:对话与撤销', () => {
   it('参考图随这句话进模型,参考视频只把路径写进消息', async () => {
     await post('/api/workspaces', { title: 'demo', film: true })
     const llm = new ScriptedLLM([{ role: 'assistant', content: '看到了' }])
@@ -559,7 +559,7 @@ describe('工作台:对话与草稿', () => {
         line(3, 'response', { step: 0, content: null, toolCalls: [{ id: 'w', type: 'function', function: { name: 'write_file', arguments: JSON.stringify({ file: 'shots/one.html', content: PAGE }) } }] }),
         line(4, 'tool', { step: 0, toolCallId: 'w', name: 'write_file', ok: true, result: JSON.stringify({ ok: true, file: 'shots/one.html' }) }, { kind: 'tool', name: 'write_file', args: { file: 'shots/one.html', content: PAGE }, ok: true, note: null, images: [] }),
         line(5, 'response', { step: 1, content: '做好了' }),
-        line(6, 'done', { step: 1, status: 'done', text: '做好了' }, { kind: 'agent', text: '做好了', status: 'done', draft: null }),
+        line(6, 'done', { step: 1, status: 'done', text: '做好了' }, { kind: 'agent', text: '做好了', status: 'done' }),
       ].join('\n') + '\n',
     )
     writeFileSync(join(dir, `.state/conversation/${String(undone.round).padStart(4, '0')}.jsonl`), `${line(7, 'user', { text: '撤掉的那一句' }, { kind: 'user', text: '撤掉的那一句' })}\n`)
@@ -654,7 +654,7 @@ describe('工作台:对话与草稿', () => {
     await talking.close()
   })
 
-  it('首轮提问挂起、答复后交付;返修轮落在草稿里,交付后合并;撤销回到这一轮之前', async () => {
+  it('首轮提问挂起、答复后交付;返修轮的改动落在片子里;撤销回到这一轮之前', async () => {
     await post('/api/workspaces', { title: 'demo', description: '一份描述', film: true })
     const llm = new ScriptedLLM([ask('q'), final('做好了'), write(PAGE.replace('2', '3')), final('改好了')])
     const talking = await open({ llm })
@@ -678,37 +678,37 @@ describe('工作台:对话与草稿', () => {
     expect(after.conversation[1].tools[0]).toMatchObject({ name: 'ask_user', ok: true, note: null })
     await talking.close()
 
-    // 返修轮:改动先落在草稿里
+    // 返修轮:改动直接落在片子里,记进这一轮的变更集
     const revising = await open({ llm: new ScriptedLLM([write(PAGE.replace('2', '3')), final('改好了')]) })
     const revise = `http://127.0.0.1:${revising.url.split(':').pop()}`
     const stream = await fetch(`${revise}/api/workspaces/demo/films/main/agent`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ message: '换时长' }) })
     const events = await types(stream)
-    expect(events.at(-1)).toMatchObject({ type: 'done', draft: 'committed' })
+    expect(events.at(-1)).toMatchObject({ type: 'done' })
     expect(events.find((event) => event.type === 'tool')).toMatchObject({ name: 'write_file', ok: true, note: null })
     expect(readFileSync(join(root, 'demo/main/shots/one.html'), 'utf8')).toContain('duration: 3')
     const committed = await get('/api/workspaces/demo/films/main')
-    expect(committed.draft).toBeNull()
+    // 现在撤销会撤掉返修这一轮:界面上确认时看到的就是这一轮与用户当时说的话
+    expect(committed.undo).toEqual({ round: 2, label: '换时长' })
     // 首轮:提问、答复、交付;返修轮:改文件、交付
     expect(committed.conversation.map((item: { kind: string }) => item.kind)).toEqual(['user', 'agent', 'user', 'agent', 'user', 'agent', 'agent'])
     expect(committed.conversation[5].tools[0]).toMatchObject({ name: 'write_file', ok: true, args: { file: 'shots/one.html', content: PAGE.replace('2', '3') } })
     expect(committed.conversation.at(-1).text).toBe('改好了')
 
-    // 再来一轮但停在问题上:草稿留着,撤销就丢掉它
+    // 再来一轮但停在问题上:撤销把这一轮撤掉,对话回到它之前
     const paused = await open({ llm: new ScriptedLLM([ask('q2'), final('好')]) })
     const pause = `http://127.0.0.1:${paused.url.split(':').pop()}`
     const pending = await fetch(`${pause}/api/workspaces/demo/films/main/agent`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ message: '再改' }) })
     await pending.text()
-    const draft = await get('/api/workspaces/demo/films/main')
-    expect(draft.pending.question).toBe('要竖屏吗?')
+    const waiting = await get('/api/workspaces/demo/films/main')
+    expect(waiting.pending.question).toBe('要竖屏吗?')
+    expect(waiting.undo).toEqual({ round: 3, label: '再改' })
     const undone = await post('/api/workspaces/demo/films/main/undo', {})
-    expect(undone.undone).toEqual({ kind: 'draft', label: '再改' })
+    expect(undone.undone).toEqual({ round: 3, restored: 0, kept: [] })
     expect(undone.state.pending).toBeNull()
     expect(undone.state.conversation).toHaveLength(committed.conversation.length)
-    expect(await post('/api/workspaces/demo/films/main/undo', {})).toMatchObject({ undone: { kind: 'snapshot', label: '换时长' } })
-    // 那一轮新建的文件一并撤掉(这个片子的首轮只问过问题,还没有镜头页面)
+    // 再撤:返修那一轮新建的页面一并撤掉(这个片子的首轮只问过问题,还没有镜头页面)
+    expect(await post('/api/workspaces/demo/films/main/undo', {})).toMatchObject({ undone: { round: 2, restored: 1, kept: [] } })
     expect(existsSync(join(root, 'demo/main/shots/one.html'))).toBe(false)
-    // 已合并的那一轮撤销后,对话也回到那一轮之前
-    expect(undone.state.conversation).toHaveLength(committed.conversation.length)
     await paused.close()
     await revising.close()
   })
@@ -799,7 +799,7 @@ describe('工作台:对话与草稿', () => {
     await talking.close()
   })
 
-  it('返修草稿进行中:已交付成片仍在状态里,文件也能取到', async () => {
+  it('已交付的成片在状态里,文件也能取到', async () => {
     await post('/api/workspaces', { title: 'chat', film: true })
     const film = await post('/api/workspaces/chat/films', {})
     const dir = join(root, 'chat', film.name)
@@ -808,14 +808,10 @@ describe('工作台:对话与草稿', () => {
     const out = ws.outName()
     writeFileSync(join(dir, out), 'mp4')
     ws.writeJson('cache.json', { refs: {}, film: { key: 'k', out } })
-    expect((await get(`/api/workspaces/chat/films/${film.name}`)).out).toMatchObject({ name: out })
-
-    // 开草稿(草稿不拷成片):界面仍要看到已交付的那一版
-    ws.beginDraft('返修', ws.snapshot('返修'))
-    const during = await get(`/api/workspaces/chat/films/${film.name}`)
-    expect(during.out).toMatchObject({ name: out })
-    expect(during.diagnostics.out).toBe(out)
-    expect(during.steps.now).toBeNull()
+    const state = await get(`/api/workspaces/chat/films/${film.name}`)
+    expect(state.out).toMatchObject({ name: out })
+    expect(state.diagnostics.out).toBe(out)
+    expect(state.steps.now).toBeNull()
     const file = await fetch(`${base}/files/chat/${film.name}/${out}`)
     expect(file.status).toBe(200)
     expect(await file.text()).toBe('mp4')
@@ -1120,7 +1116,7 @@ describe('工作台:中止、重连与接口防护', () => {
     }
   }
 
-  it('叫停进行中的一轮:在途的模型请求被打断,做完的改动留在草稿里', async () => {
+  it('叫停进行中的一轮:在途的模型请求被打断,做完的改动留在片子里', async () => {
     const room = await studioWith(held([write(PAGE), final('做好了')]))
     try {
       expect(await room.start()).toEqual({ ok: true, started: true })
@@ -1141,10 +1137,10 @@ describe('工作台:中止、重连与接口防护', () => {
       expect(ending.at(-1)!.event).toMatchObject({ type: 'done', status: 'aborted' })
       const after = await room.state()
       expect(after.busy).toBe(false)
-      expect(after.draft.label).toBe('做个短片')
+      expect(after.undo).toEqual({ round: 1, label: '做个短片' })
       expect(after.pending).toBeNull()
-      // 改动只在草稿里,真正的文件夹没动
-      expect(existsSync(join(root, 'demo/main/shots/one.html'))).toBe(false)
+      // 做完的改动留在片子里:撤销这一轮能收回去
+      expect(existsSync(join(root, 'demo/main/shots/one.html'))).toBe(true)
       expect(await room.stop()).toEqual({ error: '现在没有在进行的一轮' })
     } finally {
       await room.close()
@@ -1416,9 +1412,8 @@ describe('工作台:工作区层的对话', () => {
     // 工作区层的信息写回了工作区根;片子真的开出来了
     expect(JSON.parse(readFileSync(join(root, 'brand/.state/workspace.json'), 'utf8'))).toMatchObject({ background: '频道做给独立开发者', audience: '独立开发者' })
     expect(existsSync(join(root, 'brand/film/film.html'))).toBe(true)
-    // 工作区层不开草稿;对话落在工作区目录,不在任何片子里
+    // 工作区层的对话落在工作区目录,不在任何片子里
     expect(existsSync(join(root, 'brand/.state/conversation/0001.jsonl'))).toBe(true)
-    expect(existsSync(join(root, 'brand/.state/draft.json'))).toBe(false)
     const after = await get('/api/workspaces/brand')
     expect(after.films.map((film: { name: string }) => film.name)).toEqual(['film'])
     expect(after.conversation.length).toBeGreaterThan(0)

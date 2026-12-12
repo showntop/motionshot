@@ -340,7 +340,7 @@ export function localImageMessage(paths: string[]): LLMMessage {
 }
 
 /**
- * 把本地路径的图片读成 data URL。读不到(草稿已合并、文件已删)就丢掉那张图;
+ * 把本地路径的图片读成 data URL。读不到(那一轮被撤销、文件已删)就丢掉那张图;
  * 一张都不剩就丢掉整条消息——只留一句"上一步产出了图片"会误导模型以为自己看过了。
  */
 export function hydrateImages(messages: LLMMessage[], read: (path: string) => string | null): LLMMessage[] {

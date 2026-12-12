@@ -79,9 +79,29 @@ afterEach(() => {
 
 const run = (name: string, args: unknown = {}) => executeTool(name, args, ctx())
 
+/** 开工一轮:之后 workspace 的写入记进变更集;delete_file 也只认这一轮新建的文件 */
+function openRound(): void {
+  workspace.beginChanges(workspace.record.beginRound().id)
+}
+
+/** 收工:这一轮标成 committed,之后的写入不再记账 */
+function closeRound(): void {
+  workspace.endChanges()
+  workspace.record.commitRound(workspace.record.rounds().at(-1)!.id)
+}
+
+/** 外部写手(渲染器)落成片:先写进缓存目录,再按内容记账搬进片子 */
+function adoptFile(file: string, content: string): void {
+  const staged = join(dir, '.state/cache/staged', file.split('/').pop()!)
+  mkdirSync(join(dir, '.state/cache/staged'), { recursive: true })
+  writeFileSync(staged, content)
+  workspace.adopt(file, staged)
+}
+
 describe('删除文件', () => {
   it('删这一轮自己产出的文件:页面、多余的成片、自制的文本素材', async () => {
-    // 这一轮新写的页面:草稿外没有它
+    openRound()
+    // 这一轮新写的页面:变更集里记着「改前不存在」
     await run('write_file', { file: 'shots/extra.html', content: PAGE })
     expect(existsSync(join(dir, 'shots/extra.html'))).toBe(true)
     const page = await run('delete_file', { file: 'shots/extra.html' })
@@ -89,7 +109,7 @@ describe('删除文件', () => {
     expect(existsSync(join(dir, 'shots/extra.html'))).toBe(false)
 
     // 多余的成片:名字带中文也没关系
-    writeFileSync(join(dir, '41个sorry-AI数学暗战.mp4'), 'x')
+    adoptFile('41个sorry-AI数学暗战.mp4', 'x')
     expect((await run('delete_file', { file: '41个sorry-AI数学暗战.mp4' })).result.ok).toBe(true)
     expect(existsSync(join(dir, '41个sorry-AI数学暗战.mp4'))).toBe(false)
 
@@ -100,6 +120,7 @@ describe('删除文件', () => {
   })
 
   it('剪辑单还引用着它时删掉:回一句说明,让模型去改剪辑单', async () => {
+    openRound()
     await run('write_file', { file: 'shots/one.html', content: PAGE })
     await run('put_film', { film: film() })
     const deleted = await run('delete_file', { file: 'shots/one.html' })
@@ -109,11 +130,11 @@ describe('删除文件', () => {
   })
 
   it('开工前就有的东西一律不删:已交付的成片、用户自己的文件、上一轮做的页面', async () => {
-    // 一轮开工:先拍快照,快照记下当时有哪些文件与成片
+    // 上一轮做的页面与用户自己的文件:开工前就有,变更集里没有「新建」这一笔
     writeFileSync(join(dir, 'film.mp4'), 'delivered')
     writeFileSync(join(dir, 'old.mp4'), 'users')
     await run('write_file', { file: 'shots/old.html', content: PAGE })
-    workspace.snapshot('开工')
+    openRound()
 
     for (const file of ['film.mp4', 'old.mp4', 'shots/old.html']) {
       const refused = await run('delete_file', { file })
@@ -129,9 +150,18 @@ describe('删除文件', () => {
     expect(existsSync(join(dir, 'shots/new.html'))).toBe(false)
   })
 
+  it('没有开着的一轮:删除只能在一次问答里做', async () => {
+    await run('write_file', { file: 'shots/one.html', content: PAGE })
+    const refused = await run('delete_file', { file: 'shots/one.html' })
+    expect(refused.result.ok).toBe(false)
+    expect(String(refused.result.error)).toContain('没有开着的一轮')
+    expect(existsSync(join(dir, 'shots/one.html'))).toBe(true)
+  })
+
   it('工具落的素材、剪辑单、状态目录、第三方库都删不了', async () => {
-    mkdirSync(join(dir, 'assets'), { recursive: true })
-    writeFileSync(join(dir, 'assets/vo.mp3'), 'x')
+    openRound()
+    // 这一轮新建、但没登记为自制:工具落的素材
+    workspace.write('assets/vo.mp3', 'x')
     const tool = await run('delete_file', { file: 'assets/vo.mp3' })
     expect(tool.result.ok).toBe(false)
     expect(String(tool.result.error)).toContain('没有登记为自制')
@@ -1385,18 +1415,22 @@ describe('剪辑单与门禁', () => {
     expect(retried.result.critiqueError).toBeUndefined()
   }, 120_000)
 
-  it('撤销会清掉这一轮新建的文件和这一轮出的成片;之前就有的素材留着', async () => {
+  it('撤销一轮:这一轮新建的文件与出的成片一并撤掉;之前就有的素材留着', async () => {
+    openRound()
     await run('write_file', { file: 'shots/one.html', content: PAGE })
     await run('make_sfx', { kind: 'whoosh' })
-    const id = workspace.snapshot('第一轮')
+    closeRound()
+    openRound()
     await run('write_file', { file: 'shots/two.html', content: PAGE })
-    writeFileSync(join(dir, 'film.mp4'), 'mp4')
-    workspace.restoreSnapshot(id)
+    adoptFile('film.mp4', 'mp4')
+    closeRound()
+    expect(workspace.undoLastRound()).toEqual({ round: 2, restored: 2, kept: [] })
     expect(existsSync(join(dir, 'shots/two.html'))).toBe(false)
     expect(existsSync(join(dir, 'film.mp4'))).toBe(false)
     expect(workspace.images()).toEqual([])
     // 素材不在"源文件"清单里(它不算片子写了什么),但撤销不能删掉它
     expect(readdirSync(join(dir, 'assets')).length).toBeGreaterThan(0)
+    expect(existsSync(join(dir, 'shots/one.html'))).toBe(true)
   })
 
   it('agent 写不了剪辑单、素材与状态目录:门禁、人工手改、决策日志只属于用户', async () => {
@@ -1430,12 +1464,12 @@ describe('剪辑单与门禁', () => {
 
   it('agent 没有"批准"和"撤销"工具:撤销只属于用户', async () => {
     expect(toolDefinitions.map((tool) => tool.function.name)).not.toContain('undo_last')
+    openRound()
     await run('write_file', { file: 'shots/one.html', content: PAGE })
-    workspace.snapshot('第一轮')
     const result = await run('undo_last')
     expect(result.result.ok).toBe(false)
     expect(result.result.error).toContain('没有这个工具')
-    expect(workspace.snapshots()).toHaveLength(1)
+    expect(existsSync(join(dir, 'shots/one.html'))).toBe(true)
   })
 
   it('人工手改优先于 agent 写入的 overrides', async () => {
@@ -1455,14 +1489,15 @@ describe('剪辑单与门禁', () => {
     expect(workspace.decisions()[0]).toMatchObject({ category: 'style', subject: '全片', choice: 'keynote' })
   })
 
-  it('快照与撤销', async () => {
+  it('撤销一轮:这一轮改过的文件回到开工前的样子', async () => {
+    openRound()
     await run('write_file', { file: 'shots/one.html', content: PAGE })
-    const id = workspace.snapshot('第一轮')
+    closeRound()
+    openRound()
     await run('write_file', { file: 'shots/one.html', content: PAGE.replace('duration: 4', 'duration: 5') })
-    expect(workspace.restoreSnapshot(id)).toBe(true)
-    expect(id).toBe(1)
+    closeRound()
+    expect(workspace.undoLastRound()).toEqual({ round: 2, restored: 1, kept: [] })
     expect(readFileSync(join(dir, 'shots/one.html'), 'utf8')).toBe(PAGE)
-    expect(workspace.snapshots()).toEqual([])
   })
 
   it('没有成片时 review_film 明确报错', async () => {
@@ -1916,7 +1951,7 @@ describe('工作区层的对话', () => {
     expect(made.result.film).toBe('film')
     expect(readFilmMeta(join(wsDir, 'film'))).toMatchObject({ label: '核心概念', topic: '代码即画面', narrative: '先抛出问题,再给三个例子' })
     const film = filmOf(join(wsDir, 'film')).workspace
-    const seen = await executeTool('get_workspace', {}, { workspace: film, capabilities, references: { lemoLib: null, filmDir: film.dir } })
+    const seen = await executeTool('get_workspace', {}, { workspace: film, capabilities, references: { lemoLib: null, filmDir: film.home } })
     expect(seen.result.self).toMatchObject({ topic: '代码即画面', narrative: '先抛出问题,再给三个例子' })
     expect(seen.result.workspace).toMatchObject({ plan: { films: [] } })
   })
@@ -1934,7 +1969,7 @@ describe('工作区层的对话', () => {
     expect(readFilmMeta(join(wsDir, 'film-variant'))).toMatchObject({ variantOf: 'film' })
     // 在第一部的对话里继续做系列下一部:落到同一个工作区,返回新片名(用户明确要另开,传 force)
     const firstFilm = filmOf(join(wsDir, 'film')).workspace
-    const next = await executeTool('create_film', { title: '第二部', brief: '继续做系列第二部', topic: '下一站', force: true }, { workspace: firstFilm, scope: 'film', capabilities, references: { lemoLib: null, filmDir: firstFilm.dir } })
+    const next = await executeTool('create_film', { title: '第二部', brief: '继续做系列第二部', topic: '下一站', force: true }, { workspace: firstFilm, scope: 'film', capabilities, references: { lemoLib: null, filmDir: firstFilm.home } })
     expect(next.result.ok).toBe(true)
     const nextName = String(next.result.film)
     expect(existsSync(join(wsDir, nextName))).toBe(true)
@@ -1945,7 +1980,7 @@ describe('工作区层的对话', () => {
     await wsRun('create_film', { title: '第一部', brief: '先有一部' })
     await wsRun('create_film', { title: '第二部', brief: '再来一部' })
     const blank = filmOf(join(wsDir, 'film-2')).workspace
-    const ctx = { workspace: blank, scope: 'film' as const, capabilities, references: { lemoLib: null, filmDir: blank.dir } }
+    const ctx = { workspace: blank, scope: 'film' as const, capabilities, references: { lemoLib: null, filmDir: blank.home } }
     // 空片子:用户想做的就是这一部
     const refused = await executeTool('create_film', { title: '小狗啃骨头', brief: '做一只狗啃骨头的视频' }, ctx)
     expect(refused.result.ok).toBe(false)
@@ -1968,7 +2003,7 @@ describe('工作区层的对话', () => {
     expect(readFilmMeta(join(wsDir, 'film')).label).toBeUndefined()
 
     const film = filmOf(join(wsDir, 'film')).workspace
-    const ctx = { workspace: film, scope: 'film' as const, capabilities, references: { lemoLib: null, filmDir: film.dir } }
+    const ctx = { workspace: film, scope: 'film' as const, capabilities, references: { lemoLib: null, filmDir: film.home } }
     // 还有 brief 可写:只跳过片名,不把这一轮整个拒掉
     const changed = await executeTool('update_film', { title: '你有哪些渲染引擎', brief: '做一支关于渲染引擎的片子' }, ctx)
     expect(changed.result.ok).toBe(true)
@@ -1986,7 +2021,7 @@ describe('工作区层的对话', () => {
   it('update_film:brief 存全文,超过 4000 字符才截断并说明截了多少', async () => {
     await wsRun('create_film', { title: '长简报', brief: '一句话' })
     const film = filmOf(join(wsDir, 'film')).workspace
-    const ctx = { workspace: film, scope: 'film' as const, capabilities, references: { lemoLib: null, filmDir: film.dir } }
+    const ctx = { workspace: film, scope: 'film' as const, capabilities, references: { lemoLib: null, filmDir: film.home } }
     // 用户原文里的硬约束(配色、数字怎么滚)不能被悄悄截掉:两千字的简报要整份留下
     const mid = '全片只用一种强调色。'.repeat(200)
     const kept = await executeTool('update_film', { brief: mid }, ctx)

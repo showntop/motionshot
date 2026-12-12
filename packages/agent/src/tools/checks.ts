@@ -544,7 +544,7 @@ async function checkSync(ctx: { workspace: FilmWorkspace }, detail: boolean): Pr
  */
 async function checkDeterminism(ctx: { workspace: FilmWorkspace }): Promise<ToolRun> {
   if (!tryRead(ctx.workspace)) return fail('还没有剪辑单(先 put_film)')
-  const look = await checkFilm(ctx.workspace.dir)
+  const look = await checkFilm(ctx.workspace.home)
   // ✗ 开头的是问题,它下面缩进的行是原因与对比图,跟着问题一起给出去
   const problems: string[] = []
   for (const line of look.log.split('\n')) {

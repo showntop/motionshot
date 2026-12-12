@@ -1,8 +1,8 @@
 // @motionshot/store — 库里的行:业务层看到的样子(驼峰),查询里用 `AS "camelCase"` 取别名。
 // idx_ 前缀的列是派生列:可以从文件重算,重建索引就是清空它们再按需重算。
 
-/** empty:空片子 cut:有剪辑单没成片 ready:已交付 waiting:等用户答复 busy:这一轮在跑;draft:返修还在草稿里 */
-export type FilmStatus = 'empty' | 'cut' | 'ready' | 'waiting' | 'busy' | 'draft'
+/** empty:空片子 cut:有剪辑单没成片 ready:已交付 waiting:等用户答复 busy:这一轮在跑 */
+export type FilmStatus = 'empty' | 'cut' | 'ready' | 'waiting' | 'busy'
 export type ConversationStatus = 'running' | 'committed' | 'voided'
 
 export interface WorkspaceRow {

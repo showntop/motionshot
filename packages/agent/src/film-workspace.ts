@@ -2,46 +2,46 @@
 // 状态是可读的 JSON,agent 不直接碰它,只通过工具读写。
 // 门禁、手改、决策审计与审查轮次不在文件里,在库里的那一份记录中(见 @motionshot/store 的 LibraryRecord):
 // 门禁与手改只能由人写,这个类只有读它们的份。
+// 改文件只有一条路(write / writeVendored / remove / adopt)。有开着的一轮时,每次改动都先记进库里的变更集:
+// 改前的内容存进 .state/objects/<sha256>,记一行(改前 hash、改后 hash),最后才动文件。
+// 撤销一轮是「库里那一轮标成撤销」加「按相反的顺序把文件放回去」,不是一件事务:
+// 崩在半路时变更集里剩下的行就是没回滚完的,下次打开片子接着做。
 //   cache.json       内容寻址缓存(只缓存确定性步骤)
 //   stills.json      镜头 id → 关键帧
 //   credits.json     第三方素材与许可
-//   history/<n>/     每轮返修前的快照,撤销用
-//   drafts/<n>/      返修中的草稿:这一轮的所有改动先落在这里,模型交付且片子合规才合并回去
-//   draft.json       当前草稿的标记:id、标签、对应的快照
+//   objects/         变更集引用的改前内容,按 sha256 命名
 import { createHash } from 'node:crypto'
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, rmdirSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
-import { FILM_FILE, STATE_DIR, createFilm, linkOrCopy, readProject, serializeFilm, writeFileInProject, type CheckpointDecision, type Issue, type Override } from '@motionshot/protocol'
-import type { LibraryRecord } from '@motionshot/store'
+import { FILM_FILE, STATE_DIR, createFilm, readProject, serializeFilm, type CheckpointDecision, type Issue, type Override } from '@motionshot/protocol'
+import type { JournalRow, LibraryRecord } from '@motionshot/store'
 
-/** 快照时跳过的目录与产物 */
-const SKIP_DIRS = new Set(['.openfilm', STATE_DIR, '.git', 'node_modules'])
-const SKIP_FILE = /\.(mp4|mov|webm|tmp-\d+)$/
+const OBJECTS_DIR = `${STATE_DIR}/objects`
 /**
- * 入草稿、合并回去时整份带走的状态。对话分片(.state/conversation/)不在其中:它只住在真正的文件夹里,
- * 撤销靠库里那一轮的标记,不靠把对话拷来拷去。
- * 工具写进 .state/ 的状态都要列在这里:漏掉一个,草稿合并时它就随草稿目录一起没了。
- * 事实台账、配音索引、长片记忆与字体记录曾经这样丢过——下一轮读不到台账,也不知道旁白已经生成过。
+ * 不进变更集的路径:缓存、静帧、样片、对话分片、参考、对象库与渲染器的内部目录。
+ * 它们不是「这一轮改出来的内容」:撤销不该动它们,记下来只会让回滚去删用户要留的东西。
  */
-const DRAFT_STATE_FILES = ['cache.json', 'credits.json', 'stills.json', 'research.json', 'voice-index.json', 'memory.json', 'fonts.json', 'music.json']
-/** 入草稿、合并回去时只增不减的缓存(文件按内容命名) */
-const DRAFT_STATE_CACHES = ['cache', 'stills']
-const MEDIA_FILE = /\.(mp4|mov|webm)$/
-/** 快照里记"拍快照时有哪些成片"的清单 */
-const OUTPUTS_FILE = '.outputs'
-
-export interface DraftInfo {
-  id: number
-  /** 这一轮的用户消息(截断) */
-  label: string
-  /** 开工前的快照 */
-  snapshot: number
-  startedAt: string
-}
-
-export type UndoResult = { kind: 'draft'; label: string } | { kind: 'snapshot'; id: number; label: string }
+const UNJOURNALED = [
+  `${STATE_DIR}/cache/`,
+  `${STATE_DIR}/stills/`,
+  `${STATE_DIR}/samples/`,
+  `${STATE_DIR}/conversation/`,
+  `${STATE_DIR}/reference/`,
+  `${OBJECTS_DIR}/`,
+  `${STATE_DIR}/spans.jsonl`,
+  '.openfilm/',
+]
+/** 源文件清单里跳过的目录:渲染器内部、状态目录、版本库与依赖 */
+const SKIP_DIRS = new Set(['.openfilm', STATE_DIR, '.git', 'node_modules'])
 
 export type Stage = 'treatment' | 'look' | 'sample' | `chapter:${string}`
+
+/** 撤销一轮的结果:撤的是第几轮、回滚了多少个文件、哪些文件因为用户在这一轮里改过而保留 */
+export interface UndoResult {
+  round: number
+  restored: number
+  kept: string[]
+}
 
 /** 长片的章:进度落盘,中断后从断点接着做 */
 export interface Chapter {
@@ -98,228 +98,234 @@ const SOURCE_EXTENSIONS = /\.(html|js|css|md|txt|json|vtt|srt|wav|mp3|ogg|png|jp
  */
 const AUTHORED_ASSET_EXTENSIONS = /\.(html?|m?js|css|json|svg|txt|md)$/i
 
-function atomicWrite(target: string, content: string): void {
+/** 先写临时文件再改名:读到一半的文件不会出现 */
+function writeAtomic(target: string, bytes: Uint8Array): void {
   mkdirSync(dirname(target), { recursive: true })
   const temp = `${target}.tmp-${process.pid}`
-  writeFileSync(temp, content)
+  writeFileSync(temp, bytes)
   renameSync(temp, target)
+}
+
+/** 内容的 hash:变更集与对象库按它认内容(完整的 sha256,不做截断) */
+function hashOf(bytes: Uint8Array): string {
+  return createHash('sha256').update(bytes).digest('hex')
+}
+
+/** 删掉文件后把它留下的空目录清掉:目录不是内容,撤销时会按需重建 */
+function pruneEmptyDirs(target: string, home: string): void {
+  for (let dir = dirname(target); dir.startsWith(`${home}/`); dir = dirname(dir)) {
+    try {
+      if (readdirSync(dir).length > 0) return
+      rmdirSync(dir)
+    } catch {
+      return
+    }
+  }
 }
 
 export function shortHash(...parts: string[]): string {
   return createHash('sha256').update(parts.join('\u0000')).digest('hex').slice(0, 16)
 }
 
+/** 素材文件名用的短 hash:同内容只写一次 */
 function bytesHash(bytes: Uint8Array): string {
-  return createHash('sha256').update(bytes).digest('hex').slice(0, 16)
-}
-
-/** 入快照的源文件;素材、成片、状态目录与写入中的临时文件都跳过 */
-function walkSource(folder: string, relDir: string, visit: (relDir: string, name: string) => void): void {
-  for (const name of readdirSync(folder)) {
-    if (SKIP_DIRS.has(name) || SKIP_FILE.test(name) || name === 'assets' || name === '.label' || name === OUTPUTS_FILE) continue
-    const full = join(folder, name)
-    if (statSync(full).isDirectory()) walkSource(full, `${relDir}${name}/`, visit)
-    else visit(relDir, name)
-  }
-}
-
-/**
- * 草稿里的成片与样片:不在源文件快照里,合并时要按原路径搬回去。
- * 输出可以带子目录(render_film 的 out),所以这里也只能递归。
- */
-function walkMedia(folder: string, relDir: string, visit: (relDir: string, name: string) => void): void {
-  for (const name of readdirSync(folder)) {
-    if (SKIP_DIRS.has(name) || name === 'assets') continue
-    const full = join(folder, name)
-    if (statSync(full).isDirectory()) walkMedia(full, `${relDir}${name}/`, visit)
-    else if (MEDIA_FILE.test(name)) visit(relDir, name)
-  }
-}
-
-/** 把一个文件夹里的文件硬链接(不行就复制)到另一个文件夹;已有的不动 */
-function linkTree(source: string, target: string): void {
-  if (!existsSync(source)) return
-  for (const name of readdirSync(source)) {
-    const from = join(source, name)
-    if (statSync(from).isDirectory()) linkTree(from, join(target, name))
-    else linkOrCopy(from, join(target, name))
-  }
+  return hashOf(bytes).slice(0, 16)
 }
 
 export class FilmWorkspace {
-  /** 片子真正的文件夹:用户看的、交付的都是它 */
+  /** 片子的文件夹:用户看的、交付的都是它 */
   readonly home: string
-  /** 这部片子(或这个工作区)在库里的记录:门禁、手改、决策审计与审查轮次 */
+  /** 这部片子(或这个工作区)在库里的记录:门禁、手改、决策审计、审查轮次与变更集 */
   readonly record: LibraryRecord
+  /** 开着的一轮:这一轮的改动记进变更集;没有开着的一轮就是普通写入 */
+  private roundId: string | null = null
 
   constructor(filmDir: string, record: LibraryRecord) {
     this.home = resolve(filmDir)
     this.record = record
     mkdirSync(this.home, { recursive: true })
+    // 上次崩在半路的撤销在这里做完:库里的行说还欠着哪些文件没回滚
+    this.recover()
   }
 
-  /**
-   * 现在干活用的文件夹:返修进行中是草稿,否则是真正的文件夹。
-   * 工具、页面、剪辑单的读写都跟着它走;工作台给人看的也是它(能看见 agent 正在做的)。
-   */
-  get dir(): string {
-    return this.inDraft ? this.draftDir : this.home
+  /** 开工:这一轮的文件改动开始记进变更集 */
+  beginChanges(conversationId: string): void {
+    this.roundId = conversationId
   }
 
-  /** 草稿标记每次现读:别的进程(命令行、另一个工作台)开了或丢了草稿也看得见 */
-  private get marker(): DraftInfo | null {
-    return this.readHome<DraftInfo | null>('draft.json', null)
+  /** 收工:之后的写入不再记变更集 */
+  endChanges(): void {
+    this.roundId = null
   }
 
-  get draftDir(): string {
-    return join(this.home, STATE_DIR, 'drafts', String(this.marker?.id ?? ''))
-  }
-
-  get inDraft(): boolean {
-    return this.marker !== null && existsSync(this.draftDir)
+  /** 现在有没有开着的一轮 */
+  get inRound(): boolean {
+    return this.roundId !== null
   }
 
   get stateDir(): string {
-    return join(this.dir, STATE_DIR)
+    return join(this.home, STATE_DIR)
   }
 
-  /** 成片的缺省文件名按真正的文件夹取名(草稿文件夹是数字,不能拿来当片名) */
+  /** 成片的缺省文件名按文件夹名取 */
   outName(): string {
     return `${this.home.split('/').filter(Boolean).pop() ?? 'film'}.mp4`
   }
 
-  draft(): DraftInfo | null {
-    return this.inDraft ? this.marker : null
-  }
-
   /** 片子现在的 error 级校验问题(剪辑单读不了也算) */
   errors(): Issue[] {
-    if (!existsSync(join(this.dir, FILM_FILE))) return []
+    if (!existsSync(join(this.home, FILM_FILE))) return []
     try {
-      return readProject(this.dir).issues.filter((issue) => issue.level === 'error')
+      return readProject(this.home).issues.filter((issue) => issue.level === 'error')
     } catch (error) {
       return [{ level: 'error', message: `读不了剪辑单:${error instanceof Error ? error.message : String(error)}` }]
     }
   }
 
-  /**
-   * 开始一轮返修的草稿:把当前文件复制一份到 drafts/<n>/(素材与分段缓存硬链接,不占空间),
-   * 之后这一轮的改动都落在草稿里,真正的文件夹保持开工前的样子。
-   */
-  beginDraft(label: string, snapshot: number): DraftInfo {
-    if (this.inDraft) this.discardDraft()
-    const drafts = join(this.home, STATE_DIR, 'drafts')
-    const id = Math.max(0, ...(existsSync(drafts) ? readdirSync(drafts).map(Number).filter(Number.isFinite) : [])) + 1
-    const dir = join(this.home, STATE_DIR, 'drafts', String(id))
-    mkdirSync(dir, { recursive: true })
-    walkSource(this.home, '', (relDir, name) => {
-      const dest = join(dir, relDir, name)
-      mkdirSync(dirname(dest), { recursive: true })
-      cpSync(join(this.home, relDir, name), dest)
-    })
-    linkTree(join(this.home, 'assets'), join(dir, 'assets'))
-    // 草稿的状态目录要先建好:真目录里有状态文件时,cpSync 到不存在的目录会直接报错
-    mkdirSync(join(dir, STATE_DIR), { recursive: true })
-    for (const name of DRAFT_STATE_FILES) {
-      const from = join(this.home, STATE_DIR, name)
-      if (existsSync(from)) cpSync(from, join(dir, STATE_DIR, name))
-    }
-    for (const name of DRAFT_STATE_CACHES) linkTree(join(this.home, STATE_DIR, name), join(dir, STATE_DIR, name))
-    const info: DraftInfo = { id, label, snapshot, startedAt: new Date().toISOString() }
-    mkdirSync(join(this.home, STATE_DIR), { recursive: true })
-    atomicWrite(join(this.home, STATE_DIR, 'draft.json'), `${JSON.stringify(info, null, 2)}\n`)
-    return info
-  }
-
-  /**
-   * 把草稿合并回真正的文件夹:这一轮改动的文件、新建的素材、成片、状态都回去;
-   * 草稿里删掉而快照里有的文件一并撤掉。只应在片子合规时调用。
-   */
-  commitDraft(): boolean {
-    if (!this.inDraft) return false
-    const draft = this.draftDir
-    const homeState = join(this.home, STATE_DIR)
-    const kept = new Set<string>()
-    walkSource(draft, '', (relDir, name) => {
-      const rel = `${relDir}${name}`
-      kept.add(rel)
-      const dest = join(this.home, relDir, name)
-      mkdirSync(dirname(dest), { recursive: true })
-      cpSync(join(draft, relDir, name), dest)
-    })
-    const stale: string[] = []
-    const before = join(homeState, 'history', String(this.draft()?.snapshot ?? ''))
-    if (existsSync(before)) {
-      walkSource(before, '', (relDir, name) => {
-        if (!kept.has(`${relDir}${name}`)) stale.push(`${relDir}${name}`)
-      })
-    }
-    for (const file of stale) rmSync(join(this.home, file), { force: true })
-    linkTree(join(draft, 'assets'), join(this.home, 'assets'))
-    for (const name of DRAFT_STATE_CACHES) linkTree(join(draft, STATE_DIR, name), join(homeState, name))
-    walkMedia(draft, '', (relDir, name) => {
-      const dest = join(this.home, relDir, name)
-      mkdirSync(dirname(dest), { recursive: true })
-      renameSync(join(draft, relDir, name), dest)
-    })
-    for (const name of DRAFT_STATE_FILES) {
-      const from = join(draft, STATE_DIR, name)
-      if (!existsSync(from)) continue
-      rmSync(join(homeState, name), { force: true })
-      renameSync(from, join(homeState, name))
-    }
-    rmSync(draft, { recursive: true, force: true })
-    rmSync(join(homeState, 'draft.json'), { force: true })
-    return true
-  }
-
-  /** 丢掉草稿与它对应的快照,真正的文件夹没被动过 */
-  discardDraft(): boolean {
-    if (!this.inDraft) return false
-    const snapshot = this.draft()?.snapshot
-    rmSync(this.draftDir, { recursive: true, force: true })
-    if (snapshot !== undefined) rmSync(join(this.home, STATE_DIR, 'history', String(snapshot)), { recursive: true, force: true })
-    rmSync(join(this.home, STATE_DIR, 'draft.json'), { force: true })
-    return true
-  }
-
-  /**
-   * 撤销最近一轮:返修还在草稿里(模型没交付、或片子不合规没合并)就丢掉草稿;
-   * 否则回到最近一份快照之前的版本。没有可撤销的返回 null。
-   */
-  undo(): UndoResult | null {
-    if (this.inDraft) {
-      const label = this.draft()?.label ?? ''
-      this.discardDraft()
-      return { kind: 'draft', label }
-    }
-    const last = this.snapshots().at(-1)
-    if (!last) return null
-    this.restoreSnapshot(last.id)
-    return { kind: 'snapshot', ...last }
-  }
-
   /** 片子根内的绝对路径;拒绝落到片子外 */
   path(file: string): string {
-    const target = resolve(this.dir, file)
-    if (target !== this.dir && !target.startsWith(this.dir + '/')) throw new Error(`路径落在片子外:${file}`)
+    const target = resolve(this.home, file)
+    if (target !== this.home && !target.startsWith(this.home + '/')) throw new Error(`路径落在片子外:${file}`)
     return target
   }
 
   /** 片子相对路径(正斜杠) */
   rel(target: string): string {
-    return relative(this.dir, target).split('\\').join('/')
+    return relative(this.home, target).split('\\').join('/')
   }
 
-  /** 真正文件夹里的状态文件(不看草稿);写了标记但文件夹还没建好时返回缺省值 */
-  readHome<T>(name: string, fallback: T): T {
-    try {
-      return JSON.parse(readFileSync(join(this.home, STATE_DIR, name), 'utf8')) as T
-    } catch {
-      return fallback
+  /**
+   * 写一个片子内的文件(相对路径,小写);有开着的一轮时先记变更集。
+   * 写坏会让片子不合规的内容由工具自己回退:回退也是一次记账的写入,撤销时两步一起还原。
+   */
+  write(file: string, content: string | Uint8Array): void {
+    if (file !== file.toLowerCase()) throw new Error(`文件名必须全小写:${file}`)
+    const target = this.path(file)
+    this.change(this.rel(target), target, typeof content === 'string' ? Buffer.from(content, 'utf8') : content)
+  }
+
+  /**
+   * 写一个第三方库文件(assets/lib/ 下):包自带的文件名不能改成小写——包内的 CSS 按原名引用它们,
+   * 协议对这一目录豁免全小写。除此以外与 write 一样记账。
+   */
+  writeVendored(file: string, content: string | Uint8Array): void {
+    if (!file.startsWith('assets/lib/')) throw new Error(`第三方库文件只能落在 assets/lib/ 下:${file}`)
+    const target = this.path(file)
+    this.change(this.rel(target), target, typeof content === 'string' ? Buffer.from(content, 'utf8') : content)
+  }
+
+  /** 删一个片子内的文件;有开着的一轮时先记变更集 */
+  remove(file: string): void {
+    const target = this.path(file)
+    if (existsSync(target)) this.change(this.rel(target), target, null)
+  }
+
+  /**
+   * 把一个已经写好的临时文件搬进片子:渲染器、海报这类外部写手先落在 .state/cache/ 下(不进变更集),
+   * 再按内容记账搬进来——它们自己会在原地改写文件,没法边写边记账。
+   */
+  adopt(file: string, staged: string): void {
+    const target = this.path(file)
+    this.change(this.rel(target), target, readFileSync(staged), staged)
+  }
+
+  /**
+   * 记账并落盘。beforeHash 是改前内容的 hash(没有就是新建),afterHash 是改后的(null 是删除)。
+   * 顺序固定:改前内容进对象库 → 记一行 → 动文件。崩在中间时,回滚看文件现在的内容认得出「这条没落盘」。
+   */
+  private change(rel: string, target: string, bytes: Uint8Array | null, from?: string): void {
+    const land = (): void => {
+      if (bytes === null) {
+        rmSync(target, { force: true })
+        pruneEmptyDirs(target, this.home)
+      } else if (from) {
+        mkdirSync(dirname(target), { recursive: true })
+        renameSync(from, target)
+      } else writeAtomic(target, bytes)
+    }
+    if (this.roundId === null || UNJOURNALED.some((prefix) => rel.startsWith(prefix))) {
+      land()
+      return
+    }
+    const before = existsSync(target) ? readFileSync(target) : null
+    const beforeHash = before === null ? null : hashOf(before)
+    const afterHash = bytes === null ? null : hashOf(bytes)
+    if (beforeHash === afterHash) {
+      // 内容没变:不记也不写;临时文件没用了
+      if (from) rmSync(from, { force: true })
+      return
+    }
+    if (before !== null) this.keep(beforeHash!, before)
+    this.record.recordChange({ conversationId: this.roundId, path: rel, beforeHash, afterHash })
+    land()
+  }
+
+  /** 改前的内容存进对象库:撤销时按 hash 取回来 */
+  private keep(hash: string, bytes: Uint8Array): void {
+    const file = join(this.home, OBJECTS_DIR, hash)
+    if (!existsSync(file)) writeAtomic(file, bytes)
+  }
+
+  /**
+   * 把一轮记下的变更逆序回滚,每条回滚完就销掉(崩在半路下次接着做)。
+   * 文件现在的内容既不是这条记的改后内容、也不是改前内容,说明这一轮里有人改过它(用户的手改):
+   * 保留用户的版本,这个文件更早的改动也不再回滚。
+   */
+  private rollback(changes: JournalRow[]): { restored: number; kept: string[] } {
+    const kept = new Set<string>()
+    let restored = 0
+    for (const change of [...changes].reverse()) {
+      const target = this.path(change.path)
+      const current = existsSync(target) ? hashOf(readFileSync(target)) : null
+      if (kept.has(change.path)) {
+        // 这个文件已经保留了用户的版本:更早的改动不回滚
+      } else if (current === change.afterHash) {
+        if (change.beforeHash === null) {
+          rmSync(target, { force: true })
+          pruneEmptyDirs(target, this.home)
+          restored++
+        } else {
+          const saved = join(this.home, OBJECTS_DIR, change.beforeHash)
+          if (existsSync(saved)) {
+            writeAtomic(target, readFileSync(saved))
+            restored++
+          } else kept.add(change.path) // 改前的内容找不回来:留着现在这一版
+        }
+      } else if (current !== change.beforeHash) {
+        kept.add(change.path)
+      }
+      this.record.resolveChange(change.id)
+    }
+    return { restored, kept: [...kept] }
+  }
+
+  /** 崩在半路的撤销:库里那一轮已经标成撤销,文件却没回滚完。接着做。 */
+  private recover(): void {
+    for (const { conversationId } of this.record.pendingRollbacks()) {
+      this.rollback(this.record.changesOf(conversationId))
     }
   }
 
+  /** 撤销最近一轮:库里那一轮标成撤销,文件逆序回滚;没有可撤销的一轮返回 null */
+  undoLastRound(): UndoResult | null {
+    const target = this.record.rounds().filter((row) => row.status !== 'voided').at(-1)
+    if (!target) return null
+    const { round, changes } = this.record.undoRound(target.id)
+    // 撤掉的正是开着的那一轮(停在挂起时):之后的写入不能再记进它
+    if (this.roundId === target.id) this.endChanges()
+    return { round: round.round, ...this.rollback(changes) }
+  }
+
+  /**
+   * 这个文件是不是这一轮新建的:变更集里有它,而且记的是「改前不存在」。
+   * agent 只能删自己这一轮新产出的:开工前就有的东西属于用户或之前的轮次,删了没有回头路。
+   */
+  createdInRound(rel: string): boolean {
+    if (this.roundId === null) return false
+    return this.record.changesOf(this.roundId).some((change) => change.path === rel && change.beforeHash === null)
+  }
+
+  /** 状态文件;写了标记但还没有这个文件时返回缺省值 */
   readJson<T>(name: string, fallback: T): T {
     try {
       return JSON.parse(readFileSync(join(this.stateDir, name), 'utf8')) as T
@@ -328,14 +334,22 @@ export class FilmWorkspace {
     }
   }
 
+  /** 写状态文件:有开着的一轮时记进变更集 */
   writeJson(name: string, value: unknown): void {
-    atomicWrite(join(this.stateDir, name), `${JSON.stringify(value, null, 2)}\n`)
+    this.write(`${STATE_DIR}/${name}`, `${JSON.stringify(value, null, 2)}\n`)
   }
 
-  /** 写进真正文件夹里的状态文件(不看草稿):章的进度与确认要跨轮次留着 */
-  writeHome(name: string, value: unknown): void {
-    mkdirSync(join(this.home, STATE_DIR), { recursive: true })
-    atomicWrite(join(this.home, STATE_DIR, name), `${JSON.stringify(value, null, 2)}\n`)
+  /**
+   * 人自己写片子里的文件(工作台替用户做的补全、手改、渲染记录):不记变更集。
+   * 撤销一轮时它们算用户的手改——文件现在的内容既不是这一轮记的改后内容、也不是改前内容,留着不动。
+   */
+  writeHuman(file: string, content: string | Uint8Array): void {
+    writeAtomic(this.path(file), typeof content === 'string' ? Buffer.from(content, 'utf8') : content)
+  }
+
+  /** 人自己写状态文件:不记变更集 */
+  writeHumanState(name: string, value: unknown): void {
+    this.writeHuman(`${STATE_DIR}/${name}`, `${JSON.stringify(value, null, 2)}\n`)
   }
 
   cache(): Cache {
@@ -393,11 +407,11 @@ export class FilmWorkspace {
   }
 
   chapters(): Chapter[] {
-    return this.readHome<Chapter[]>('chapters.json', [])
+    return this.readJson<Chapter[]>('chapters.json', [])
   }
 
   setChapters(chapters: Chapter[]): void {
-    this.writeHome('chapters.json', chapters)
+    this.writeJson('chapters.json', chapters)
   }
 
   /** 用户确认了某一章:门禁由人写进库,章的进度跟着门禁走 */
@@ -446,96 +460,9 @@ export class FilmWorkspace {
       if (hit) return { ref: hit, created: false }
     }
     const ref = `assets/${bytesHash(bytes)}.${ext}`
-    const target = this.path(ref)
-    if (!existsSync(target)) {
-      mkdirSync(dirname(target), { recursive: true })
-      writeFileSync(target, bytes)
-    }
+    if (!existsSync(this.path(ref))) this.write(ref, bytes)
     if (key) this.remember(key, ref)
     return { ref, created: true }
-  }
-
-  /** 返修前快照:剪辑单、页面、脚本、文档(素材按内容寻址,不会被覆盖,不入快照)。拍的永远是真正的文件夹 */
-  snapshot(label: string): number {
-    const histories = this.snapshots()
-    const id = (histories.at(-1)?.id ?? 0) + 1
-    const target = join(this.stateDir, 'history', String(id))
-    mkdirSync(target, { recursive: true })
-    walkSource(this.home, '', (relDir, name) => {
-      const dest = join(target, relDir, name)
-      mkdirSync(dirname(dest), { recursive: true })
-      cpSync(join(this.dir, relDir, name), dest)
-    })
-    writeFileSync(join(target, '.label'), label)
-    writeFileSync(join(target, OUTPUTS_FILE), JSON.stringify(this.outputs()))
-    return id
-  }
-
-  snapshots(): Array<{ id: number; label: string }> {
-    const root = join(this.stateDir, 'history')
-    if (!existsSync(root)) return []
-    return readdirSync(root)
-      .filter((name) => /^\d+$/.test(name))
-      .map(Number)
-      .sort((a, b) => a - b)
-      .map((id) => {
-        const labelFile = join(root, String(id), '.label')
-        return { id, label: existsSync(labelFile) ? readFileSync(labelFile, 'utf8') : '' }
-      })
-  }
-
-  /** 撤销到这份快照之前的版本:覆盖当前文件,这一轮新建的文件与新出的成片一并撤掉 */
-  restoreSnapshot(id: number): boolean {
-    const source = join(this.stateDir, 'history', String(id))
-    if (!existsSync(source)) return false
-    const kept = new Set<string>()
-    walkSource(source, '', (relDir, name) => {
-      const rel = `${relDir}${name}`
-      kept.add(rel)
-      const dest = join(this.dir, relDir, name)
-      mkdirSync(dirname(dest), { recursive: true })
-      cpSync(join(source, relDir, name), dest)
-    })
-    const stale: string[] = []
-    walkSource(this.dir, '', (relDir, name) => {
-      if (!kept.has(`${relDir}${name}`)) stale.push(`${relDir}${name}`)
-    })
-    for (const file of stale) rmSync(join(this.dir, file), { force: true })
-    // 成片不进快照(是派生产物):拍快照时记下当时有哪些、何时改的;这一轮新出或重写过的成片已经对不上回退后的源文件,删掉
-    const list = join(source, OUTPUTS_FILE)
-    if (existsSync(list)) {
-      const before = new Map((JSON.parse(readFileSync(list, 'utf8')) as Array<{ name: string; mtimeMs: number }>).map(({ name, mtimeMs }) => [name, mtimeMs]))
-      for (const { name, mtimeMs } of this.outputs()) if (before.get(name) !== mtimeMs) rmSync(join(this.dir, name), { force: true })
-    }
-    rmSync(source, { recursive: true, force: true })
-    this.writeJson('cache.json', { refs: this.cache().refs, film: null })
-    return true
-  }
-
-  /**
-   * 这个文件是不是本轮开工前就已经有的(在最近一份快照里)。
-   * agent 只能删自己这一轮新产出的:快照里有的东西属于用户或之前的轮次,删了没有回头路。
-   */
-  existedBeforeRound(rel: string): boolean {
-    const last = this.snapshots().at(-1)
-    if (!last) return false
-    const source = join(this.stateDir, 'history', String(last.id))
-    if (existsSync(join(source, rel))) return true
-    // 成片不进快照目录,拍快照时另记了一份清单
-    const list = join(source, OUTPUTS_FILE)
-    if (!existsSync(list)) return false
-    try {
-      return (JSON.parse(readFileSync(list, 'utf8')) as Array<{ name: string }>).some((item) => item.name === rel)
-    } catch {
-      return false
-    }
-  }
-
-  /** 片子根上的成片:名字与修改时间 */
-  private outputs(): Array<{ name: string; mtimeMs: number }> {
-    return readdirSync(this.dir)
-      .filter((name) => MEDIA_FILE.test(name) && statSync(join(this.dir, name)).isFile())
-      .map((name) => ({ name, mtimeMs: statSync(join(this.dir, name)).mtimeMs }))
   }
 
   /** 片子里的图片(留存的静帧与海报):相对路径,新的在前 */
@@ -544,20 +471,20 @@ export class FilmWorkspace {
     // 每个文件只 stat 一次:列表页要把几十部片子的静帧都过一遍,多一次系统调用就是多一倍时间
     const add = (ref: string): void => {
       try {
-        found.push({ ref, mtimeMs: statSync(join(this.dir, ref)).mtimeMs })
+        found.push({ ref, mtimeMs: statSync(join(this.home, ref)).mtimeMs })
       } catch {
         // 列出来之后被删掉的:不算这部片子的图片
       }
     }
     const stills = join(this.stateDir, 'stills')
     if (existsSync(stills)) for (const name of readdirSync(stills)) add(`${STATE_DIR}/stills/${name}`)
-    for (const name of readdirSync(this.dir)) if (/^poster\.(png|jpe?g|webp)$/.test(name)) add(name)
+    for (const name of readdirSync(this.home)) if (/^poster\.(png|jpe?g|webp)$/.test(name)) add(name)
     return found.sort((a, b) => b.mtimeMs - a.mtimeMs)
   }
 
   /** 没有剪辑单时建一份空的(默认 1920×1080) */
   ensureFilm(): void {
-    if (!existsSync(join(this.dir, FILM_FILE))) writeFileInProject(this.dir, FILM_FILE, serializeFilm(createFilm()))
+    if (!existsSync(join(this.home, FILM_FILE))) this.write(FILM_FILE, serializeFilm(createFilm()))
   }
 
   /** 片子里的源文件清单(相对路径) */
@@ -581,7 +508,7 @@ export class FilmWorkspace {
         if (SOURCE_EXTENSIONS.test(name)) out.push({ ref: `${relDir}${name}`, mtimeMs: info.mtimeMs })
       }
     }
-    walk(this.dir, '')
+    walk(this.home, '')
     return out
   }
 
@@ -592,7 +519,7 @@ export class FilmWorkspace {
    * 工具落的素材(旁白、配乐、图片、视频、assets/lib、assets/fonts)不算。
    */
   authoredAssetStats(): Array<{ ref: string; mtimeMs: number }> {
-    const root = join(this.dir, 'assets')
+    const root = join(this.home, 'assets')
     if (!existsSync(root)) return []
     const out: Array<{ ref: string; mtimeMs: number }> = []
     const walk = (folder: string, relDir: string): void => {

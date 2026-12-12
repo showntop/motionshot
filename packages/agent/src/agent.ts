@@ -16,7 +16,7 @@ import { capabilitySummary, createCapabilities, type Capabilities } from '@motio
 import { executeTool, qualityProfile, readOnlyToolNames, toolDefinitionsOf, toolNote, autoReply, tryRead, type Pause, type ToolContext, type ToolDefinition, type ToolRun } from './tools/index.js'
 import { systemPrompt } from './prompt.js'
 import { audioSources } from './audio.js'
-import { FilmWorkspace, type UndoResult } from './film-workspace.js'
+import { FilmWorkspace } from './film-workspace.js'
 
 export type AgentEvent =
   | { type: 'assistant'; text: string }
@@ -30,7 +30,7 @@ export type AgentEvent =
   | { type: 'auto'; pause: Pause; text: string; choice?: string }
   /** 工具新开了一部片子:界面据此跳到那部片子 */
   | { type: 'film'; film: string }
-  | { type: 'done'; text: string; status: 'done' | 'max_steps' | 'aborted'; draft?: DraftState }
+  | { type: 'done'; text: string; status: 'done' | 'max_steps' | 'aborted' }
   /** 这一轮花掉多少:收尾前发出(交付、暂停、超步、中止、出错都有),界面据此显示每轮的 token 与耗时 */
   | { type: 'usage'; usage: RoundUsage }
 
@@ -50,17 +50,13 @@ export interface RoundUsage {
   elapsedMs: number
 }
 
-/** 一轮结束时草稿的去向:合并回了真正的文件夹,还是因为不合规留在草稿里 */
-export type DraftState = 'committed' | 'kept'
-
-/** aborted:用户在半途要求停下,这一轮的改动留在草稿里 */
+/** aborted:用户在半途要求停下,这一轮已经做出来的改动留在片子里(撤销这一轮可以收回去) */
 export type AgentStatus = 'done' | 'paused' | 'max_steps' | 'aborted'
 
 export interface AgentOutcome {
   status: AgentStatus
   text: string
   pause?: Pause
-  draft?: DraftState
 }
 
 const YES = /^(?:就)?(?:这样(?:就)?(?:可以|行|好)|可以|同意|批准|通过|确认|好|行|ok|没问题)(?:的|了|啊|呀|吧|哦|啦)?$/
@@ -109,10 +105,6 @@ export interface AgentOptions {
   tools?: ToolDefinition[]
   /** 系统提示;缺省按片子层生成 */
   system?: (agent: Agent) => string
-  /** 工作区层不开草稿与快照:写工作区层的信息风险低,也不该把整个工作区复制一份 */
-  draft?: boolean
-  /** 已有草稿就接着用(长片续章 / 上一轮停在半路):缺省接着用,严重坏掉时由用户撤销 */
-  continueDraft?: boolean
   /** 分片里给这一轮打的标签(长片用章 id),便于把并发的记录分开看 */
   timelineLabel?: string
   /**
@@ -199,7 +191,7 @@ function imageDataUrls(paths: string[]): string[] {
   })
 }
 
-/** 一张图读成 data URL;读不到或超过上限返回 null(草稿合并、文件被删都会走到这里) */
+/** 一张图读成 data URL;读不到或超过上限返回 null(文件被删、撤销回滚都会走到这里) */
 function readImageDataUrl(path: string): string | null {
   try {
     const bytes = readFileSync(path)
@@ -209,18 +201,6 @@ function readImageDataUrl(path: string): string | null {
   } catch {
     return null
   }
-}
-
-/**
- * 没有活跃 agent(只浏览)时的撤销:工作区回滚之后,库里的那一轮也要标成撤销。
- * 不标的话,重启后会把撤掉的那一轮又找回来。
- */
-export function undoWithoutAgent(workspace: FilmWorkspace): UndoResult | null {
-  const target = workspace.record.rounds().filter((row) => row.status !== 'voided').at(-1)
-  const undone = workspace.undo()
-  if (!undone) return null
-  if (target) workspace.record.voidRound(target.id)
-  return undone
 }
 
 export class Agent {
@@ -283,7 +263,7 @@ export class Agent {
     return this.autopilot
   }
 
-  /** 用户要求停下这一轮:在途的模型请求与渲染会被打断,做完的改动留在草稿里 */
+  /** 用户要求停下这一轮:在途的模型请求与渲染会被打断,已经做完的改动留在片子里 */
   abort(): void {
     this.controller.abort()
   }
@@ -294,7 +274,7 @@ export class Agent {
     return typeof model === 'string' && model ? model : null
   }
 
-  /** 对话以落盘的为准(比如撤销丢掉草稿之后重新读) */
+  /** 对话以落盘的为准(比如撤销掉一轮之后重新读) */
   reload(): void {
     this.load()
   }
@@ -321,21 +301,26 @@ export class Agent {
       this.workspace.record.commitRound(last.id, readUsage(this.workspace.home, [last.round]).get(last.round))
       this.roundId = null
     }
+    // 记账跟着「现在有没有在跑的一轮」走:重读之后,只有还活着的那一轮接着记
+    if (this.roundId) this.workspace.beginChanges(this.roundId)
+    else this.workspace.endChanges()
   }
 
-  /** 开一轮:库里有一行 running,之后的事件写进这一轮的分片 */
+  /** 开一轮:库里有一行 running,之后的事件写进这一轮的分片,这一轮改的文件记进变更集 */
   private begin(): void {
     const row = this.workspace.record.beginRound({ ...(this.modelName ? { model: this.modelName } : {}) })
     this.round = row.round
     this.roundId = row.id
+    this.workspace.beginChanges(row.id)
     this.step = 0
     this.roundTotal = { requests: 0, promptTokens: 0, completionTokens: 0, cachedTokens: 0, totalTokens: 0, elapsedMs: 0 }
   }
 
-  /** 一轮收尾:库里那一行记下这一次问答的用量,标记 committed */
+  /** 一轮收尾:库里那一行记下这一次问答的用量,标记 committed;之后的写入不再记账 */
   private commit(): void {
     if (!this.roundId) return
     this.workspace.record.commitRound(this.roundId, this.roundTotal)
+    this.workspace.endChanges()
     this.roundId = null
   }
 
@@ -364,30 +349,17 @@ export class Agent {
     this.messages.push({ role: 'assistant', content: reply })
     this.record({ type: 'user', payload: { text: userText, greeting: true } }, { kind: 'user', text: plainUserText(userText) })
     this.record({ type: 'inject', payload: { message: { role: 'assistant', content: reply } } })
-    this.record({ type: 'done', payload: { status: 'done', text: reply } }, { kind: 'agent', text: reply, status: 'done', draft: null })
+    this.record({ type: 'done', payload: { status: 'done', text: reply } }, { kind: 'agent', text: reply, status: 'done' })
     this.commit()
     return { status: 'done', text: '' }
   }
 
-  /** 重开一轮对话:清空历史,保留片子文件与状态。库里的轮次全部标成撤销,分片文件不动 */
+  /** 重开一轮对话:清空历史,保留片子文件与状态。库里的轮次全部标成撤销(变更集作废,文件不回滚),分片文件不动 */
   reset(): void {
     for (const row of this.workspace.record.rounds()) {
-      if (row.status !== 'voided') this.workspace.record.voidRound(row.id)
+      if (row.status !== 'voided') this.workspace.record.abandonRound(row.id)
     }
     this.load()
-  }
-
-  /**
-   * 撤销最近一次问答:文件回到这一轮之前(草稿没合并就丢掉草稿,合并了就回到上一份快照),
-   * 库里这一轮标成撤销,然后从还活着的轮次重建对话。
-   */
-  undo(): UndoResult | null {
-    const target = this.workspace.record.rounds().filter((row) => row.status !== 'voided').at(-1)
-    const undone = this.workspace.undo()
-    if (!undone) return null
-    if (target) this.workspace.record.voidRound(target.id)
-    this.load()
-    return undone
   }
 
   private get context(): ToolContext {
@@ -408,7 +380,7 @@ export class Agent {
   private system(): string {
     if (this.options.system) return this.options.system(this)
     if (!this.systemCache || this.systemCache.round !== this.round) {
-      const references = listReferences({ ...this.references, filmDir: this.workspace.dir }, '').map(({ id, kind, title, description, source }) => ({ id, kind, title, description, source }))
+      const references = listReferences({ ...this.references, filmDir: this.workspace.home }, '').map(({ id, kind, title, description, source }) => ({ id, kind, title, description, source }))
       // 外部风格库装了多少个风格要说出来:它们默认不在常驻清单里,不说模型不会想到去检索
       const pack = lemoPackInfo(this.references)
       const externalStyles = pack ? { count: pack.styles, indexId: pack.indexId } : null
@@ -418,26 +390,11 @@ export class Agent {
   }
 
   /**
-   * 用户发来一条消息。每一轮开工前都拍快照、开草稿(第一次制作也一样):
-   * 这一轮的改动全落在草稿里,交付且合规才合并;做到一半停下,真正的文件夹还是开工前的样子。
-   * snapshotLabel 缺省取这句话的开头。
+   * 用户发来一条消息:开一轮,这一轮改的文件都记进变更集。
+   * 改动直接落在片子里;做错了由用户撤销这一轮(文件按变更集回到开工前的样子)。
    */
-  async send(userText: string, options: { snapshotLabel?: string; displayText?: string; images?: string[] } = {}): Promise<AgentOutcome> {
+  async send(userText: string, options: { displayText?: string; images?: string[] } = {}): Promise<AgentOutcome> {
     if (this.pending) return { status: 'paused', text: '还有一个问题在等用户答复', pause: this.pending.pause }
-    if (this.options.draft !== false) {
-      // 上一轮没交付完的草稿默认接着用:trace 与草稿都在,断点能续上。
-      // 只有显式 continueDraft:false(想从交付过的版本重新开工)才丢掉它。
-      if (this.workspace.inDraft && this.options.continueDraft === false) {
-        this.workspace.discardDraft()
-        this.reload()
-      }
-      if (!this.workspace.inDraft) {
-        // 标签会显示在界面上(草稿提示、撤销说明):去掉拼在前面给模型看的描述,只留用户自己写的那句
-        const plain = userText.replace(/^【已有记忆】[\s\S]*?【已有记忆完】\n\n/, '').replace(/^【工作区描述】[\s\S]*?\n\n/, '')
-        const label = options.snapshotLabel ?? plain.slice(0, 60)
-        this.workspace.beginDraft(label, this.workspace.snapshot(label))
-      }
-    }
     const imagePaths = (options.images ?? []).filter((path) => existsSync(path))
     const imageUrls = imageDataUrls(imagePaths)
     this.messages.push(imageUrls.length > 0 ? visionMessage(userText, imageUrls) : { role: 'user', content: userText })
@@ -617,7 +574,7 @@ export class Agent {
     // 上一轮被中止过:这一轮重新开始计数
     if (this.controller.signal.aborted) this.controller = new AbortController()
     const { signal } = this.controller
-    // 参考视频每轮重新计次。次数写在片子真正的文件夹上,草稿切换也不丢
+    // 参考视频每轮重新计次
     resetReferenceReads(this.workspace.home)
     // 用量从零记起:answer() 续跑的那一段算这一轮
     this.roundUsage = { requests: 0, promptTokens: 0, completionTokens: 0, cachedTokens: 0, totalTokens: 0 }
@@ -748,34 +705,22 @@ export class Agent {
           this.inject({ role: 'user', content: '上一条回复把工具调用写成了正文:既不会执行,也不算交付。要调工具就用 tool_calls,要交付就直接写文字。' })
           continue
         }
-        const useDraft = this.options.draft !== false
-        const errors = useDraft ? this.workspace.errors() : []
+        const errors = this.workspace.errors()
         if (errors.length > 0 && fixes < maxFixRounds) {
           // 片子不合规不能交付:把问题告诉模型,让它修完再交付
           fixes++
           this.inject({ role: 'user', content: `片子现在不合规,先修好再说交付:\n${errors.map((issue) => `- ${issue.message}`).join('\n')}` })
           continue
         }
-        let draft: DraftState | undefined
-        const draftDir = useDraft && this.workspace.inDraft ? this.workspace.draftDir : null
-        if (useDraft && this.workspace.inDraft) {
-          if (errors.length > 0) draft = 'kept'
-          else if (this.workspace.commitDraft()) draft = 'committed'
-        }
-        // 合并后草稿文件夹就没了:交付说明里的草稿路径换成片子的真实路径
-        let shown = text
-        if (draft === 'committed' && draftDir) {
-          shown = text.replaceAll(draftDir, this.workspace.home)
-          const last = this.messages.at(-1)
-          if (last && typeof last.content === 'string') last.content = shown
-        }
-        const note = draft === 'kept' ? `\n\n(这一轮的改动还没有合并进片子:片子仍不合规。可以继续让我修,或撤销这一轮。)\n${errors.map((issue) => `- ${issue.message}`).join('\n')}` : ''
+        // 修到上限还不行:照实交付,改动已经在片子里,用户可以接着让模型修或撤销这一轮
+        const note = errors.length > 0 ? `\n\n(片子还不合规,这一轮的改动已经落在片子里:可以继续让我修,或撤销这一轮。)\n${errors.map((issue) => `- ${issue.message}`).join('\n')}` : ''
+        const shown = text + note
         this.emitUsage()
         this.spans.end(roundSpan, { 'motionshot.stop_reason': 'done', 'motionshot.steps': step + 1, 'motionshot.tool_calls': this.toolCalls })
-        this.record({ type: 'done', payload: { step, status: 'done', draft: draft ?? null, text: shown + note } }, { kind: 'agent', text: shown + note, status: 'done', draft: draft ?? null })
+        this.record({ type: 'done', payload: { step, status: 'done', text: shown } }, { kind: 'agent', text: shown, status: 'done' })
         this.commit()
-        this.emit({ type: 'done', text: shown + note, status: 'done', ...(draft ? { draft } : {}) })
-        return { status: 'done', text: shown + note, ...(draft ? { draft } : {}) }
+        this.emit({ type: 'done', text: shown, status: 'done' })
+        return { status: 'done', text: shown }
       }
       if (typeof reply.content === 'string' && reply.content) this.emit({ type: 'assistant', text: reply.content })
       for (const call of calls) {
@@ -943,7 +888,7 @@ export class Agent {
     this.emitUsage()
     const shown = `${text},请继续或换一种做法`
     this.spans.end(roundSpan ?? { traceId: '', spanId: '', name: 'invoke_agent', startedAt: Date.now(), attributes: {} }, { 'motionshot.stop_reason': reason })
-    this.record({ type: 'done', payload: { step: this.step, status: 'max_steps', reason, draft: null, text: shown } }, { kind: 'agent', text: shown, status: 'max_steps', draft: null })
+    this.record({ type: 'done', payload: { step: this.step, status: 'max_steps', reason, text: shown } }, { kind: 'agent', text: shown, status: 'max_steps' })
     this.commit()
     this.emit({ type: 'done', text: shown, status: 'max_steps' })
     return { status: 'max_steps', text: shown }
@@ -964,13 +909,13 @@ export class Agent {
 
   /**
    * 被用户中止。还没有结果的工具调用补上一条"没做完":模型下次看到的对话是完整的,
-   * 也不会把被中止的那次调用当成做过了。这一轮的改动留在草稿里(没有交付就不合并)。
+   * 也不会把被中止的那次调用当成做过了。已经做出来的改动留在片子里,撤销这一轮可以收回去。
    */
   private stopped(): AgentOutcome {
     this.emitUsage()
     this.closeOpenCalls('这一轮被用户中止,这次调用没有做完')
-    const text = this.workspace.inDraft ? '已停下。这一轮的改动留在草稿里,没有合并进片子:可以撤销这一轮,或再说一句重新开工' : '已停下'
-    this.record({ type: 'done', payload: { step: this.step, status: 'aborted', draft: null, text } }, { kind: 'agent', text, status: 'aborted', draft: null })
+    const text = '已停下。这一轮已经做出来的改动留在片子里:可以撤销这一轮,或再说一句接着做'
+    this.record({ type: 'done', payload: { step: this.step, status: 'aborted', text } }, { kind: 'agent', text, status: 'aborted' })
     this.commit()
     this.emit({ type: 'done', text, status: 'aborted' })
     return { status: 'aborted', text }

@@ -1,9 +1,9 @@
 // @motionshot/agent — 取库进片子:把页面能用的第三方库从 npm 复制进 assets/lib/,
 // 页面用相对路径引用,渲染时不联网。版本与许可记进 credits。
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
-import { done, fail, schema, str, text, type ToolDefinition } from './shared.js'
+import { done, fail, readText, schema, str, text, type ToolDefinition } from './shared.js'
 
 interface Library {
   /** npm 包名 */
@@ -93,6 +93,17 @@ function expand(root: string, pattern: string): string[] {
     .map((name) => (dir === '.' ? name : `${dir}/${name}`))
 }
 
+/** 目录里现有的文件(相对目录的路径) */
+function filesUnder(root: string, relDir = ''): string[] {
+  const out: string[] = []
+  for (const name of readdirSync(root).sort()) {
+    const full = join(root, name)
+    if (statSync(full).isDirectory()) out.push(...filesUnder(full, `${relDir}${name}/`))
+    else out.push(`${relDir}${name}`)
+  }
+  return out
+}
+
 export const libTools: ToolDefinition[] = [
   {
     name: 'use_lib',
@@ -111,23 +122,26 @@ export const libTools: ToolDefinition[] = [
       }
       const version = String((JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as { version?: string }).version ?? '')
       const dir = `assets/lib/${name}`
-      const stamp = ctx.workspace.path(`${dir}/VERSION`)
-      const current = existsSync(stamp) ? readFileSync(stamp, 'utf8').trim() : null
+      const stamp = `${dir}/VERSION`
+      const current = readText(ctx.workspace.path(stamp))?.trim() ?? null
       if (current && current !== version && args.upgrade !== true) {
         return fail(`片子里已经是 ${name} ${current},现在是 ${version}:换版本会让所有分段缓存失效、整片重渲。确认要换就传 upgrade=true`)
       }
-      rmSync(ctx.workspace.path(dir), { recursive: true, force: true })
+      // 先把新版本写进去,再删旧版本多出来的文件:中途停下时库始终是完整的;两步都记账,撤销能整个还原
       const files: string[] = []
       for (const pattern of library.files) {
         for (const relative of expand(root, pattern)) {
-          const target = targetOf(relative)
-          const to = ctx.workspace.path(`${dir}/${target}`)
-          mkdirSync(dirname(to), { recursive: true })
-          copyFileSync(join(root, relative), to)
-          files.push(`${dir}/${target}`)
+          const file = `${dir}/${targetOf(relative)}`
+          ctx.workspace.writeVendored(file, readFileSync(join(root, relative)))
+          files.push(file)
         }
       }
-      writeFileSync(stamp, `${version}\n`)
+      ctx.workspace.writeVendored(stamp, `${version}\n`)
+      const kept = new Set([...files, stamp])
+      const folder = ctx.workspace.path(dir)
+      if (existsSync(folder)) {
+        for (const file of filesUnder(folder)) if (!kept.has(`${dir}/${file}`)) ctx.workspace.remove(`${dir}/${file}`)
+      }
       ctx.workspace.addCredit({ file: dir, source: `npm:${library.package}@${version}`, license: library.license, url: library.url })
       return done({ name, version, license: library.license, dir, files, usage: library.usage, ...(current && current !== version ? { note: '库换了版本:整片要重渲' } : {}) })
     },

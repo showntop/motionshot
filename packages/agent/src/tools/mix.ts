@@ -72,7 +72,7 @@ export const mixTools: ToolDefinition[] = [
       const audio = clips.filter((clip) => clip.kind === 'audio')
       const spans = new Map<string, { from: number; until: number; length: number }>()
       for (const clip of audio) {
-        const span = await spanOf(workspace.dir, clip)
+        const span = await spanOf(workspace.home, clip)
         if (span) spans.set(clip.id, span)
       }
       const voiceSpans = audio
@@ -87,7 +87,7 @@ export const mixTools: ToolDefinition[] = [
       for (const clip of audio) {
         const span = spans.get(clip.id)
         if (!span) continue
-        const level = await measureSegmentLoudness(join(workspace.dir, clip.src), clip.start ?? 0, span.length)
+        const level = await measureSegmentLoudness(join(workspace.home, clip.src), clip.start ?? 0, span.length)
         if (level !== null) levels.set(clip.id, level + toDb(clip.volume ?? 1))
       }
       const voiceLevel = median(audio.filter((clip) => clip.shot && levels.has(clip.id)).map((clip) => levels.get(clip.id)!))

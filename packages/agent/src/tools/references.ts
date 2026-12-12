@@ -39,7 +39,7 @@ export const referenceTools: ToolDefinition[] = [
       const target = refs.find((item) => item.id === id)
       if (!target) return fail(`没有这份参考:${id}(用 list_references 查看)`)
       // 先写策划再读范例:范例是给你对照思路的,不是照抄的起点
-      if (target.requires === 'treatment' && !existsSync(join(ctx.workspace.dir, 'treatment.md'))) {
+      if (target.requires === 'treatment' && !existsSync(join(ctx.workspace.home, 'treatment.md'))) {
         return fail('先把这一部的策划写出来(treatment.md)再读范例:范例是给你对照思路的,不是照抄的起点。')
       }
       const file = typeof args.file === 'string' && args.file.trim() ? args.file.trim() : undefined

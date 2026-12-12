@@ -73,12 +73,18 @@ export interface ConversationStore {
   usage(owner: ConversationOwner): ConversationUsage
 }
 
-/** 变更集 */
+/** 变更集:写前日志 */
 export interface JournalStore {
-  /** 改一个文件之前记一笔 */
+  /** 改一个文件之前记一笔;beforeHash 为 null 表示这一轮新建,afterHash 为 null 表示这次是删除 */
   record(input: { filmId: string; conversationId: string; path: string; beforeHash: string | null; afterHash: string | null }): JournalRow
   /** 一轮记下的全部变更,按写入顺序;撤销时逆序回滚 */
   entries(conversationId: string): JournalRow[]
+  /** 一条已经回滚完的变更:从变更集里销掉(每回滚一个文件销一条,崩在半路才能接着做) */
+  resolve(id: number): void
+  /** 这一轮的变更不再回滚(重开对话时作废):整轮清掉 */
+  discard(conversationId: string): void
+  /** 标成了撤销却还留着变更的轮次:文件没回滚完,下次打开片子时接着做 */
+  pendingRollbacks(filmId: string): Array<{ conversationId: string; round: number }>
 }
 
 /** 素材与联系表索引 */

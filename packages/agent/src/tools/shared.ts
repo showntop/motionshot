@@ -1,10 +1,10 @@
 // @motionshot/agent — 工具共用的小工具:类型、参数 schema、结果包装、路径守卫与工作区读取。
 import { createHash } from 'node:crypto'
-import { existsSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { join, resolve, sep } from 'node:path'
 import type { Capabilities } from '@motionshot/capabilities'
 import { listReferences, type Reference, type ReferenceOptions } from '@motionshot/guides'
-import { FILM_FILE, workspaceOf, readFilmMeta, readPage, readPlan, readProject, readWorkspaceInfo, validName, writeFileInProject, writeFilm, type Clip, type FilmDoc, type Issue, type PlanOption, type StyleOption } from '@motionshot/protocol'
+import { FILM_FILE, workspaceOf, readFilmMeta, readPage, readPlan, readProject, readWorkspaceInfo, serializeFilm, validName, type Clip, type FilmDoc, type Issue, type PlanOption, type StyleOption } from '@motionshot/protocol'
 import { probe } from '@motionshot/review'
 import { FilmWorkspace, type Stage } from '../film-workspace.js'
 import { isReferenceSrc } from '../reference.js'
@@ -274,7 +274,7 @@ export function errorsFor(issues: Issue[], file: string): Issue[] {
 }
 
 export function tryRead(workspace: FilmWorkspace): ReturnType<typeof readProject> | null {
-  return existsSync(workspace.path(FILM_FILE)) ? readProject(workspace.dir) : null
+  return existsSync(workspace.path(FILM_FILE)) ? readProject(workspace.home) : null
 }
 
 /** 声音与视频片段的 #t= 不能超出素材自身长度:写剪辑单时就报出来,省一次整片渲染 */
@@ -304,7 +304,7 @@ export async function mediaIssues(dir: string, film: FilmDoc): Promise<Issue[]> 
 }
 
 export function buildReferences(ctx: ToolContext, query = ''): Reference[] {
-  return listReferences({ ...ctx.references, filmDir: ctx.workspace.dir }, query)
+  return listReferences({ ...ctx.references, filmDir: ctx.workspace.home }, query)
 }
 
 /** 素材自己的时长(秒):页面读 duration 字面量,媒体量文件,图片没有时长概念 */
@@ -378,24 +378,25 @@ export async function commitFilm(workspace: FilmWorkspace, doc: FilmDoc): Promis
   if (new Set(ids).size !== ids.length) return { ok: false, issues: [{ level: 'error', message: '片段 id 不能重复' }] }
   if (ids.some((id) => !/^[a-z0-9][a-z0-9-]*$/.test(id))) return { ok: false, issues: [{ level: 'error', message: '片段 id 只能用小写字母、数字和连字符' }] }
   // 写入前把没写起止的片段补全:落盘的剪辑单不留"时长未知"
-  const { filled, unfilled } = await fillOpenClips(workspace.dir, doc)
+  const { filled, unfilled } = await fillOpenClips(workspace.home, doc)
   if (unfilled.length > 0) {
     return {
       ok: false,
       issues: unfilled.map((item) => ({ level: 'error', clipId: item.id, file: item.src, message: `片段 ${item.id} 的起止定不下来:${item.reason}(${item.src})——在 put_film 里给它写上 start 和 end` })),
     }
   }
-  writeFilm(workspace.dir, doc)
-  const issues = [...errorsFor(readProject(workspace.dir).issues, FILM_FILE), ...(await mediaIssues(workspace.dir, doc))]
+  workspace.write(FILM_FILE, serializeFilm(doc))
+  const issues = [...errorsFor(readProject(workspace.home).issues, FILM_FILE), ...(await mediaIssues(workspace.home, doc))]
   if (issues.length > 0) {
-    if (before === null) rmSync(workspace.path(FILM_FILE), { force: true })
-    else writeFileInProject(workspace.dir, FILM_FILE, before)
+    // 回退也是一次记账的写入:撤销这一轮时两步一起还原,不会留下写坏的那一版
+    if (before === null) workspace.remove(FILM_FILE)
+    else workspace.write(FILM_FILE, before)
     return { ok: false, issues }
   }
-  return { ok: true, warnings: readProject(workspace.dir).issues.filter((issue) => issue.level === 'warning'), filled }
+  return { ok: true, warnings: readProject(workspace.home).issues.filter((issue) => issue.level === 'warning'), filled }
 }
 
-/** 一键重建命令:片子在哪个仓库里由这里给出,agent 自己无从知道。指向真正的文件夹,不指向返修中的草稿 */
+/** 一键重建命令:片子在哪个仓库里由这里给出,agent 自己无从知道。指向片子自己的文件夹 */
 export function buildCommand(filmDir: string, options: { installed?: boolean } = {}): string {
   const root = resolve(import.meta.dirname, '..', '..', '..', '..')
   // 装成 npm 包时(npx motionshot …)这里落在 node_modules 里,没有仓库可 cd:用 motionshot 自己的命令
@@ -423,7 +424,7 @@ export function workspaceSummary(workspace: FilmWorkspace) {
       style: info?.style ?? null,
       /** 工作区层的整体规划:打算做哪些片子、每部表达什么。只是参考,不与片子绑定 */
       plan: readPlan(entry.dir),
-      films: entry.films.map((film) => ({ name: film.name, dir: film.dir, ...(film.dir === workspace.home ? { self: true, draft: workspace.inDraft } : {}) })),
+      films: entry.films.map((film) => ({ name: film.name, dir: film.dir, ...(film.dir === workspace.home ? { self: true } : {}) })),
     },
     /** 本片:一句话需求、主题与叙事、旁白供应商与音色、是不是别的片子的变体 */
     self: {

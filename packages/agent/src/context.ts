@@ -198,7 +198,7 @@ export function memoryBrief(workspace: FilmWorkspace): string {
   }
 
   try {
-    const read = readProject(workspace.dir)
+    const read = readProject(workspace.home)
     const clips = read.project.film.tracks.reduce((sum, track) => sum + track.clips.length, 0)
     if (clips > 0 || read.issues.length > 0) {
       const seconds = filmDuration(read.project.film)
@@ -240,7 +240,7 @@ function gaps(workspace: FilmWorkspace): string[] {
   let clips = 0
   let pageClips = 0
   try {
-    const all = readProject(workspace.dir).project.film.tracks.flatMap((track) => track.clips)
+    const all = readProject(workspace.home).project.film.tracks.flatMap((track) => track.clips)
     clips = all.length
     pageClips = all.filter((clip) => clip.kind === 'page').length
   } catch {
@@ -306,7 +306,7 @@ function localToday(): string {
 /** 剪辑单里全部片段的 id,按成片时间从早到晚;读不到剪辑单时返回空数组 */
 function clipIdList(workspace: FilmWorkspace): string[] {
   try {
-    const clips = readProject(workspace.dir).project.film.tracks.flatMap((track) => track.clips)
+    const clips = readProject(workspace.home).project.film.tracks.flatMap((track) => track.clips)
     return clips
       .slice()
       .sort((a, b) => a.at - b.at)

@@ -97,7 +97,6 @@ describe('参考图随用户消息进模型', () => {
     await loop.send('照这个气质做\n\n【参考视频】.state/reference/source.mp4。用 read_video 看。', {
       displayText: '照这个气质做\n参考：cover.png',
       images: [png],
-      snapshotLabel: '照这个气质做',
     })
     const request = llm.requests[0]!
     const user = request.messages.find((message) => message.role === 'user' && Array.isArray(message.content))
@@ -138,7 +137,7 @@ describe('工具循环', () => {
     expect((lines[2]!.payload.toolCalls as Array<Record<string, any>>)[0]).toMatchObject({ function: { name: 'log_decision' } })
     expect(lines[3]!.payload).toMatchObject({ name: 'log_decision', ok: true, step: 0 })
     expect(lines[3]!.payload.args).toMatchObject({ category: 'c', subject: 's', choice: 'x' })
-    expect(lines[7]!.payload).toMatchObject({ status: 'done', draft: 'committed', text: '完成' })
+    expect(lines[7]!.payload).toMatchObject({ status: 'done', text: '完成' })
     // 给人看的那一半在同一行:用户说的话、裁剪过的工具行、agent 的交付
     const items = readViews(dir, aliveRounds())
     expect(items.map((item) => item.kind)).toEqual(['user', 'tool', 'agent'])
@@ -198,38 +197,31 @@ describe('工具循环', () => {
       { events },
     )
     const outcome = await loop.send('做一个短片')
-    // 第一次制作也走草稿:交付且合规后合并
-    expect(outcome).toEqual({ status: 'done', text: '完成', draft: 'committed' })
-    expect(workspace.inDraft).toBe(false)
-    expect(workspace.snapshots().map((item) => item.label)).toEqual(['做一个短片'])
+    expect(outcome).toEqual({ status: 'done', text: '完成' })
     const last = (loop as unknown as { messages: LLMMessage[] }).messages
     const toolMessages = last.filter((message) => message.role === 'tool')
     expect(toolMessages.map((message) => message.tool_call_id)).toEqual(['a', 'b'])
     // 在途的两条通知也在事件流里:模型请求在途、工具开工。慢请求与长工具期间界面靠它们说清在做什么
     expect(events.map((event) => (event as { type: string }).type)).toEqual(['thinking', 'tool_start', 'tool', 'tool_start', 'tool', 'thinking', 'usage', 'done'])
     expect(workspace.decisions()).toHaveLength(2)
-    // 第一次制作的那一轮也可以撤销:文件和对话回到开工前的空片子
-    expect(loop.undo()).toEqual({ kind: 'snapshot', id: 1, label: '做一个短片' })
+    // 第一次制作的那一轮也可以撤销:库里那一轮标成撤销,对话回到开工前的空片子
+    expect(workspace.undoLastRound()).toEqual({ round: 1, restored: 0, kept: [] })
+    loop.reload()
     expect(loop.history).toEqual([])
-    expect(workspace.snapshots()).toEqual([])
   })
 
-  it('第一次制作做到一半停下:半成品留在草稿里,真正的文件夹没变', async () => {
+  it('第一次制作做到一半停下:半成品留在片子里,撤销这一轮能收回去', async () => {
     const change = { role: 'assistant', content: null, tool_calls: [toolCall('w', 'write_file', { file: 'shots/one.html', content: '<b>x</b>' })] } as LLMMessage
     const loop = agent([change], { maxSteps: 1 })
     const outcome = await loop.send('做一个短片')
     expect(outcome.status).toBe('max_steps')
-    expect(workspace.inDraft).toBe(true)
-    expect(workspace.draft()?.label).toBe('做一个短片')
-    expect(existsSync(join(dir, 'shots'))).toBe(false)
-    expect(existsSync(join(dir, '.state/drafts/1/shots/one.html'))).toBe(true)
-    // 丢掉草稿:接着撤销就是没有可撤销的
-    expect(loop.undo()).toEqual({ kind: 'draft', label: '做一个短片' })
-    expect(workspace.snapshots()).toEqual([])
-    expect(loop.undo()).toBeNull()
+    expect(existsSync(join(dir, 'shots/one.html'))).toBe(true)
+    expect(workspace.undoLastRound()).toEqual({ round: 1, restored: 1, kept: [] })
+    expect(existsSync(join(dir, 'shots/one.html'))).toBe(false)
+    expect(workspace.undoLastRound()).toBeNull()
   })
 
-  it('用户中止:做完手头的工具就停,剩下的调用不执行;改动留在草稿里,下一句接着做', async () => {
+  it('用户中止:做完手头的工具就停,剩下的调用不执行;改动留在片子里,下一句接着做', async () => {
     const both = {
       role: 'assistant',
       content: null,
@@ -245,17 +237,16 @@ describe('工具循环', () => {
     const stopped = await loop.send('做一个短片')
     expect(stopped.status).toBe('aborted')
     expect(events.at(-1)).toMatchObject({ type: 'done', status: 'aborted' })
-    expect(workspace.inDraft).toBe(true)
     expect(existsSync(workspace.path('shots/one.html'))).toBe(true)
     expect(existsSync(workspace.path('shots/two.html'))).toBe(false)
     // 对话是完整的:没执行的那次调用有一条说明被中止的结果,模型不会以为它做过了
     const results = loop.history.filter((message) => message.role === 'tool')
     expect(results.map((message) => message.tool_call_id)).toEqual(['w', 'w2'])
     expect(JSON.parse(String(results[1]!.content))).toEqual({ ok: false, error: '这一轮被用户中止,这次调用没有做完' })
-    // 再说一句:接着用同一份草稿(不丢做到一半的改动),照常做完并合并
+    // 再说一句:做到一半的改动还在片子里,照常接着做完
     const next = await loop.send('继续')
-    expect(next).toEqual({ status: 'done', text: '做好了', draft: 'committed' })
-    expect(workspace.snapshots().map((item) => item.label)).toEqual(['做一个短片'])
+    expect(next).toEqual({ status: 'done', text: '做好了' })
+    expect(existsSync(workspace.path('shots/one.html'))).toBe(true)
   })
 
   it('用户中止:模型请求还在途时立刻停下,这一轮没有留下任何工具调用', async () => {
@@ -271,7 +262,9 @@ describe('工具循环', () => {
     expect(events.map((event) => (event as { type: string }).type)).toEqual(['thinking', 'usage', 'done'])
     expect(events.at(-1)).toMatchObject({ status: 'aborted' })
     expect(loop.history.map((message) => message.role)).toEqual(['user'])
-    expect(workspace.inDraft).toBe(true)
+    // 停下的这一轮也收了尾:库里那一行是 committed,之后的写入不再记账
+    expect(workspace.record.rounds().at(-1)).toMatchObject({ status: 'committed' })
+    expect(workspace.inRound).toBe(false)
   })
 
   it('ask_user 挂起;答复后回喂并继续,答复记入决策日志', async () => {
@@ -406,7 +399,7 @@ describe('工具循环', () => {
 })
 
 describe('工作区层的对话', () => {
-  it('只给工作区层的工具,不开草稿;create_film 之后报出片子', async () => {
+  it('只给工作区层的工具;create_film 之后报出片子', async () => {
     const base = mkdtempSync(join(tmpdir(), 'motionshot-loop-ws-'))
     const root = libraryRoot(base)
     try {
@@ -423,14 +416,10 @@ describe('工作区层的对话', () => {
         workspace: ws,
         scope: 'workspace',
         tools: workspaceScopeTools,
-        draft: false,
         onEvent: (event) => events.push(event),
       })
       const outcome = await loop.send('做一支 20 秒预告')
       expect(outcome).toEqual({ status: 'done', text: '片子开好了,到那边接着做' })
-      // 工作区层不开草稿、不拍快照:不该把整个工作区复制一份
-      expect(ws.inDraft).toBe(false)
-      expect(ws.snapshots()).toEqual([])
       expect(existsSync(join(wsDir, 'film', 'film.html'))).toBe(true)
       expect(events).toContainEqual({ type: 'film', film: 'film' })
       // 对话落在工作区目录,不在任何片子里
@@ -463,7 +452,7 @@ describe('托管', () => {
     )
     const outcome = await loop.send('做一个短片')
     // 不返回 paused:整轮自己跑完
-    expect(outcome).toEqual({ status: 'done', text: '做完了', draft: 'committed' })
+    expect(outcome).toEqual({ status: 'done', text: '做完了' })
     expect(loop.pending).toBeNull()
     expect(workspace.approved('look')).toBe(true)
     expect(events).toContainEqual({ type: 'auto', pause: expect.objectContaining({ kind: 'approval', stage: 'look' }), text: '可以', choice: 'approve' })
@@ -670,8 +659,9 @@ describe('轮次:库里的行是状态的权威', () => {
       [1, 'committed'],
       [2, 'committed'],
     ])
-    // 撤销最后一轮:文件回到这一轮之前,库里那一行标成撤销,分片文件不动
-    expect(loop.undo()).toEqual({ kind: 'snapshot', id: 2, label: '第二句' })
+    // 撤销最后一轮:库里那一行标成撤销,分片文件不动;对话按库里的行重读
+    expect(workspace.undoLastRound()).toEqual({ round: 2, restored: 0, kept: [] })
+    loop.reload()
     expect(workspace.record.rounds().map((row) => row.status)).toEqual(['committed', 'voided'])
     expect(existsSync(join(dir, '.state/conversation/0002.jsonl'))).toBe(true)
     expect(loop.history.map((message) => message.content)).toEqual(['第一句', '第一轮'])

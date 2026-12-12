@@ -81,15 +81,15 @@ describe('开工摘要', () => {
     addMemory(film, { kind: 'promise', text: '片头先出标题' })
     addMemory(film, { id: 'm4', status: 'kept' })
     film.writeJson('research.json', { entries: [{ id: 'r1', status: 'unsourced' }, { id: 'r2', status: 'sourced' }] })
-    writeFilm(film.dir, {
+    writeFilm(film.home, {
       width: 1280,
       height: 720,
       lang: 'zh',
       css: '',
       tracks: [{ clips: [page('one'), page('two')] }, { id: 'sound', clips: [] }],
     })
-    mkdirSync(join(film.dir, 'assets'), { recursive: true })
-    writeFileSync(join(film.dir, 'assets/engine.js'), 'export const ink = "#111"\n')
+    mkdirSync(join(film.home, 'assets'), { recursive: true })
+    writeFileSync(join(film.home, 'assets/engine.js'), 'export const ink = "#111"\n')
     const brief = memoryBrief(film)
     expect(brief).toContain('产品名用 Motionshot')
     expect(brief).toContain('字符落位成地平线')
@@ -426,8 +426,8 @@ describe('状态索引', () => {
 
   it('片子里的文件清单进索引,完整清单指向 list_files', () => {
     const film = workspace()
-    mkdirSync(join(film.dir, 'shots'), { recursive: true })
-    writeFileSync(join(film.dir, 'shots/one.html'), '<b>x</b>')
+    mkdirSync(join(film.home, 'shots'), { recursive: true })
+    writeFileSync(join(film.home, 'shots/one.html'), '<b>x</b>')
     const index = stateIndex(film)
     expect(index).toContain('shots/one.html')
     expect(index).toContain('list_files')
@@ -445,10 +445,10 @@ describe('状态索引', () => {
 
   it('片段 id 进索引:精确值不受折叠影响,不用为了找 id 去读整份 film.html', () => {
     const film = workspace()
-    mkdirSync(join(film.dir, 'shots'), { recursive: true })
-    writeFileSync(join(film.dir, 'shots/one.html'), '<b>x</b>')
-    writeFileSync(join(film.dir, 'shots/two.html'), '<b>y</b>')
-    writeFilm(film.dir, {
+    mkdirSync(join(film.home, 'shots'), { recursive: true })
+    writeFileSync(join(film.home, 'shots/one.html'), '<b>x</b>')
+    writeFileSync(join(film.home, 'shots/two.html'), '<b>y</b>')
+    writeFilm(film.home, {
       width: 1280,
       height: 720,
       lang: 'zh',
@@ -466,7 +466,7 @@ describe('状态索引', () => {
   it('剪辑单读不了时索引照常给别的内容,不因为取 id 失败整段丢掉', () => {
     const film = workspace()
     rememberVoice(film, { ref: 'assets/a.mp3', text: '第一句旁白', duration: 4.5 })
-    writeFileSync(join(film.dir, 'film.html'), '这不是一份剪辑单')
+    writeFileSync(join(film.home, 'film.html'), '这不是一份剪辑单')
     const index = stateIndex(film)
     expect(index).toContain('已生成的旁白 1 段')
     expect(index).not.toContain('剪辑单里的片段 id')
@@ -474,9 +474,9 @@ describe('状态索引', () => {
 
   it('还差的:页面没排进剪辑单、镜头没出过关键帧,都要说出来', () => {
     const film = workspace()
-    mkdirSync(join(film.dir, 'shots'), { recursive: true })
-    writeFileSync(join(film.dir, 'shots/one.html'), '<b>x</b>')
-    writeFileSync(join(film.dir, 'shots/two.html'), '<b>y</b>')
+    mkdirSync(join(film.home, 'shots'), { recursive: true })
+    writeFileSync(join(film.home, 'shots/one.html'), '<b>x</b>')
+    writeFileSync(join(film.home, 'shots/two.html'), '<b>y</b>')
     const index = stateIndex(film)
     expect(index).toContain('还差的')
     expect(index).toContain('镜头页 2 个')
@@ -486,17 +486,17 @@ describe('状态索引', () => {
 
   it('页面都排进剪辑单、也出过关键帧:没有缺口就不写「还差的」', () => {
     const film = workspace()
-    mkdirSync(join(film.dir, 'shots'), { recursive: true })
-    writeFileSync(join(film.dir, 'shots/one.html'), '<b>x</b>')
-    writeFilm(film.dir, {
+    mkdirSync(join(film.home, 'shots'), { recursive: true })
+    writeFileSync(join(film.home, 'shots/one.html'), '<b>x</b>')
+    writeFilm(film.home, {
       width: 1280,
       height: 720,
       lang: 'zh',
       css: '',
       tracks: [{ clips: [page('one')] }, { id: 'sound', clips: [] }],
     })
-    mkdirSync(join(film.dir, '.state/stills'), { recursive: true })
-    writeFileSync(join(film.dir, '.state/stills/one.png'), 'x')
+    mkdirSync(join(film.home, '.state/stills'), { recursive: true })
+    writeFileSync(join(film.home, '.state/stills/one.png'), 'x')
     expect(stateIndex(film)).not.toContain('还差的')
   })
 })

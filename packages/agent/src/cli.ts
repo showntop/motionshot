@@ -2,7 +2,7 @@
 //   pnpm agent --brief "做一个 15 秒竖屏介绍,主题是代码即画面" --root films --workspace demo --film main
 // 工作区或片子不存在就建(片子带上一份工作区层的共享素材);之后进入交互:每输入一句返修意见就是新一轮。
 // 门禁、手改与决策审计在库里:片子必须在库中(--root 指向的那个库),没有库的散文件夹做不了片。
-// 返修的改动先落在草稿里,agent 交付且片子合规才合并;没合并就退出时草稿保留,下次开工前丢掉。
+// 每一轮的改动直接落在片子里并记进库里的变更集:做错了在界面上撤销这一轮,文件回到开工前的样子。
 import { createInterface } from 'node:readline'
 import { join } from 'node:path'
 import { createCapabilities } from '@motionshot/capabilities'
@@ -106,8 +106,6 @@ function onEvent(event: AgentEvent): void {
     const u = event.usage
     console.log(`  · 本轮用量:输入 ${u.promptTokens} · 输出 ${u.completionTokens} · 缓存命中 ${u.cachedTokens} · 共 ${u.totalTokens} tokens · ${u.requests} 次请求 · 用时 ${(u.elapsedMs / 1000).toFixed(1)} 秒`)
   }
-  else if (event.type === 'done' && event.draft === 'committed') console.log('\n(这一轮的改动已合并进片子)');
-  else if (event.type === 'done' && event.draft === 'kept') console.log('\n(这一轮的改动留在草稿里,没有合并:片子不合规。可以让我接着修,或撤销这一轮)');
 }
 
 async function main(): Promise<void> {
@@ -154,7 +152,6 @@ async function run(options: Options, filmDir: string, record: LibraryRecord, hum
     return
   }
   console.log(`片子:${agent.workspace.home}`)
-  if (agent.workspace.inDraft) console.log('(上一轮返修没有交付完,草稿还留着:再发一句会丢掉它重新开工)')
   // 后台跑没有终端:readline 一问就崩,只能在挂起处停下,不能替用户拿主意
   const interactive = Boolean(process.stdin.isTTY)
   const rl = interactive ? createInterface({ input: process.stdin, output: process.stdout }) : null
@@ -189,7 +186,7 @@ async function run(options: Options, filmDir: string, record: LibraryRecord, hum
     const line = await ask('\n返修意见(或 exit):')
     if (line === 'exit' || line === '退出') break
     if (!line) continue
-    await settle(agent.pending ? await agent.answer(line) : await agent.send(line, { snapshotLabel: line.slice(0, 60) }))
+    await settle(agent.pending ? await agent.answer(line) : await agent.send(line))
   }
   rl.close()
 }

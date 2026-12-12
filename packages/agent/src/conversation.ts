@@ -21,7 +21,7 @@ export type EventType = 'user' | 'answer' | 'request' | 'response' | 'tool' | 'i
 /** 给人看的裁剪结果 */
 export type ConversationView =
   | { kind: 'user'; text: string }
-  | { kind: 'agent'; text: string; status?: 'done' | 'max_steps' | 'aborted'; draft?: 'committed' | 'kept' | null }
+  | { kind: 'agent'; text: string; status?: 'done' | 'max_steps' | 'aborted' }
   | { kind: 'tool'; name: string; args: unknown; ok: boolean; note: string | null; images: string[]; pending?: boolean }
   | { kind: 'answer'; text: string; choice?: string | null; auto?: boolean }
 
@@ -256,6 +256,12 @@ export function readViews(home: string, rounds: number[]): ConversationItem[] {
     }
   }
   return items
+}
+
+/** 这一轮用户说的第一句话(撤销说明里用);这一轮还没有人说过话就是 null */
+export function roundLabel(home: string, round: number): string | null {
+  const first = readShard(home, round).find((line) => line.view?.kind === 'user')
+  return first?.view?.kind === 'user' ? first.view.text : null
 }
 
 /** 每轮的用量:分片里的 usage 事件;一轮里续跑的几段加在一起 */

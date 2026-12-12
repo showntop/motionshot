@@ -1,8 +1,8 @@
 // @motionshot/agent — 工作区与对话类工具:看现状、问用户、申请门禁、写读删文件、记决策、写回工作区层信息。
-import { existsSync, readdirSync, rmSync } from 'node:fs'
+import { existsSync, readdirSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { capabilitySummary } from '@motionshot/capabilities'
-import { addFilm, cleanFilmTitle, normalizePlan, readFilmMeta, readHumanPlan, readHumanWorkspaceFields, readPlan, readWorkspaceInfo, slug, uniqueName, validName, writeFileInProject, writeFilmMeta, writePlan, writeWorkspaceInfo, type PlanRow, type WorkspaceInfo, type WorkspacePlan } from '@motionshot/protocol'
+import { FILM_META_FILE, addFilm, cleanFilmTitle, normalizePlan, readFilmMeta, readHumanPlan, readHumanWorkspaceFields, readPlan, readWorkspaceInfo, slug, uniqueName, validName, writePlan, writeWorkspaceInfo, type PlanRow, type WorkspaceInfo, type WorkspacePlan } from '@motionshot/protocol'
 import type { FilmWorkspace, Stage } from '../film-workspace.js'
 import { isReferenceSrc } from '../reference.js'
 import { referenceTools } from './references.js'
@@ -122,9 +122,7 @@ export const workspaceTools: ToolDefinition[] = [
       const summary = workspaceSummary(workspace)
       const others = summary?.workspace.films.filter((film) => !film.self) ?? []
       return done({
-        dir: workspace.dir,
-        /** 返修进行中为 true:改动都在草稿里,交付且合规后才合并 */
-        draft: workspace.inDraft,
+        dir: workspace.home,
         /** 工作区层:所有片子共同的约束,以及同工作区的其它片子 */
         workspace: summary?.workspace ?? null,
         /** 本片:一句话需求、旁白音色、是不是别的片子的变体 */
@@ -139,7 +137,6 @@ export const workspaceTools: ToolDefinition[] = [
         checkpoints: workspace.checkpoints(),
         reviewRounds: workspace.reviewRounds(),
         files: workspace.sourceFiles(),
-        snapshots: workspace.snapshots().length,
         credits: workspace.credits(),
         capabilities: capabilitySummary(ctx.capabilities),
       })
@@ -339,15 +336,16 @@ export const workspaceTools: ToolDefinition[] = [
       }
       const before = readText(target)
       try {
-        writeFileInProject(workspace.dir, file, content)
+        workspace.write(file, content)
       } catch (error) {
         return fail(error)
       }
       const read = tryRead(workspace)
       const issues = read ? errorsFor(read.issues, file) : []
       if (issues.length > 0) {
-        if (before === null) rmSync(target, { force: true })
-        else writeFileInProject(workspace.dir, file, before)
+        // 回退也是记账的写入:撤销这一轮时两步一起还原
+        if (before === null) workspace.remove(file)
+        else workspace.write(file, before)
         return fail(`写入会让片子不合规,已回退 ${file}`, issues)
       }
       if (credit) workspace.addCredit({ file: rel, ...credit })
@@ -369,7 +367,7 @@ export const workspaceTools: ToolDefinition[] = [
   {
     name: 'delete_file',
     description:
-      '删掉一个片子内的文件:写错或多余的页面、多余的成片、渲坏的样片、自己写错的文本素材。只能删这一轮草稿里的东西;已经交付给用户的成片、工具落的素材(字体、库、生成的音频与图片)、film.html、.state/ 等状态目录都删不了,会说明原因。删完片子可能不合规(剪辑单还引用着它):把剪辑单里对应的片段一起删掉或改掉。',
+      '删掉一个片子内的文件:写错或多余的页面、多余的成片、渲坏的样片、自己写错的文本素材。只能删这一轮自己新产出的东西;已经交付给用户的成片、工具落的素材(字体、库、生成的音频与图片)、film.html、.state/ 等状态目录都删不了,会说明原因。删完片子可能不合规(剪辑单还引用着它):把剪辑单里对应的片段一起删掉或改掉。',
     parameters: schema({ file: str('相对片子根的路径') }, ['file']),
     async run(args, ctx) {
       const { workspace } = ctx
@@ -383,9 +381,11 @@ export const workspaceTools: ToolDefinition[] = [
       const guarded = guardedFile(workspace, file)
       if (guarded) return fail(`删不了 ${file}:${guarded}`)
       const rel = workspace.rel(target)
-      // 只删这一轮新产出的:开工前的快照里有它,说明它属于用户或之前的轮次(已交付的成片、用户传的素材、
-      // 上一轮做的页面),删了没有回头路——草稿合并还会把草稿里少了的文件从真正的文件夹一并撤掉。
-      if (workspace.existedBeforeRound(rel)) {
+      if (!existsSync(target)) return fail(`文件不存在:${file}`)
+      // 只删这一轮新产出的:变更集里记着「改前不存在」的才是这一轮建的。
+      // 开工前就有的东西属于用户或之前的轮次(已交付的成片、用户传的素材、上一轮做的页面),删了没有回头路。
+      if (!workspace.inRound) return fail(`删不了 ${file}:现在没有开着的一轮,删除只能在一次问答里做。`)
+      if (!workspace.createdInRound(rel)) {
         return fail(`删不了 ${file}:它在这一轮开工前就有了(已交付的成片、用户自己的文件或之前轮次做的),只有用户能删。你只能删这一轮自己新产出的文件。`)
       }
       // 工具落的素材不能删:版本与许可登记在 credits 里,删了 credits 就对不上了
@@ -395,8 +395,7 @@ export const workspaceTools: ToolDefinition[] = [
           return fail(`删不了 ${file}:${known ? `它是工具落的素材(来源 ${known.source})` : '它没有登记为自制'},许可登记在 credits 里。要换内容就写一个新文件,或让用户在工作台替换。`)
         }
       }
-      if (!existsSync(target)) return fail(`文件不存在:${file}`)
-      rmSync(target, { force: true })
+      workspace.remove(file)
       const read = tryRead(workspace)
       const issues = read ? errorsFor(read.issues, file) : []
       return done({
@@ -420,7 +419,7 @@ export const workspaceTools: ToolDefinition[] = [
       const query = typeof args.query === 'string' ? args.query.trim().toLowerCase() : ''
       const limit = typeof args.limit === 'number' && args.limit > 0 ? Math.floor(args.limit) : LIST_FILES_LIMIT
       const other = typeof args.film === 'string' && args.film.trim() ? args.film.trim() : ''
-      const target = other ? siblingDir(ctx.workspace, other) : ctx.workspace.dir
+      const target = other ? siblingDir(ctx.workspace, other) : ctx.workspace.home
       if (target === null) return fail(`这个工作区里没有别的片子:${other}`, undefined, { code: 'not_found' })
       const all = listFilmFiles(target)
       const matched = all.filter((ref) => (!prefix || ref.startsWith(prefix)) && (!query || ref.toLowerCase().includes(query)))
@@ -546,7 +545,7 @@ export const updateFilmTool: ToolDefinition = {
     if (topic) next.topic = topic
     if (narrative) next.narrative = narrative
     if (JSON.stringify(next) === JSON.stringify(meta)) return done({ film: basename(ctx.workspace.home), ...(titleSkipped ? { titleSkipped } : {}), note: briefNote ?? (titleSkipped ? '片名没有采用' : '没有给出可写的字段') })
-    writeFilmMeta(ctx.workspace.home, next)
+    ctx.workspace.write(FILM_META_FILE, `${JSON.stringify(next, null, 2)}\n`)
     return done({ film: basename(ctx.workspace.home), ...(next.label ? { title: next.label } : {}), ...(next.brief ? { brief: next.brief } : {}), ...(titleSkipped ? { titleSkipped } : {}), ...(briefNote ? { note: briefNote } : {}) })
   },
 }

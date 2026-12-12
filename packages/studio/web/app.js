@@ -72,9 +72,9 @@ const S = {
   markMode: false,
 }
 const clock = { t: 0, total: 0, playing: false }
-const STATUS = { busy: '进行中', waiting: '待你确认', draft: '改到一半 · 未合并', ready: '已成片', cut: '已排剪辑单 · 未渲染', empty: '还没开始' }
+const STATUS = { busy: '进行中', waiting: '待你确认', ready: '已成片', cut: '已排剪辑单 · 未渲染', empty: '还没开始' }
 /** 片子条上的一行状态,比大段状态短,免得把标签撑宽 */
-const FILM_STATUS = { busy: '进行中', waiting: '待你确认', draft: '草稿中', ready: '已成片', cut: '已排单 · 未渲染', empty: '还没开始' }
+const FILM_STATUS = { busy: '进行中', waiting: '待你确认', ready: '已成片', cut: '已排单 · 未渲染', empty: '还没开始' }
 const STAGE = { treatment: '风格与叙事', look: '分镜与关键帧', sample: '样片' }
 
 async function api(path, body, method) {
@@ -462,16 +462,8 @@ function renderTop() {
   $('viewSeg').hidden = S.home || S.scope !== 'film' || filmIsEmpty() || Boolean(S.state?.pending?.plans?.length)
   $('savePill').querySelector('span').textContent = st?.savedAt ? `已落盘 ${wallClock(st.savedAt)}` : '还没有写文件'
   $('draftPill').replaceChildren()
-  // 每一轮(第一次制作也一样)都在草稿里做,交付才合并;进行中或等你答复时,片子与对话已经说清楚了。
-  // 只有停在半路、草稿没合并时才在这里提醒——那不是"返修",是上一轮的改动还悬着。
-  const draft = st?.draft && typeof st.draft === 'object' ? st.draft : null
-  if (draft && !st.busy && !st.pending) {
-    const pill = document.createElement('span')
-    pill.className = 'draftpill'
-    pill.title = `上一轮「${draft.label}」停在草稿里,还没合并到片子;接着说会从上次交付的版本重新开工,「撤销上一轮」会丢掉这份草稿。`
-    pill.innerHTML = '<i></i>改到一半 · 未合并'
-    $('draftPill').append(pill)
-  } else if (st?.draft === true) {
+  // 只有工作区还没落盘时在这里提醒:片子层的改动直接落在片子里,没有"改到一半没合并"这回事
+  if (st?.draft === true) {
     const pill = document.createElement('span')
     pill.className = 'draftpill'
     pill.title = '这个工作区还没落盘:聊一句、改设定、加片子或传封面后才真正建出来。'
@@ -1220,7 +1212,7 @@ function makePanelHtml() {
       <div class="make-title"><b>agent 正在制作</b><small>已运行 <span id="makeElapsed" class="mono">${elapsed}</span><span id="makeMeta">${makeMetaText(tools)}</span></small></div>
       <span class="make-bars" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
       <button class="make-toggle" data-make-toggle title="收起进度" aria-label="收起进度" aria-expanded="true">${ic('i-down', 'ic')}</button>
-      <button class="btn btn-compact make-stop" data-stop title="停下这一轮:做完的改动留在草稿里">停下</button>
+      <button class="btn btn-compact make-stop" data-stop title="停下这一轮:做完的改动留在片子里,撤销这一轮可以收回去">停下</button>
     </div>
     <ol class="make-rail">${makeRailHtml(plan)}</ol>
     <div class="make-track" aria-hidden="true"><i style="width:${plan.pct}%"></i></div>
@@ -1980,7 +1972,6 @@ function renderTimeline() {
         `剪辑单 film.html ${d?.filmHtml ? '在' : '<b>缺失</b>'}`,
         `片段 ${d?.clips ?? 0} 个`,
         `校验问题 ${d?.issues ?? 0} 条`,
-        d?.inDraft ? '这一轮还停在草稿里(没合并进片子)' : '',
       ].filter(Boolean)
       // 剪辑单读到了、片段也在,却画不出来:是时长算不出来,不是"读不到剪辑单"
       const why = !d || d.filmHtml === false
@@ -3315,8 +3306,6 @@ function toolLabel(name, args) {
       return '调好了旁白与配乐'
     case 'export_subtitles':
       return '导出了字幕'
-    case 'undo_last':
-      return '撤销了一轮'
     case 'list_voices':
       return a.provider ? `看了 ${esc(a.provider)} 的音色` : '看了可用的音色'
     case 'find_audio':
@@ -3458,7 +3447,6 @@ const TOOL_VERBS = {
   update_plan: '写回整体规划',
   mix_audio: '混音',
   export_subtitles: '导出字幕',
-  undo_last: '撤销',
 }
 
 function typingLabel() {
@@ -3693,12 +3681,6 @@ function renderChat() {
   if (S.liveError) appendToAgent(`<div class="errbox">${esc(S.liveError)}</div>`)
   if (S.streaming) appendToAgent(typingHtml())
   box.innerHTML = groups.length ? groups.map(chatGroupHtml).join('') : chatEmptyHtml(st)
-  // 草稿提示与顶栏胶囊同源:进行中、等你答复、工作区未落盘(布尔 draft)时都不算"改到一半没合并"。
-  // 早先只判断 st?.draft,暂停等答复时会误报"没有合并进片子",工作区页还会把布尔值当对象用,标签变成 undefined。
-  const draft = S.scope === 'film' && st?.draft && typeof st.draft === 'object' ? st.draft : null
-  if (draft && !st.busy && !st.pending && !S.streaming) {
-    box.insertAdjacentHTML('afterbegin', `<div class="notice">上一轮「${esc(draft.label)}」改到一半,还停在草稿里,没有合并进片子。撤销会整轮丢掉。</div>`)
-  }
   if (nearBottom || S.streaming) box.scrollTop = box.scrollHeight
   if (S.streaming) startChatClock()
   else stopChatClock()
@@ -3936,7 +3918,7 @@ function renderComposer() {
   $('send').hidden = S.streaming
   $('stop').hidden = !S.streaming
   // 撤销与重渲只属于片子;用不上就整行收起来,不在输入框上方留一颗灰按钮
-  const canUndo = !S.streaming && S.scope !== 'workspace' && Boolean(S.state && (S.state.draft || S.state.snapshots?.length))
+  const canUndo = !S.streaming && S.scope !== 'workspace' && Boolean(S.state?.undo)
   const canRerender = !S.streaming && S.scope !== 'workspace' && allClips().length > 0
   $('chipUndo').hidden = !canUndo
   $('rerender').hidden = !canRerender
@@ -4109,7 +4091,7 @@ async function attach() {
   }
 }
 
-/** 一轮结束:草稿在这一刻合并(或留着),状态接口读到的才是现在的样子 */
+/** 一轮结束:状态接口读到的才是这一轮收尾之后的样子 */
 async function finishRound() {
   if (!S.streaming) return
   S.streaming = false
@@ -4128,7 +4110,7 @@ async function endRound(event) {
   // 正常收尾才把「开工」递过去;出错或中途提问时先停在原地,别抢着往下走
   S.pendingFilmKickoff = Boolean(S.pendingFilm) && event.type === 'done' && event.status !== 'aborted'
   await finishRound()
-  if (event.type === 'done' && event.status === 'aborted') toast('已停下:做完的改动留在草稿里,没有合并进片子')
+  if (event.type === 'done' && event.status === 'aborted') toast('已停下:做完的改动留在片子里,撤销这一轮可以收回去')
   else if (event.type === 'error') toast(`这一轮出错了:${event.message}`)
   else if (S.pendingFilm && S.ownRound && !S.home) toast(`《${filmLabel(S.pendingFilm)}》已开好:这段对话还在这里,进去做就点对话里的「去…」`)
 }
@@ -4258,7 +4240,7 @@ async function run(action, body, onReject) {
 const stopRound = async () => {
   try {
     await api(scopePath('stop'), {})
-    toast('正在停下:做完的改动会留在草稿里')
+    toast('正在停下:做完的改动会留在片子里,撤销这一轮可以收回去')
   } catch (error) {
     toast(error.message)
   }
@@ -4351,17 +4333,19 @@ const closeUndoAsk = () => {
 }
 
 $('chipUndo').onclick = () => {
-  // 一轮进行中不让撤销:草稿丢掉后,agent 后面的写入会直接落进片子
+  // 一轮进行中不让撤销:撤销会把这一轮记下的文件改回去,正在进行的写入就乱了
   if (!S.state || S.streaming) return toast(S.streaming ? '这一轮还在进行,等它结束再撤销' : '先选一部片子')
   if (!$('undoAsk').hidden) return closeUndoAsk()
-  const draft = S.state.draft
-  const label = draft ? `返修「${draft.label}」` : `「${S.state.snapshots?.at(-1)?.label ?? '上一轮'}」`
-  $('undoAsk').innerHTML = `${ic('i-undo')}<span>${draft ? `丢掉返修 ${esc(label)} 的草稿?没合并的改动会消失。` : `撤销 ${esc(label)} 这一轮?`}</span><button class="btn btn-dark" id="undoYes">${draft ? '丢掉草稿' : '确认撤销'}</button><button class="foot-btn" id="undoNo">取消</button>`
+  const undo = S.state.undo
+  if (!undo) return toast('没有可撤销的一轮')
+  const label = undo.label ? `「${esc(undo.label)}」` : '上一轮'
+  $('undoAsk').innerHTML = `${ic('i-undo')}<span>撤销第 ${undo.round} 轮 ${label}?这一轮改过的文件回到开工前的样子;你在这期间手改过的文件会留着。</span><button class="btn btn-dark" id="undoYes">确认撤销</button><button class="foot-btn" id="undoNo">取消</button>`
   $('undoAsk').hidden = false
   $('undoYes').onclick = async () => {
     closeUndoAsk()
     try {
-      S.state = (await api(statePath('undo'), {})).state
+      const result = await api(statePath('undo'), {})
+      S.state = result.state
       S.targets = []
       // 撤销改了这一部在列表里的成片/时态:侧栏也要一起重读
       try {
@@ -4370,7 +4354,8 @@ $('chipUndo').onclick = () => {
         // 撤销已经成功,列表刷新失败不改变结果
       }
       renderAll()
-      toast('已撤销')
+      const kept = result.undone?.kept ?? []
+      toast(kept.length ? `已撤销第 ${result.undone.round} 轮:还原 ${result.undone.restored} 个文件,${kept.length} 个你手改过的文件保持原样` : `已撤销第 ${result.undone.round} 轮`)
     } catch (error) {
       toast(error.message)
     }

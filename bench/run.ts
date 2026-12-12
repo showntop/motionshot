@@ -84,7 +84,6 @@ async function runBrief(brief: Brief, library: LibraryService, driver: SqlDriver
     id: brief.id,
     at: new Date().toISOString(),
     status: outcome.status,
-    draft: outcome.draft ?? null,
     minutes,
     toolCalls: steps,
     tools,

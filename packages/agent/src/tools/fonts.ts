@@ -2,11 +2,11 @@
 // 并写好 fonts.css。页面用相对路径引用,渲染时不联网,换台机器字形也一样。
 // 中文只带用到的字形,所以子集要落盘:之后改文案出现新字,浏览器会悄悄换成别的字体,
 // 得有工具查得出来(check_film 的 aspect=fonts)。
-import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { STATE_DIR } from '@motionshot/protocol'
 import type { FilmWorkspace } from '../film-workspace.js'
-import { done, fail, schema, str, text, type ToolDefinition } from './shared.js'
+import { done, fail, readText, schema, str, text, type ToolDefinition } from './shared.js'
 
 /** 现代浏览器的 UA:Google Fonts 见到它才给 woff2 */
 const BROWSER_UA = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36'
@@ -90,7 +90,6 @@ export const fontTools: ToolDefinition[] = [
       const name = slug(family)
       const files: string[] = []
       const blocks: string[] = []
-      mkdirSync(ctx.workspace.path(FONTS_DIR), { recursive: true })
       for (const [index, face] of faces.entries()) {
         const file = `${name}-${face.weight}${faces.length > 1 ? `-${index + 1}` : ''}.woff2`
         let bytes: Buffer
@@ -101,20 +100,17 @@ export const fontTools: ToolDefinition[] = [
         } catch (error) {
           return fail(`下载字体文件失败:${error instanceof Error ? error.message : String(error)}`)
         }
-        writeFileSync(ctx.workspace.path(`${FONTS_DIR}/${file}`), bytes)
+        ctx.workspace.write(`${FONTS_DIR}/${file}`, bytes)
         files.push(`${FONTS_DIR}/${file}`)
         blocks.push(localFace(face, file))
         ctx.workspace.addCredit({ file: `${FONTS_DIR}/${file}`, source: `Google Fonts:${face.family}`, license: 'OFL-1.1', url: `https://fonts.google.com/specimen/${family.replace(/ /g, '+')}` })
       }
       // 同一款字体的新块替换旧的,别的字体留着
-      const cssPath = ctx.workspace.path(FONTS_CSS)
       const familyPattern = faces[0]!.family.replace(/[-/\\^$*+?.()|[\]{}]/g, '\\$&')
-      const kept = existsSync(cssPath)
-        ? readFileSync(cssPath, 'utf8')
-            .split(/\n(?=@font-face)/)
-            .filter((block) => block.trim() && !new RegExp(`font-family:\\s*['"]?${familyPattern}`, 'i').test(block))
-        : []
-      writeFileSync(cssPath, [...kept, ...blocks].join('\n') + '\n')
+      const kept = (readText(ctx.workspace.path(FONTS_CSS)) ?? '')
+        .split(/\n(?=@font-face)/)
+        .filter((block) => block.trim() && !new RegExp(`font-family:\\s*['"]?${familyPattern}`, 'i').test(block))
+      ctx.workspace.write(FONTS_CSS, [...kept, ...blocks].join('\n') + '\n')
       // 子集落盘:check_film(aspect=fonts) 靠它核对「后来改文案有没有用到子集之外的字」
       const records = ctx.workspace.readJson<FontRecords>(FONTS_STATE, {})
       records[faces[0]!.family] = {
@@ -369,6 +365,6 @@ function textSources(workspace: FilmWorkspace): Array<{ ref: string; chars: Set<
       if (chars.size > 0) out.push({ ref: `${relDir}${name}`, chars })
     }
   }
-  walk(workspace.dir, '')
+  walk(workspace.home, '')
   return out
 }

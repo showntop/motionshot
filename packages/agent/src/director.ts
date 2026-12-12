@@ -86,8 +86,6 @@ export async function runChapters(options: DirectorOptions): Promise<DirectorRes
       ...(options.human ? { human: options.human } : {}),
       ...(options.references ? { references: options.references } : {}),
       maxSteps: options.maxSteps ?? qualityProfile().maxSteps,
-      // 上一章停在半路的草稿就是这一章要接着修的,不能丢
-      continueDraft: true,
       // 时间线日志里标出是哪一章:同一个片子按章推进时才好把日志分开看
       timelineLabel: `chapter:${chapter.id}`,
       ...(options.autopilot ? { autopilot: true } : {}),
@@ -120,19 +118,15 @@ export async function runChapters(options: DirectorOptions): Promise<DirectorRes
     }
     const status = workspace.chapters().find((item) => item.id === chapter.id)?.status ?? chapter.status
     runs.push({ id: chapter.id, title: chapter.title, status, outcome, ...(answer ? { answer } : {}) })
-    // 这一章的草稿要么合并,要么带着它停下:不能带着未合并的改动进入下一章
-    // (下一章开工时 agent 会把上一轮没交付的草稿丢掉,那就等于静默丢了一整章的工作)
-    if (workspace.inDraft) {
-      const errors = workspace.errors()
-      if (errors.length > 0) {
-        if (!stopped) {
-          stopped =
-            `第 ${index + 1} 章《${chapter.title}》的改动没有合并:片子仍不合规,下一章不会开始。修好或撤销这一轮再继续。\n` +
-            errors.map((issue) => `- ${issue.message}`).join('\n')
-        }
-        break
+    // 这一章做完片子还不合规:下一章不开始(带着坏片子往下做,后面的章只会跟着错)
+    const errors = workspace.errors()
+    if (errors.length > 0) {
+      if (!stopped) {
+        stopped =
+          `第 ${index + 1} 章《${chapter.title}》做完后片子不合规,下一章不会开始。修好或撤销这一轮再继续。\n` +
+          errors.map((issue) => `- ${issue.message}`).join('\n')
       }
-      workspace.commitDraft()
+      break
     }
     if (stopped) break
     if (used >= budget) {

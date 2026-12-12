@@ -20,7 +20,7 @@ export const FILM_META_FILE = `${STATE_DIR}/film.json`
 export const WORKSPACE_PLAN_FILE = `${STATE_DIR}/series.json`
 /** 用户在工作台手改过的规划:总述与行的 id */
 export const PLAN_HUMAN_FILE = `${STATE_DIR}/plan-human.json`
-/** 片子里不入快照、不复制的东西 */
+/** 片子里开变体、fork 案例时不复制的东西 */
 const SKIP_DIRS = new Set(['.openfilm', STATE_DIR, '.git', 'node_modules', 'assets'])
 const SKIP_FILE = /\.(mp4|mov|webm|tmp-\d+)$/
 
@@ -396,7 +396,7 @@ export function addFilm(root: string, workspace: string, name: string, options: 
 }
 
 /**
- * 一部片子里会被复制、入快照的源文件(相对路径);素材、成片、状态目录不算。
+ * 一部片子里会被复制(开变体、fork 案例)的源文件(相对路径);素材、成片、状态目录不算。
  * skip 里给出的文件夹(绝对路径)不进去。
  */
 export function listSourceFiles(filmDir: string, skip: string[] = []): string[] {

@@ -5,7 +5,7 @@
 // 页面用 <script src="../voice.js"></script> 读 window.VOICE.shots[<data-shot>].words。
 import { existsSync, readFileSync } from 'node:fs'
 import { selectTts } from '@motionshot/capabilities'
-import { readFilmMeta, writeFileInProject, type Clip, type FilmDoc } from '@motionshot/protocol'
+import { readFilmMeta, type Clip, type FilmDoc } from '@motionshot/protocol'
 import { shortHash, type FilmWorkspace } from '../film-workspace.js'
 import { done, fail, num, schema, str, tryRead, type ToolDefinition } from './shared.js'
 import { parseVtt } from './subtitles.js'
@@ -207,7 +207,7 @@ export const voiceTools: ToolDefinition[] = [
         const why = anchors.missing.length > 0 ? `\n${anchors.missing.map((item) => `- ${item.clip}:${item.reason}`).join('\n')}` : ''
         return fail(`剪辑单里没有带逐词时间的旁白,没有锚点可算${why}`)
       }
-      writeFileInProject(ctx.workspace.dir, VOICE_FILE, renderVoiceFile(anchors))
+      ctx.workspace.write(VOICE_FILE, renderVoiceFile(anchors))
       const asked = typeof args.shot === 'string' ? args.shot.trim() : ''
       const rows = anchors.shots.map((shot) => ({
         shot: shot.shot,

@@ -1,5 +1,5 @@
-// 用户附上的参考：落在片子真正的文件夹里（.state/reference），不进草稿、不进共享素材。
-// 草稿复制源文件时会跳过整个 .state，所以参考必须写在 home 上，read_video 才找得到。
+// 用户附上的参考：落在片子自己的状态目录里（.state/reference），不进共享素材、不进变更集。
+// 撤销一轮不动它：参考是用户给这一部的输入，不是某一轮改出来的内容。
 import { createHash } from 'node:crypto'
 import { spawn } from 'node:child_process'
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'

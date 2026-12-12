@@ -53,27 +53,23 @@ describe('长片内部拆段', () => {
     expect(secondUser).not.toContain('request_approval')
   })
 
-  it('某章不合规就停下并保留草稿:不会带着未合并的改动进入下一章(那会把这一章静默丢掉)', async () => {
+  it('某章做完后片子不合规就停下:不会带着坏片子进入下一章', async () => {
     const { dir, workspace, record } = filmWithChapters(2)
     const capabilities = createCapabilities({ env: {} })
-    // 模拟上一轮停在半路:草稿里有一处不合规(大写文件名)
-    workspace.beginDraft('上一轮', workspace.snapshot('上一轮'))
-    mkdirSync(join(workspace.dir, 'assets'), { recursive: true })
-    writeFileSync(join(workspace.dir, 'assets/Photo.PNG'), 'png')
-    const draftId = workspace.draft()!.id
+    // 模拟上一轮留下的不合规(大写文件名)
+    mkdirSync(join(dir, 'assets'), { recursive: true })
+    writeFileSync(join(dir, 'assets/Photo.PNG'), 'png')
 
     const result = await runChapters({ filmDir: dir, record, llm: new ScriptedLLM([final('一'), final('一'), final('一'), final('一')]), capabilities })
-    expect(result.stopped).toContain('没有合并')
+    expect(result.stopped).toContain('不合规')
     expect(result.chapters).toHaveLength(1)
-    expect(workspace.inDraft).toBe(true)
-    // 草稿没被丢:下一轮接着修的是同一份
-    expect(workspace.draft()!.id).toBe(draftId)
-    expect(existsSync(join(workspace.draftDir, 'assets/Photo.PNG'))).toBe(true)
     expect(workspace.chapters().map((chapter) => chapter.status)).toEqual(['making', 'todo'])
+    // 改动留在片子里:修好或撤销这一轮再继续
+    expect(existsSync(join(dir, 'assets/Photo.PNG'))).toBe(true)
 
     const again = await runChapters({ filmDir: dir, record, llm: new ScriptedLLM([final('一'), final('一'), final('一'), final('一')]), capabilities })
-    expect(again.stopped).toContain('没有合并')
-    expect(workspace.draft()!.id).toBe(draftId)
+    expect(again.stopped).toContain('不合规')
+    expect(again.chapters).toHaveLength(1)
   })
 
   it('提问时默认停下等用户;autoAnswer 才替用户回', async () => {

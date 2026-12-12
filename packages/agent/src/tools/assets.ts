@@ -1,7 +1,7 @@
 // @motionshot/agent — 素材类工具:旁白、图片、配乐、音效。素材一律由工具写进 assets/。
 import { existsSync } from 'node:fs'
 import { selectTts, textSimilarity, type AudioRender, type AudioRequest } from '@motionshot/capabilities'
-import { readFilmMeta, writeFileInProject, writeFilmMeta } from '@motionshot/protocol'
+import { FILM_META_FILE, readFilmMeta } from '@motionshot/protocol'
 import { MUSIC_MAX_SECONDS, MUSIC_MOODS, SFX_KINDS, SFX_SECONDS, INSTRUMENTS as MUSIC_INSTRUMENTS, isMusicMood, isSfxKind } from '@motionshot/render'
 import { probe } from '@motionshot/review'
 import { shortHash, type FilmWorkspace } from '../film-workspace.js'
@@ -91,7 +91,7 @@ export const assetTools: ToolDefinition[] = [
         if (spoken) next.voice = spoken
         else delete next.voice
         if (askedLanguage) next.voiceLanguage = askedLanguage
-        writeFilmMeta(ctx.workspace.home, next)
+        ctx.workspace.write(FILM_META_FILE, `${JSON.stringify(next, null, 2)}\n`)
       }
       const key = shortHash('voice', tts.provider, spoken ?? '', String(speed), speech)
       const { ref, created } = ctx.workspace.writeAsset(out.bytes, 'mp3', key)
@@ -114,7 +114,7 @@ export const assetTools: ToolDefinition[] = [
       const words = out.words?.length ? out.words : heardWords
       if (words.length > 0 && (created || !existsSync(vttPath))) {
         const lines = ['WEBVTT', '', ...words.map((word) => `${stamp(word.start)} --> ${stamp(word.end)}\n${word.text}\n`)]
-        writeFileInProject(ctx.workspace.dir, vtt, lines.join('\n'))
+        ctx.workspace.write(vtt, lines.join('\n'))
       }
       // 事实落盘:上下文被折叠后靠这份索引知道"这段旁白已经生成过、时长多少",不会整段重做
       rememberVoice(ctx.workspace, { ref, text: speech, duration: Math.round(duration * 1000) / 1000, ...(spoken ? { voice: spoken } : {}), provider })

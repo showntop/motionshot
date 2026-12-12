@@ -1,6 +1,7 @@
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createCapabilities } from '@motionshot/capabilities'
 import { filmRecord, humanDecisions, libraryStore, openDatabase, openSqlite, type HumanDecisions } from '@motionshot/store'
@@ -15,6 +16,7 @@ const FILM = `<!doctype html><html><head><meta charset="utf-8">
 const PAGE = '<script>window.film = { duration: 2, ready: Promise.resolve(), frame(t) {} };</script>'
 const fetchImpl = (async () => new Response('{}', { status: 200 })) as unknown as typeof fetch
 const final = (text: string): LLMMessage => ({ role: 'assistant', content: text })
+const hashOf = (value: string): string => createHash('sha256').update(value).digest('hex')
 
 let dir = ''
 let workspace: FilmWorkspace
@@ -30,7 +32,7 @@ function filmOf(filmDir: string): { workspace: FilmWorkspace; human: HumanDecisi
 }
 
 beforeEach(() => {
-  dir = mkdtempSync(join(tmpdir(), 'motionshot-draft-'))
+  dir = mkdtempSync(join(tmpdir(), 'motionshot-journal-'))
   const film = filmOf(dir)
   workspace = film.workspace
   human = film.human
@@ -39,134 +41,257 @@ beforeEach(() => {
   writeFileSync(join(dir, 'shots/one.html'), PAGE)
   mkdirSync(join(dir, 'assets'))
   writeFileSync(join(dir, 'assets/a.wav'), 'wav')
-  mkdirSync(join(dir, '.state/cache/render'), { recursive: true })
-  writeFileSync(join(dir, '.state/cache/render/old.mp4'), 'old-segment')
 })
 afterEach(() => {
   rmSync(dir, { recursive: true, force: true })
 })
 
-const inode = (path: string): number => statSync(path).ino
 const text = (path: string): string => readFileSync(join(dir, path), 'utf8')
 const state = (name: string): unknown => JSON.parse(text(`.state/${name}`))
 
+/** 开工:库里开一轮,之后 workspace 的写入都记进这一轮的变更集 */
+function openRound(): string {
+  const row = workspace.record.beginRound()
+  workspace.beginChanges(row.id)
+  return row.id
+}
+
+/** 收工:这一轮标成 committed,之后的写入不再记账 */
+function closeRound(id: string): void {
+  workspace.record.commitRound(id)
+  workspace.endChanges()
+}
+
 describe('镜头关键帧索引', () => {
-  it('stills.json 记住镜头 → 关键帧;草稿里写,合并后回到片子', () => {
+  it('stills.json 记住镜头 → 关键帧', () => {
     workspace.attachStill('01', '.state/stills/a.png')
     expect(workspace.stillsByShot()).toEqual({ '01': '.state/stills/a.png' })
-    const draft = workspace.beginDraft('返修', 0)
-    workspace.attachStill('02', '.state/stills/b.png')
-    expect(workspace.stillsByShot()).toEqual({ '01': '.state/stills/a.png', '02': '.state/stills/b.png' })
-    expect(existsSync(join(dir, `.state/drafts/${draft.id}/.state/stills.json`))).toBe(true)
-    expect(workspace.commitDraft()).toBe(true)
-    expect(workspace.stillsByShot()).toEqual({ '01': '.state/stills/a.png', '02': '.state/stills/b.png' })
+  })
+
+  it('成片名按文件夹名取;源文件清单不含 assets', () => {
+    expect(workspace.outName()).toBe(`${dir.split('/').pop()}.mp4`)
+    expect(workspace.sourceFiles()).toEqual(['film.html', 'shots/one.html'])
   })
 })
 
-describe('返修草稿', () => {
-  it('草稿里的改动不碰真正的文件夹;合并后文件、素材、成片、状态都回去', () => {
-    const snapshot = workspace.snapshot('换个标题')
-    const draft = workspace.beginDraft('换个标题', snapshot)
-    expect(workspace.inDraft).toBe(true)
-    expect(workspace.dir).toBe(join(dir, '.state', 'drafts', String(draft.id)))
-    expect(workspace.draft()).toMatchObject({ id: draft.id, label: '换个标题', snapshot })
+describe('记账的写入', () => {
+  it('没有开着的一轮:写入不记账', () => {
+    workspace.write('shots/two.html', PAGE)
+    expect(text('shots/two.html')).toBe(PAGE)
+    expect(workspace.record.pendingRollbacks()).toEqual([])
+    expect(workspace.record.rounds().flatMap((row) => workspace.record.changesOf(row.id))).toEqual([])
+  })
 
-    writeFileSync(workspace.path('shots/one.html'), PAGE.replace('2', '3'))
-    writeFileSync(workspace.path('assets/b.wav'), 'new')
-    writeFileSync(workspace.path('film.mp4'), 'rendered')
-    // 门禁不在文件里了;草稿里写的是仍然随草稿走的工具状态
-    writeFileSync(workspace.path('.state/credits.json'), '[{"file":"assets/b.wav","source":"自制","license":"项目自有"}]')
-    workspace.appendDecision({ category: 'style', subject: 'x', choice: 'y' })
-    workspace.remember('k', '.state/stills/k.png')
+  it('开着的一轮:先记一行(改前 hash、改后 hash)再动文件;改前内容进对象库', () => {
+    const id = openRound()
+    workspace.write('shots/one.html', 'new page')
+    const [change] = workspace.record.changesOf(id)
+    expect(change).toMatchObject({ path: 'shots/one.html', beforeHash: hashOf(PAGE), afterHash: hashOf('new page') })
+    expect(existsSync(join(dir, '.state/objects', hashOf(PAGE)))).toBe(true)
+    expect(text('shots/one.html')).toBe('new page')
+  })
 
-    // 真正的文件夹还是开工前的样子;素材与分段缓存是硬链接
+  it('新建记「改前不存在」,删除记「改后不存在」', () => {
+    const id = openRound()
+    workspace.write('shots/two.html', PAGE)
+    workspace.remove('assets/a.wav')
+    expect(workspace.record.changesOf(id).map((change) => [change.path, change.beforeHash, change.afterHash])).toEqual([
+      ['shots/two.html', null, hashOf(PAGE)],
+      ['assets/a.wav', hashOf('wav'), null],
+    ])
+  })
+
+  it('内容没变:不记也不写', () => {
+    const id = openRound()
+    workspace.write('shots/one.html', PAGE)
+    expect(workspace.record.changesOf(id)).toEqual([])
+  })
+
+  it('缓存、静帧、样片、对话分片、参考与渲染器目录不进变更集', () => {
+    const id = openRound()
+    for (const file of ['.state/cache/x.json', '.state/stills/a.png', '.state/samples/s.mp4', '.state/conversation/0001.jsonl', '.state/reference/r.png', '.state/spans.jsonl', '.openfilm/cache/x.json']) {
+      workspace.write(file, 'x')
+    }
+    expect(workspace.record.changesOf(id)).toEqual([])
+    expect(text('.state/cache/x.json')).toBe('x')
+  })
+
+  it('文件名必须全小写;第三方库目录豁免(包自带的 LICENSE 与字体不能改名)', () => {
+    expect(() => workspace.write('Shots/One.html', PAGE)).toThrow('文件名必须全小写')
+    expect(() => workspace.path('../escape.html')).toThrow('路径落在片子外')
+    workspace.writeVendored('assets/lib/katex/KaTeX_Main-Regular.woff2', 'font')
+    expect(text('assets/lib/katex/KaTeX_Main-Regular.woff2')).toBe('font')
+    expect(() => workspace.writeVendored('assets/other/LICENSE', 'x')).toThrow('assets/lib/')
+  })
+
+  it('adopt:把外部写手落在缓存目录的文件搬进片子,搬完记账', () => {
+    const id = openRound()
+    const staged = join(dir, '.state/cache/staged/render.mp4')
+    mkdirSync(dirname(staged), { recursive: true })
+    writeFileSync(staged, '成片')
+    workspace.adopt('main.mp4', staged)
+    expect(existsSync(staged)).toBe(false)
+    expect(text('main.mp4')).toBe('成片')
+    expect(workspace.record.changesOf(id)).toHaveLength(1)
+    // 内容与片子里的完全一样:不记也不搬,暂存文件清掉
+    writeFileSync(staged, '成片')
+    workspace.adopt('main.mp4', staged)
+    expect(existsSync(staged)).toBe(false)
+    expect(workspace.record.changesOf(id)).toHaveLength(1)
+  })
+
+  it('删掉文件后留下的空目录一并清掉', () => {
+    workspace.write('build/cut.mp4', 'film')
+    workspace.remove('build/cut.mp4')
+    expect(existsSync(join(dir, 'build'))).toBe(false)
+  })
+
+  it('人自己写的文件不记账', () => {
+    const id = openRound()
+    workspace.writeHuman('film.html', '人手改的剪辑单')
+    expect(workspace.record.changesOf(id)).toEqual([])
+    expect(text('film.html')).toBe('人手改的剪辑单')
+  })
+
+  it('createdInRound:只认这一轮新建的;收工之后什么都不算', () => {
+    openRound()
+    workspace.write('shots/two.html', PAGE)
+    expect(workspace.createdInRound('shots/two.html')).toBe(true)
+    expect(workspace.createdInRound('shots/one.html')).toBe(false)
+    workspace.endChanges()
+    expect(workspace.createdInRound('shots/two.html')).toBe(false)
+  })
+})
+
+describe('撤销一轮', () => {
+  it('新建的删掉、改过的还原、没动过的留着;每次只撤最近一轮', () => {
+    const first = openRound()
+    workspace.write('shots/one.html', 'v2')
+    closeRound(first)
+    const second = openRound()
+    workspace.write('shots/one.html', 'v3')
+    workspace.write('shots/two.html', PAGE)
+    workspace.remove('assets/a.wav')
+    closeRound(second)
+
+    expect(workspace.undoLastRound()).toEqual({ round: 2, restored: 3, kept: [] })
+    expect(text('shots/one.html')).toBe('v2')
+    expect(existsSync(join(dir, 'shots/two.html'))).toBe(false)
+    expect(text('assets/a.wav')).toBe('wav')
+
+    expect(workspace.undoLastRound()).toEqual({ round: 1, restored: 1, kept: [] })
     expect(text('shots/one.html')).toBe(PAGE)
-    expect(existsSync(join(dir, 'film.mp4'))).toBe(false)
-    expect(existsSync(join(dir, '.state/credits.json'))).toBe(false)
-    expect(inode(join(workspace.dir, 'assets/a.wav'))).toBe(inode(join(dir, 'assets/a.wav')))
-    expect(inode(join(workspace.dir, '.state/cache/render/old.mp4'))).toBe(inode(join(dir, '.state/cache/render/old.mp4')))
-    rmSync(workspace.path('assets/a.wav'))
-
-    expect(workspace.commitDraft()).toBe(true)
-    expect(workspace.inDraft).toBe(false)
-    expect(text('shots/one.html')).toContain('duration: 3')
-    expect(existsSync(join(dir, 'film.mp4'))).toBe(true)
-    expect(state('credits.json')).toEqual([{ file: 'assets/b.wav', source: '自制', license: '项目自有' }])
-    // 草稿里删掉的文件合并后也没有;素材按内容寻址,只增不减(旧快照还要用)
-    expect(existsSync(join(dir, 'assets/a.wav'))).toBe(true)
-    expect(existsSync(join(dir, 'assets/b.wav'))).toBe(true)
-    expect(workspace.decisions().map((decision) => decision.choice)).toEqual(['y'])
-    expect(existsSync(join(dir, '.state', 'drafts', String(draft.id)))).toBe(false)
-    expect(existsSync(join(dir, '.state/draft.json'))).toBe(false)
-    expect(workspace.outName()).toBe(`${dir.split('/').pop()}.mp4`)
+    expect(workspace.undoLastRound()).toBeNull()
   })
 
-  it('成片写到子目录也照样合并回真正的文件夹', () => {
-    workspace.beginDraft('子目录成片', workspace.snapshot('子目录成片'))
-    mkdirSync(join(workspace.dir, 'build'), { recursive: true })
-    writeFileSync(join(workspace.dir, 'build', 'cut.mp4'), 'film')
-    expect(workspace.commitDraft()).toBe(true)
-    expect(existsSync(join(dir, 'build', 'cut.mp4'))).toBe(true)
+  it('回滚完的变更从变更集里销掉:再打开片子不会重复回滚', () => {
+    const id = openRound()
+    workspace.write('shots/two.html', PAGE)
+    closeRound(id)
+    workspace.undoLastRound()
+    expect(workspace.record.changesOf(id)).toEqual([])
+    expect(new FilmWorkspace(dir, workspace.record).record.pendingRollbacks()).toEqual([])
+    expect(existsSync(join(dir, 'shots/two.html'))).toBe(false)
   })
 
-  it('源文件清单不含 assets:工作区共享来的素材不算这部片子写了什么', () => {
+  it('撤掉的正是开着的那一轮:之后的写入不再记账', () => {
+    const id = openRound()
+    workspace.write('shots/two.html', PAGE)
+    expect(workspace.inRound).toBe(true)
+    expect(workspace.undoLastRound()).toEqual({ round: 1, restored: 1, kept: [] })
+    expect(workspace.inRound).toBe(false)
+    workspace.write('shots/three.html', PAGE)
+    expect(workspace.record.changesOf(id)).toEqual([])
+  })
+
+  it('adopt 搬进来的成片与写出来的素材一起撤掉', () => {
+    const id = openRound()
+    const staged = join(dir, '.state/cache/staged/render.mp4')
+    mkdirSync(dirname(staged), { recursive: true })
+    writeFileSync(staged, '成片')
+    workspace.adopt('main.mp4', staged)
+    workspace.writeAsset(Buffer.from('mp3'), 'mp3')
+    closeRound(id)
+    expect(workspace.undoLastRound()).toEqual({ round: 1, restored: 2, kept: [] })
+    expect(existsSync(join(dir, 'main.mp4'))).toBe(false)
     expect(workspace.sourceFiles()).toEqual(['film.html', 'shots/one.html'])
-    expect(workspace.sourceFiles()).not.toContain('assets/a.wav')
+  })
+})
+
+describe('人改保护', () => {
+  it('这一轮里用户改过的文件保留,这个文件更早的改动也不再回滚', () => {
+    openRound()
+    workspace.write('shots/one.html', 'v2')
+    workspace.write('shots/one.html', 'v3')
+    workspace.write('shots/two.html', PAGE)
+    // 用户在这一轮里自己改了它
+    writeFileSync(join(dir, 'shots/one.html'), '用户手改')
+    expect(workspace.undoLastRound()).toEqual({ round: 1, restored: 1, kept: ['shots/one.html'] })
+    expect(text('shots/one.html')).toBe('用户手改')
+    expect(existsSync(join(dir, 'shots/two.html'))).toBe(false)
   })
 
-  it('丢掉草稿:真正的文件夹没被动过,对应的快照一并清掉', () => {
-    const before = readdirSync(dir).sort()
-    const snapshot = workspace.snapshot('改坏')
-    workspace.beginDraft('改坏', snapshot)
-    writeFileSync(workspace.path('shots/one.html'), 'broken')
-    expect(workspace.outName()).toBe(`${dir.split('/').pop()}.mp4`)
-    expect(workspace.discardDraft()).toBe(true)
-    expect(workspace.dir).toBe(dir)
-    expect(text('shots/one.html')).toBe(PAGE)
-    expect(readdirSync(dir).sort()).toEqual(before)
-    expect(workspace.snapshots()).toEqual([])
-    expect(workspace.discardDraft()).toBe(false)
+  it('这一轮里用户删掉的文件不还原', () => {
+    openRound()
+    workspace.write('shots/one.html', 'v2')
+    rmSync(join(dir, 'shots/one.html'))
+    expect(workspace.undoLastRound()).toEqual({ round: 1, restored: 0, kept: ['shots/one.html'] })
+    expect(existsSync(join(dir, 'shots/one.html'))).toBe(false)
   })
 
-  it('批准不随草稿丢:门禁在库里,草稿的生死不影响它', () => {
-    human.approve('look', { summary: '分镜与关键帧' })
-    expect(workspace.approved('look'), '刚批准').toBe(true)
-
-    // 这一轮没交付:草稿被丢掉(轮次用尽、用户中止、下一句重新开工都会走到这里)
-    workspace.beginDraft('第一轮', workspace.snapshot('第一轮'))
-    expect(workspace.approved('look'), '草稿里').toBe(true)
-    workspace.discardDraft()
-    expect(workspace.approved('look'), '草稿丢掉之后').toBe(true)
-
-    // 下一轮的新草稿继承这份批准,不用重新申请
-    workspace.beginDraft('第二轮', workspace.snapshot('第二轮'))
-    expect(workspace.approved('look'), '新草稿里').toBe(true)
-    workspace.commitDraft()
-    expect(workspace.approved('look'), '合并之后').toBe(true)
+  it('人自己写的文件(不记账)算手改:撤销时留着', () => {
+    openRound()
+    workspace.write('film.html', 'agent 写的剪辑单')
+    workspace.writeHuman('film.html', '人手改的剪辑单')
+    expect(workspace.undoLastRound()).toEqual({ round: 1, restored: 0, kept: ['film.html'] })
+    expect(text('film.html')).toBe('人手改的剪辑单')
   })
 
-  it('撤销:草稿进行中丢草稿,否则回到最近一份快照', () => {
-    const snapshot = workspace.snapshot('第一轮')
-    workspace.beginDraft('第一轮', snapshot)
-    expect(workspace.undo()).toEqual({ kind: 'draft', label: '第一轮' })
-    expect(workspace.inDraft).toBe(false)
-    expect(workspace.snapshots()).toEqual([])
-
-    workspace.snapshot('第二轮')
-    writeFileSync(join(dir, 'shots/one.html'), 'changed')
-    expect(workspace.undo()).toEqual({ kind: 'snapshot', id: 1, label: '第二轮' })
-    expect(text('shots/one.html')).toBe(PAGE)
-    expect(workspace.undo()).toBeNull()
+  it('改前内容找不回来时保留现在这一版', () => {
+    openRound()
+    workspace.write('shots/one.html', 'v2')
+    rmSync(join(dir, '.state/objects', hashOf(PAGE)))
+    expect(workspace.undoLastRound()).toEqual({ round: 1, restored: 0, kept: ['shots/one.html'] })
+    expect(text('shots/one.html')).toBe('v2')
   })
+})
 
-  it('没有草稿标记时工作目录就是真正的文件夹;成片名不跟草稿走', () => {
-    expect(workspace.dir).toBe(dir)
-    workspace.snapshot('x')
-    workspace.beginDraft('x', 1)
-    // 中途进程重启:从 draft.json 认回草稿
+describe('崩溃后恢复', () => {
+  it('撤销崩在半路:下次打开片子接着回滚没做完的那些', () => {
+    const id = openRound()
+    workspace.write('shots/one.html', 'v2')
+    workspace.write('shots/two.html', PAGE)
+    const [first] = workspace.record.changesOf(id)
+    workspace.record.undoRound(id)
+    // 假设回滚完第一条就崩了:文件已经还原,那一行也销掉了
+    writeFileSync(join(dir, 'shots/one.html'), PAGE)
+    workspace.record.resolveChange(first!.id)
+    expect(workspace.record.pendingRollbacks()).toEqual([{ conversationId: id, round: 1 }])
+
     const again = new FilmWorkspace(dir, workspace.record)
-    expect(again.inDraft).toBe(true)
-    expect(again.draft()?.label).toBe('x')
+    expect(again.record.changesOf(id)).toEqual([])
+    expect(again.record.pendingRollbacks()).toEqual([])
+    expect(text('shots/one.html')).toBe(PAGE)
+    expect(existsSync(join(dir, 'shots/two.html'))).toBe(false)
+  })
+
+  it('记了行、文件却没落盘(崩在记完与写入之间):不当成人改,也不动它', () => {
+    const { id } = workspace.record.beginRound()
+    workspace.record.recordChange({ conversationId: id, path: 'shots/one.html', beforeHash: hashOf(PAGE), afterHash: hashOf('没落盘') })
+    workspace.record.undoRound(id)
+    const again = new FilmWorkspace(dir, workspace.record)
+    expect(text('shots/one.html')).toBe(PAGE)
+    expect(again.record.changesOf(id)).toEqual([])
+  })
+
+  it('变更集丢了:退化成这一轮没提交,文件不动', () => {
+    const id = openRound()
+    workspace.write('shots/one.html', 'v2')
+    workspace.endChanges()
+    workspace.record.abandonRound(id)
+    const again = new FilmWorkspace(dir, workspace.record)
+    expect(again.record.pendingRollbacks()).toEqual([])
+    expect(text('shots/one.html')).toBe('v2')
   })
 })
 
@@ -178,7 +303,7 @@ function seedRound(): void {
   const lines = [
     { v: 1, seq: 1, at: '2026-01-01T00:00:00.000Z', type: 'user', payload: { text: '第一次做' }, view: { kind: 'user', text: '第一次做' } },
     { v: 1, seq: 2, at: '2026-01-01T00:00:00.000Z', type: 'response', payload: { content: '做好了', toolCalls: [] }, view: null },
-    { v: 1, seq: 3, at: '2026-01-01T00:00:00.000Z', type: 'done', payload: { status: 'done', text: '做好了' }, view: { kind: 'agent', text: '做好了', status: 'done', draft: null } },
+    { v: 1, seq: 3, at: '2026-01-01T00:00:00.000Z', type: 'done', payload: { status: 'done', text: '做好了' }, view: { kind: 'agent', text: '做好了', status: 'done' } },
   ]
   writeFileSync(join(dir, '.state/conversation', `${String(row.round).padStart(4, '0')}.jsonl`), `${lines.map((line) => JSON.stringify(line)).join('\n')}\n`)
 }
@@ -193,131 +318,103 @@ function loop(responses: LLMMessage[], events: unknown[] = []): Agent {
   })
 }
 
-describe('agent 循环里的草稿', () => {
-  it('返修轮:模型交付且合规,草稿合并;成片名按真正的文件夹', async () => {
-    const events: unknown[] = []
-    const agent = loop(
-      [
-        { role: 'assistant', content: null, tool_calls: [toolCall('w', 'write_file', { file: 'shots/one.html', content: PAGE.replace('2', '3') })] },
-        final('改好了'),
-      ],
-      events,
-    )
-    const outcome = await agent.send('换个时长', { snapshotLabel: '换个时长' })
-    expect(outcome).toEqual({ status: 'done', text: '改好了', draft: 'committed' })
-    expect(events.at(-1)).toMatchObject({ type: 'done', draft: 'committed' })
-    expect(text('shots/one.html')).toContain('duration: 3')
-    expect(workspace.snapshots()).toHaveLength(1)
-    // 对话分片只住在真正的文件夹里:草稿合并、撤销都不搬它
-    expect(existsSync(join(dir, '.state/conversation/0002.jsonl'))).toBe(true)
-    expect(existsSync(join(dir, '.state/drafts/1/.state/conversation'))).toBe(false)
+const writePage = (content: string): LLMMessage => ({ role: 'assistant', content: null, tool_calls: [toolCall('w', 'write_file', { file: 'shots/one.html', content })] })
 
-    // 撤销已合并的一轮:文件和对话都回到这一轮之前,模型不会以为改过
-    expect(agent.history.map((message) => message.content)).toEqual(['第一次做', '做好了', '换个时长', null, expect.any(String), '改好了'])
-    expect(agent.undo()).toEqual({ kind: 'snapshot', id: 1, label: '换个时长' })
+describe('agent 循环里的记账与撤销', () => {
+  it('返修轮:改动直接落在片子里;撤销后文件与对话都回到这一轮之前', async () => {
+    const events: unknown[] = []
+    const agent = loop([writePage(PAGE.replace('2', '3')), final('改好了')], events)
+    expect(await agent.send('换个时长')).toEqual({ status: 'done', text: '改好了' })
+    expect(text('shots/one.html')).toContain('duration: 3')
+    expect(workspace.record.rounds().map((row) => row.status)).toEqual(['committed', 'committed'])
+
+    // 撤销:库里那一轮标成撤销,文件按变更集还原;分片文件留着不动
+    expect(workspace.undoLastRound()).toEqual({ round: 2, restored: 1, kept: [] })
+    agent.reload()
     expect(text('shots/one.html')).toBe(PAGE)
     expect(agent.history.map((message) => message.content)).toEqual(['第一次做', '做好了'])
-    // 撤销只改库里的状态:那一轮标成 voided,分片文件留着
     expect(workspace.record.rounds().map((row) => row.status)).toEqual(['committed', 'voided'])
     expect(existsSync(join(dir, '.state/conversation/0002.jsonl'))).toBe(true)
-    expect(agent.undo()).toBeNull()
+    // 第一次制作那一轮没改文件:撤掉它只是清掉对话
+    expect(workspace.undoLastRound()).toEqual({ round: 1, restored: 0, kept: [] })
   })
 
-  it('提问卡还挂着时撤销:丢掉草稿,对话回到提问之前', async () => {
+  it('提问卡还挂着时撤销:对话回到提问之前', async () => {
     const agent = loop([{ role: 'assistant', content: null, tool_calls: [toolCall('q', 'ask_user', { question: '要多久?' })] }])
-    await agent.send('返修', { snapshotLabel: '返修' })
+    expect((await agent.send('返修')).status).toBe('paused')
     expect(agent.pending).not.toBeNull()
-    expect(agent.undo()).toEqual({ kind: 'draft', label: '返修' })
+    expect(workspace.undoLastRound()).toEqual({ round: 2, restored: 0, kept: [] })
+    agent.reload()
     expect(agent.pending).toBeNull()
     expect(agent.history.map((message) => message.content)).toEqual(['第一次做', '做好了'])
   })
 
-  it('撤销已合并的一轮:这一轮新出的成片一并撤掉,之前就有的留着;交付说明里的草稿路径换成真实路径', async () => {
-    writeFileSync(join(dir, 'old.mp4'), '旧成片')
-    writeFileSync(join(dir, 'kept.mp4'), '没动过的成片')
-    const change = { role: 'assistant', content: null, tool_calls: [toolCall('w', 'write_file', { file: 'shots/one.html', content: PAGE.replace('2', '3') })] } as LLMMessage
-    const agent = new Agent({
-      llm: new ScriptedLLM([change, final(`成片:${join(dir, '.state/drafts/1/main.mp4')}`)]),
-      capabilities: createCapabilities({ env: {}, fetchImpl }),
-      workspace,
-      onEvent: (event) => {
-        if (event.type === 'tool') {
-          writeFileSync(join(workspace.dir, 'main.mp4'), '新成片')
-          writeFileSync(join(workspace.dir, 'old.mp4'), '重写的旧成片')
-        }
-      },
-    })
-    const outcome = await agent.send('换个做法', { snapshotLabel: '换个做法' })
-    expect(outcome.text).toBe(`成片:${join(dir, 'main.mp4')}`)
-    expect(agent.history.at(-1)?.content).toBe(outcome.text)
-    expect(existsSync(join(dir, 'main.mp4'))).toBe(true)
-    expect(workspace.undo()?.kind).toBe('snapshot')
-    // 新出的、被这一轮重写的成片都撤掉(它们对不上回退后的源文件);没动过的留着
-    expect(existsSync(join(dir, 'main.mp4'))).toBe(false)
-    expect(existsSync(join(dir, 'old.mp4'))).toBe(false)
-    expect(readFileSync(join(dir, 'kept.mp4'), 'utf8')).toBe('没动过的成片')
-  })
-
   it('模型把工具调用写成了正文:不算交付,让它重发', async () => {
     const agent = loop([final('<tool_calls:1><tool_call:1>log_decision</tool_call:1></tool_calls:1>'), final('做好了')])
-    expect((await agent.send('返修', { snapshotLabel: '返修' })).text).toBe('做好了')
+    expect((await agent.send('返修')).text).toBe('做好了')
   })
 
-  it('返修轮中途提问:改动留在草稿里,答复并交付后才合并', async () => {
+  it('返修轮中途提问:改动已经在片子里;答复并交付后这一轮才收尾', async () => {
     const agent = loop([
       { role: 'assistant', content: null, tool_calls: [toolCall('w', 'write_file', { file: 'shots/one.html', content: PAGE.replace('2', '3') }), toolCall('q', 'ask_user', { question: '要多久?' })] },
       final('好'),
     ])
-    expect((await agent.send('返修', { snapshotLabel: '返修' })).status).toBe('paused')
-    expect(workspace.inDraft).toBe(true)
-    expect(text('shots/one.html')).toBe(PAGE)
-    expect((await agent.answer('3 秒')).draft).toBe('committed')
+    expect((await agent.send('返修')).status).toBe('paused')
     expect(text('shots/one.html')).toContain('duration: 3')
-  })
-
-  it('轮次用尽:草稿保留,真正的文件夹没变;再发一句接着用同一份草稿', async () => {
-    const change = (content: string) => ({ role: 'assistant', content: null, tool_calls: [toolCall('w', 'write_file', { file: 'shots/one.html', content })] }) as LLMMessage
-    const agent = loop([change(PAGE.replace('2', '5')), change(PAGE.replace('2', '5')), change(PAGE.replace('2', '5')), final('好了')])
-    agent.options.maxSteps = 1
-    const outcome = await agent.send('改一版', { snapshotLabel: '改一版' })
-    expect(outcome.status).toBe('max_steps')
-    expect(workspace.inDraft).toBe(true)
+    expect(workspace.inRound).toBe(true)
+    expect((await agent.answer('3 秒')).status).toBe('done')
+    expect(workspace.inRound).toBe(false)
+    expect(workspace.undoLastRound()).toEqual({ round: 2, restored: 1, kept: [] })
     expect(text('shots/one.html')).toBe(PAGE)
-    agent.options.maxSteps = 60
-    await agent.send('接着做', { snapshotLabel: '接着做' })
-    expect(text('shots/one.html')).toContain('duration: 5')
-    // 没有重新开工:快照还是第一轮那份,草稿里的改动一路带到交付
-    expect(workspace.snapshots().map((item) => item.label)).toEqual(['改一版'])
   })
 
-  it('交付时项目不合规:先让模型修(最多两次),修不好就不合并', async () => {
+  it('轮次用尽:改动留在片子里,撤销能收回去', async () => {
+    const agent = loop([writePage(PAGE.replace('2', '5')), writePage(PAGE.replace('2', '5')), writePage(PAGE.replace('2', '5')), final('好了')])
+    agent.options.maxSteps = 1
+    expect((await agent.send('改一版')).status).toBe('max_steps')
+    expect(text('shots/one.html')).toContain('duration: 5')
+    expect(workspace.undoLastRound()).toEqual({ round: 2, restored: 1, kept: [] })
+    expect(text('shots/one.html')).toBe(PAGE)
+  })
+
+  it('交付时片子不合规:先让模型修(最多两次),修不好照实交付并说明', async () => {
     const events: unknown[] = []
     const agent = loop([{ role: 'assistant', content: null, tool_calls: [toolCall('g', 'get_workspace', {})] }, final('交付'), final('修好了'), final('还是没修好')], events)
-    // 第一个工具跑完后绕过工具把剪辑单改成引用不存在的页面,模拟交付时不合规
+    // 第一个工具跑完后把剪辑单改成引用不存在的页面,模拟交付时不合规
     agent.options.onEvent = (event) => {
       events.push(event)
-      if (event.type === 'tool') writeFileSync(join(workspace.dir, 'film.html'), FILM.replace('shots/one.html', 'shots/gone.html'))
+      if (event.type === 'tool') workspace.write('film.html', FILM.replace('shots/one.html', 'shots/gone.html'))
     }
-    const outcome = await agent.send('返修', { snapshotLabel: '返修' })
-    expect(outcome.draft).toBe('kept')
-    expect(outcome.text).toContain('还没有合并')
+    const outcome = await agent.send('返修')
+    expect(outcome.status).toBe('done')
+    expect(outcome.text).toContain('片子还不合规')
     // 三次"交付"各查一次:前两次让模型修,第三次不再拦
     expect(events.filter((event) => (event as { type: string }).type === 'done')).toHaveLength(1)
-    expect(workspace.inDraft).toBe(true)
+    // 改动留在片子里:撤销这一轮能收回去
+    expect(workspace.undoLastRound()).toEqual({ round: 2, restored: 1, kept: [] })
     expect(text('film.html')).toBe(FILM)
   })
 
-  it('修复次数可以收紧:maxFixRounds=0 时不合规直接不合并', async () => {
+  it('修复次数可以收紧:maxFixRounds=0 时不合规直接照实交付', async () => {
     const events: unknown[] = []
     const agent = loop([{ role: 'assistant', content: null, tool_calls: [toolCall('g', 'get_workspace', {})] }, final('交付')], events)
     agent.options.maxFixRounds = 0
     agent.options.onEvent = (event) => {
       events.push(event)
-      if (event.type === 'tool') writeFileSync(join(workspace.dir, 'film.html'), FILM.replace('shots/one.html', 'shots/gone.html'))
+      if (event.type === 'tool') workspace.write('film.html', FILM.replace('shots/one.html', 'shots/gone.html'))
     }
-    const outcome = await agent.send('返修', { snapshotLabel: '返修' })
-    expect(outcome.draft).toBe('kept')
+    const outcome = await agent.send('返修')
+    expect(outcome.text).toContain('片子还不合规')
     expect(events.filter((event) => (event as { type: string }).type === 'done')).toHaveLength(1)
+  })
+
+  it('重开对话:库里的轮次全部标成撤销,文件不动', async () => {
+    const agent = loop([writePage(PAGE.replace('2', '3')), final('改好了')])
+    await agent.send('返修')
+    agent.reset()
+    expect(workspace.record.rounds().map((row) => row.status)).toEqual(['voided', 'voided'])
+    expect(text('shots/one.html')).toContain('duration: 3')
+    expect(agent.history).toEqual([])
   })
 })
 
@@ -351,25 +448,27 @@ describe('assets/ 下自己写的文件', () => {
   })
 })
 
-describe('草稿合并带走工具状态', () => {
-  it('事实台账、配音索引、长片记忆与字体记录:入草稿、合并回去都在', () => {
-    for (const name of ['research.json', 'voice-index.json', 'memory.json', 'fonts.json']) {
-      writeFileSync(join(dir, '.state', name), JSON.stringify({ from: 'home' }))
-    }
-    const snapshot = workspace.snapshot('开工前')
-    workspace.beginDraft('记台账', snapshot)
-    // 这一轮在草稿里写了台账
-    writeFileSync(join(workspace.stateDir, 'research.json'), JSON.stringify({ entries: [{ id: 'r1', claim: '装机量 500 台' }] }))
-    expect(workspace.commitDraft()).toBe(true)
+describe('状态文件跟着变更集走', () => {
+  it('台账、记忆与字体记录:这一轮写的,撤销后回到开工前', () => {
+    mkdirSync(join(dir, '.state'), { recursive: true })
+    writeFileSync(join(dir, '.state/research.json'), JSON.stringify({ from: '开工前' }))
+    const id = openRound()
+    workspace.writeJson('research.json', { entries: [{ id: 'r1', claim: '装机量 500 台' }] })
+    workspace.writeJson('memory.json', { items: [] })
+    closeRound(id)
     expect(state('research.json')).toEqual({ entries: [{ id: 'r1', claim: '装机量 500 台' }] })
-    for (const name of ['voice-index.json', 'memory.json', 'fonts.json']) {
-      expect(existsSync(join(dir, '.state', name)), name).toBe(true)
-    }
+
+    expect(workspace.undoLastRound()).toEqual({ round: 1, restored: 2, kept: [] })
+    expect(state('research.json')).toEqual({ from: '开工前' })
+    expect(existsSync(join(dir, '.state/memory.json'))).toBe(false)
   })
 
-  it('真目录里已有状态文件时开草稿不报错:草稿的状态目录要先建好', () => {
-    writeFileSync(join(dir, '.state', 'credits.json'), JSON.stringify([{ file: 'assets/a.wav', source: '自制', license: '项目自有' }]))
-    expect(() => workspace.beginDraft('第二轮', workspace.snapshot('开工前'))).not.toThrow()
-    expect(existsSync(join(workspace.stateDir, 'credits.json'))).toBe(true)
+  it('门禁在库里:撤销一轮不影响它', () => {
+    human.approve('look', { summary: '分镜与关键帧' })
+    const id = openRound()
+    workspace.write('shots/two.html', PAGE)
+    closeRound(id)
+    workspace.undoLastRound()
+    expect(workspace.approved('look')).toBe(true)
   })
 })

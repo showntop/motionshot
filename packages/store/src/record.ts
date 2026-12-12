@@ -6,8 +6,9 @@ import type { Override } from '@motionshot/protocol'
 import { conversationStore } from './conversation-store.js'
 import { decisionStore } from './decision-store.js'
 import type { SqlDriver } from './driver.js'
+import { journalStore } from './journal-store.js'
 import { libraryStore } from './library-store.js'
-import type { CheckpointRow, ConversationRow, ConversationUsage, DecisionRow, OverrideRow } from './types.js'
+import type { CheckpointRow, ConversationRow, ConversationUsage, DecisionRow, JournalRow, OverrideRow } from './types.js'
 
 export interface LibraryRecord {
   /** 门禁:哪些阶段被人批准过、各自的说明与用户在提案里选的那一版 */
@@ -29,6 +30,18 @@ export interface LibraryRecord {
   commitRound(id: string, usage?: ConversationUsage): ConversationRow
   /** 撤销一轮:标记 voided,分片文件不动 */
   voidRound(id: string): ConversationRow
+  /** 改一个文件之前记一笔(写前日志);beforeHash 为 null 表示新建,afterHash 为 null 表示删除 */
+  recordChange(input: { conversationId: string; path: string; beforeHash: string | null; afterHash: string | null }): JournalRow
+  /** 一轮记下的全部变更,按写入顺序;撤销时逆序回滚 */
+  changesOf(conversationId: string): JournalRow[]
+  /** 一条已经回滚完的变更:从变更集里销掉 */
+  resolveChange(id: number): void
+  /** 撤销一轮并取出它的变更集(同一个事务):文件按变更集逆序回滚 */
+  undoRound(id: string): { round: ConversationRow; changes: JournalRow[] }
+  /** 撤销一轮并作废它的变更集(同一个事务):文件不回滚,只清掉这一轮的对话 */
+  abandonRound(id: string): ConversationRow
+  /** 标成了撤销却还留着变更的轮次:文件没回滚完,下次打开片子时接着做 */
+  pendingRollbacks(): Array<{ conversationId: string; round: number }>
 }
 
 /** 只能由人写的决定:门禁批准、提案里的选择、手改补丁 */
@@ -49,6 +62,7 @@ export function filmRecord(driver: SqlDriver, filmId: string): LibraryRecord {
   const decisions = decisionStore(driver)
   const library = libraryStore(driver)
   const conversations = conversationStore(driver)
+  const journal = journalStore(driver)
   const owner = { filmId }
   return {
     checkpoints: () => decisions.checkpoints(filmId),
@@ -65,27 +79,46 @@ export function filmRecord(driver: SqlDriver, filmId: string): LibraryRecord {
     beginRound: (input) => conversations.begin(owner, input),
     commitRound: (id, usage) => conversations.commit(id, usage),
     voidRound: (id) => conversations.void(id),
+    recordChange: (input) => journal.record({ filmId, ...input }),
+    changesOf: (conversationId) => journal.entries(conversationId),
+    resolveChange: (id) => journal.resolve(id),
+    undoRound: (id) => driver.transaction(() => ({ round: conversations.void(id), changes: journal.entries(id) })),
+    abandonRound: (id) =>
+      driver.transaction(() => {
+        const round = conversations.void(id)
+        journal.discard(id)
+        return round
+      }),
+    pendingRollbacks: () => journal.pendingRollbacks(filmId),
   }
 }
 
-/** 工作区层的记录:只有决策审计与对话;门禁、手改与审查轮次都属于片子 */
+/** 工作区层的记录:只有决策审计与对话;门禁、手改、审查轮次与变更集都属于片子 */
 export function workspaceRecord(driver: SqlDriver, workspaceId: string): LibraryRecord {
   const decisions = decisionStore(driver)
   const conversations = conversationStore(driver)
   const owner = { workspaceId }
+  const filmOnly = (what: string): never => {
+    throw new Error(`${what}只属于片子`)
+  }
   return {
     checkpoints: () => [],
     overrides: () => ({}),
     decisions: () => decisions.decisions(owner),
     appendDecision: (payload) => decisions.appendDecision(owner, payload),
     reviewRounds: () => 0,
-    addReviewRound: () => {
-      throw new Error('审查轮次只属于片子')
-    },
+    addReviewRound: () => filmOnly('审查轮次'),
     rounds: () => conversations.list(owner),
     beginRound: (input) => conversations.begin(owner, input),
     commitRound: (id, usage) => conversations.commit(id, usage),
     voidRound: (id) => conversations.void(id),
+    // 工作区层的会话不改片子里的文件:没有变更集可记,撤销也只改对话的状态
+    recordChange: () => filmOnly('变更集'),
+    changesOf: () => [],
+    resolveChange: () => filmOnly('变更集'),
+    undoRound: (id) => ({ round: conversations.void(id), changes: [] }),
+    abandonRound: (id) => conversations.void(id),
+    pendingRollbacks: () => [],
   }
 }
 
