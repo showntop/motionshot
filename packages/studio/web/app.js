@@ -1,0 +1,4333 @@
+// Motionshot 工作台 — 零构建前端。所有状态来自服务端(工作区列表与每部片子的状态接口),
+// 这里只负责渲染与交互:不猜镜数、不替 agent 做决定。
+'use strict'
+
+const $ = (id) => document.getElementById(id)
+const ic = (id, cls = 'ic ic-sm') => `<svg class="${cls}"><use href="#${id}"/></svg>`
+const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch])
+const pct = (ratio) => `${Math.max(0, Math.min(100, ratio * 100))}%`
+
+const S = {
+  library: null,
+  /** 服务端 cases/ 下的真实案例(带示例片);没有时首页退回内置灵感 */
+  cases: null,
+  workspace: null,
+  film: null,
+  state: null,
+  /** 制作进度(按片子里的实物算):状态接口给一份,每个工具事件再刷新 */
+  progress: null,
+  /** 当前看的是工作区页(聊共同约束、开片子)还是某部片子 */
+  scope: 'film',
+  /** 工作区层的状态(工作区页用) */
+  wstate: null,
+  /** 这一轮的第一条消息正在等草稿工作区建出来 */
+  sending: false,
+  /** agent 在这一轮里新开的片子:只留一句「开好了」,去不去由人点,不自动切走 */
+  pendingFilm: null,
+  /** 新开的片子要不要把「开工」递过去(只有正常收尾才算) */
+  pendingFilmKickoff: false,
+  /** 首页:开始做新片子或新项目 */
+  home: true,
+  /** 设置页:整页,不盖在弹窗上;离开后回到进来之前的那一页 */
+  settings: false,
+  /** 首页输入框上方:做一支片子,还是建一个项目 */
+  askMode: 'film',
+  /** 首页的灵感是否全部展开 */
+  homeAll: false,
+  /** 左侧栏是否收起 */
+  sbCollapsed: false,
+  /** 方案选择页当前看的是第几个方案 */
+  planIndex: 0,
+  /** 空片子的起手页当前展示哪一批例子 */
+  caseBatch: 0,
+  /** 返修位置:时间段、镜头、单帧或画面框 */
+  targets: [],
+  tlMode: 'full',
+  zoom: 100,
+  /** 播放器显示成片还是实时预览 */
+  view: null,
+  /** 这一轮进行中从事件流拼出来的对话 */
+  live: [],
+  streaming: false,
+  /** 此刻在途的一步:{ kind: 'model' } 或 { kind: 'tool', name, args };开工时记下,结果回来就清掉 */
+  inflight: null,
+  /** 这一轮开工的时刻:制作面板用它算已运行多久;不知道(比如刷新进来)就从现在算 */
+  roundStart: null,
+  /** 进度卡是否收起成画面角上的圆形进度 */
+  makeCollapsed: false,
+  /** 这部片子的事件订阅与已收到的最后一条事件序号 */
+  es: null,
+  lastId: 0,
+  /** 断线后的那一轮检查正在跑 */
+  checking: false,
+  /** 上一回没联系上工作台 */
+  offline: false,
+  /** 用户这句话已经先画在对话里了:这一轮的第一条"用户说了什么"事件不再重复画 */
+  echo: false,
+  /** 这一轮是用户在这个页面发起的(不是路过看到别处正在进行的一轮) */
+  ownRound: false,
+  /** 返修态:只有打开时才把选中的帧、时间段、镜头、画面框加入返修位置 */
+  markMode: false,
+}
+const clock = { t: 0, total: 0, playing: false }
+const STATUS = { busy: '进行中', waiting: '待你确认', draft: '改到一半 · 未合并', ready: '已成片', cut: '已排剪辑单 · 未渲染', empty: '还没开始' }
+/** 片子条上的一行状态,比大段状态短,免得把标签撑宽 */
+const FILM_STATUS = { busy: '进行中', waiting: '待你确认', draft: '草稿中', ready: '已成片', cut: '已排单 · 未渲染', empty: '还没开始' }
+const STAGE = { treatment: '风格与叙事', look: '分镜与关键帧', sample: '样片' }
+
+async function api(path, body, method) {
+  const init = body === undefined
+    ? method ? { method } : {}
+    : { method: method ?? 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }
+  const res = await fetch(path, init)
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok || data.error) throw new Error(data.error || `${res.status} ${res.statusText}`)
+  return data
+}
+
+/** 改工作区层的信息用 PATCH(只动提到的字段) */
+async function patch(path, body) {
+  const res = await fetch(path, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok || data.error) throw new Error(data.error || `${res.status} ${res.statusText}`)
+  return data
+}
+
+/** 读文件成 base64(去掉 data: 前缀),上传素材与封面用 */
+const fileBase64 = (file) =>
+  new Promise((done, fail) => {
+    const reader = new FileReader()
+    reader.onload = () => done(String(reader.result).split(',')[1] ?? '')
+    reader.onerror = fail
+    reader.readAsDataURL(file)
+  })
+
+let toastTimer = null
+function toast(message) {
+  const node = $('toast')
+  node.textContent = message
+  node.classList.add('on')
+  clearTimeout(toastTimer)
+  toastTimer = setTimeout(() => node.classList.remove('on'), 4500)
+}
+
+/** fmt(4.23) → 00:04.2 */
+function fmt(seconds) {
+  const safe = Number.isFinite(seconds) && seconds > 0 ? seconds : 0
+  const whole = Math.floor(safe)
+  return `${String(Math.floor(whole / 60)).padStart(2, '0')}:${String(whole % 60).padStart(2, '0')}.${Math.floor((safe - whole) * 10)}`
+}
+/** 落盘时间 00:07 */
+const wallClock = (ms) => new Date(ms).toTimeString().slice(0, 5)
+const allClips = () => (S.state?.film?.tracks ?? []).flatMap((track) => track.clips)
+const findClip = (id) => allClips().find((clip) => clip.id === id)
+const issuesOf = (clipId) => (S.state?.issues ?? []).filter((issue) => issue.clipId === clipId)
+const statePath = (action = '') => `/api/workspaces/${S.workspace}/films/${S.film}${action ? `/${action}` : ''}`
+/** 当前这一层的状态:工作区页还是某部片子 */
+const scopeState = () => (S.scope === 'workspace' ? S.wstate : S.state)
+/** 当前这一层的接口:工作区层没有 /films/<片子> 那一段 */
+const scopePath = (action = '') => (S.scope === 'workspace' ? `/api/workspaces/${S.workspace}` : statePath()) + (action ? `/${action}` : '')
+/** p:片段内的相对位置(0–1),胶片条按它取同一段素材的不同时刻;不给就是开头那一帧 */
+const thumbUrl = (clipId, p) => `${statePath('thumb')}?clip=${encodeURIComponent(clipId)}${p === undefined ? '' : `&p=${p.toFixed(3)}`}`
+const fileUrl = (ref) => `/files/${S.workspace}/${S.film}/${ref}`
+
+// ───────── 导航 ─────────
+async function loadLibrary() {
+  S.library = await api('/api/library')
+}
+
+async function open(workspace, film, options = {}) {
+  const entry = S.library?.workspaces.find((item) => item.name === workspace)
+  if (!entry) return
+  const target = film && entry.films.some((item) => item.name === film) ? film : entry.films[0]?.name
+  // 还没有片子:落到工作区页
+  if (!target) return openWorkspace(workspace)
+  S.settings = false
+  S.home = false
+  S.scope = 'film'
+  S.workspace = workspace
+  S.film = target
+  S.wstate = null
+  S.targets = []
+  S.live = []
+  S.inflight = null
+  S.roundStart = null
+  S.makeCollapsed = false
+  S.pendingFilm = null
+  S.pendingFilmKickoff = false
+  pausePlayback()
+  // 返修态是某一部片子的:换片或回工作区就退出,免得在新片子上误加返修位置
+  if (S.markMode) setMarkMode(false)
+  localStorage.setItem('motionshot.selection', JSON.stringify({ workspace, film: target }))
+  // 换了片子:上一部的事件不再看。它那边还在跑的一轮照常进行,这里只按落盘的状态显示
+  if (S.streaming) {
+    S.streaming = false
+    S.livePause = null
+    S.liveError = null
+  }
+  unsubscribe()
+  // 上一部的状态立刻清掉:切换期间不会拿旧片子的内容顶在新片子的位置上
+  S.state = null
+  S.progress = null
+  renderAll()
+  await reload()
+  const attached = attach()
+  // 刚由工作区 agent 开出来的片子:等订阅接好,直接把开工的话发过去
+  if (options.kickoff) {
+    await attached
+    await kickoffFilm()
+  } else {
+    void attached
+  }
+}
+
+/** 交接:新片子是 agent 刚从工作区开出来的,用它自己的 brief/主题把第一句话发出去,不用人再打一遍 */
+function filmKickoffMessage(st) {
+  const title = st?.title || S.film || '这一部'
+  const topic = String(st?.topic ?? '').trim()
+  const brief = String(st?.brief ?? '').trim()
+  const seed = topic || (brief.length > 64 ? `${brief.slice(0, 64)}…` : brief)
+  const variant = st?.variantOf ? '这是变体,只改需要改的地方,其他照旧。' : ''
+  return `开始做《${title}》${seed ? `:${seed}` : ''}。${variant}这一部已经开好了,直接做这一部,不要再开新片;工作区设定和这一集的方向都定了,缺的信息一次问清,然后往下推进。`
+}
+
+async function kickoffFilm() {
+  const st = scopeState()
+  if (!st || S.scope !== 'film' || S.streaming || st.busy || st.pending) return
+  if ((st.conversation ?? []).length > 0) return
+  if (!S.library?.llm) return
+  const seed = String(st.topic ?? '').trim() || String(st.brief ?? '').trim()
+  if (!seed) return
+  $('draft').value = filmKickoffMessage(st)
+  await send({ handoff: true })
+}
+
+/** 打开工作区页:共同约束、片子列表与工作区层的对话 */
+async function openWorkspace(workspace) {
+  const entry = S.library?.workspaces.find((item) => item.name === workspace)
+  if (!entry) return
+  S.settings = false
+  S.home = false
+  S.scope = 'workspace'
+  S.workspace = workspace
+  S.film = null
+  S.state = null
+  S.progress = null
+  S.targets = []
+  S.live = []
+  S.inflight = null
+  S.roundStart = null
+  S.makeCollapsed = false
+  S.pendingFilm = null
+  S.pendingFilmKickoff = false
+  pausePlayback()
+  // 返修态属于刚才那部片子:回到工作区就退出
+  if (S.markMode) setMarkMode(false)
+  localStorage.setItem('motionshot.selection', JSON.stringify({ workspace }))
+  if (S.streaming) {
+    S.streaming = false
+    S.livePause = null
+    S.liveError = null
+  }
+  unsubscribe()
+  // 上一部的状态立刻清掉:切换期间不会拿旧片子的内容顶在新片子的位置上
+  S.wstate = null
+  $('wsPage').scrollTop = 0
+  renderAll()
+  await reload()
+  void attach()
+}
+
+async function reload() {
+  const workspace = S.workspace
+  const scope = S.scope
+  const film = S.film
+  if (!workspace || (scope === 'film' && !film)) return
+  const state = await api(scopePath())
+  // 等接口回来时用户可能已经切走了:旧响应不能盖到新片子上
+  if (S.workspace !== workspace || S.scope !== scope || S.film !== film) return
+  // 一轮进行中别用旧状态盖掉界面(状态接口读的是磁盘,落后于事件流)
+  if (!S.streaming) {
+    if (S.scope === 'workspace') S.wstate = state
+    else {
+      S.state = state
+      S.progress = state.progress ?? null
+      // 剪辑单变了:已经不存在的镜头从返修位置里拿掉
+      S.targets = S.targets.filter((target) => target.kind !== 'shot' || findClip(target.clipId))
+    }
+    syncAutopilot(state)
+    renderAll()
+  }
+}
+
+/** 列表与状态一起重读;一轮进行中状态接口落后于事件流,只更新列表 */
+async function refresh() {
+  try {
+    await loadLibrary()
+    // 草稿工作区还没落盘:没有状态可读,页面按本地那份显示
+    if (S.workspace && !S.streaming) {
+      const workspace = S.workspace
+      const scope = S.scope
+      const film = S.film
+      const state = await api(scopePath())
+      if (S.workspace !== workspace || S.scope !== scope || S.film !== film) return
+      if (S.scope === 'workspace') S.wstate = state
+      else {
+        S.state = state
+        S.progress = state.progress ?? null
+      }
+      syncAutopilot(state)
+    }
+  } catch (error) {
+    toast(`读取失败:${error.message}`)
+  }
+  renderAll()
+}
+
+/**
+ * 回首页:这一轮留在后台继续,这里只断订阅。
+ * 再回到这部片子时,attach() 会按落盘的状态把这一轮重新接上(服务端会补发漏掉的事件)。
+ */
+function goHome() {
+  unsubscribe()
+  // 首页上没有这一轮的位置:进行中的状态一并清掉,不然首页会摆着上一部的进度和「停下」
+  S.streaming = false
+  S.livePause = null
+  S.liveError = null
+  S.ownRound = false
+  S.settings = false
+  S.home = true
+  S.scope = 'film'
+  S.workspace = null
+  S.film = null
+  S.state = null
+  S.progress = null
+  S.wstate = null
+  S.pendingFilm = null
+  S.pendingFilmKickoff = false
+  S.targets = []
+  S.live = []
+  S.inflight = null
+  S.roundStart = null
+  S.makeCollapsed = false
+  pausePlayback()
+  // 回首页就把上次的落点忘掉:刷新回来还是首页,而不是又跳回那部片子
+  localStorage.removeItem('motionshot.selection')
+  renderAll()
+  // renderAll 在首页提前收尾了:舞台浮层与输入框的「停下」得单独收,不然还挂在首页后面
+  renderOverlay()
+  renderComposer()
+  // 列表里的状态由服务端按 session 实时算:刷一下,后台那一轮才会显示成「进行中」
+  void loadLibrary().then(() => renderSidebar()).catch(() => {})
+}
+
+function renderAll() {
+  const onSettings = Boolean(S.settings)
+  $('home').hidden = onSettings || !S.home
+  $('settingsPage').hidden = !onSettings
+  app.classList.toggle('home', S.home && !onSettings)
+  app.classList.toggle('settings', onSettings)
+  if (S.home || S.scope !== 'film') stopMakeClock()
+  renderNav()
+  renderSidebar()
+  // 顶栏在首页也在:空库时也能从侧栏进工作区
+  renderTop()
+  if (onSettings) {
+    $('stageLoading').hidden = true
+    return
+  }
+  if (S.home) {
+    $('stageLoading').hidden = true
+    return renderHome()
+  }
+  // 工作区页:只有设定、片子列表与工作区层的对话;舞台与时间线都不摆
+  $('wsPage').hidden = S.scope !== 'workspace'
+  $('stage').hidden = S.scope === 'workspace'
+  if (S.scope === 'workspace') {
+    $('timeline').hidden = true
+    $('overlay').hidden = true
+    // 状态还没读回来:先摆「正在打开」,别让人以为这个工作区是空的
+    if (!S.wstate) {
+      $('stageLoadingText').textContent = '正在打开工作区…'
+      $('stageLoading').hidden = false
+      $('wsPage').replaceChildren()
+    }
+    renderWorkspace()
+    renderChat()
+    return
+  }
+  updateScreen()
+  renderTimeline()
+  renderOverlay()
+  renderChat()
+}
+
+// ───────── 左侧栏:去哪儿在上,工具在下 ─────────
+/** 工作区的一句描述:描述若以标题开头,只留标题后面的部分,避免两行重复 */
+function workspaceDesc(workspace) {
+  const brief = String(workspace?.description ?? workspace?.brief ?? '').replace(/\s+/g, ' ').trim()
+  const title = String(workspace?.title ?? '').trim()
+  if (!brief) return ''
+  const rest = title && brief.startsWith(title) ? brief.slice(title.length).replace(/^[，,。.、;；:：\s]+/, '') : brief
+  return rest.trim()
+}
+
+/** 收起/展开按钮:名字跟着状态走,悬停气泡与读屏都用它 */
+function syncSbToggle() {
+  const toggle = $('sbToggle')
+  const label = S.sbCollapsed ? '展开侧栏' : '收起侧栏'
+  toggle.dataset.tip = label
+  toggle.setAttribute('aria-label', label)
+  toggle.setAttribute('aria-expanded', String(!S.sbCollapsed))
+}
+
+function renderNav() {
+  $('userLine').textContent = S.library?.llm ? '模型已连接' : '未配置模型 · 仅浏览'
+  $('userLine').classList.toggle('on', Boolean(S.library?.llm))
+  $('navHome').classList.toggle('on', S.home && !S.settings)
+  $('navSettings').classList.toggle('on', Boolean(S.settings))
+  app.classList.toggle('sb-collapsed', S.sbCollapsed)
+  syncSbToggle()
+}
+
+/** 侧栏的工作区列表:当前工作区展开它的片子,片子在这里切换(主区不再有片子条) */
+function renderSidebar() {
+  const list = $('wslist')
+  list.replaceChildren()
+  const workspaces = S.library?.workspaces ?? []
+  if (!workspaces.length) {
+    const empty = document.createElement('p')
+    empty.className = 'wslist-empty'
+    empty.textContent = '还没有工作区。点上面「＋」建一个,或回首页说一句想做什么。'
+    list.append(empty)
+    return
+  }
+  for (const workspace of workspaces) {
+    const here = !S.home && workspace.name === S.workspace
+    const active = here && !S.settings
+    const cover = workspace.films.find((film) => film.thumb)?.thumb
+    const item = document.createElement('button')
+    item.className = `wsitem${active ? ' active' : ''}`
+    // 收起后只剩缩略图:名字用原生 title(列表本身要滚动,自定义气泡会被它裁掉)
+    item.title = `${workspace.title} · ${workspace.films.length} 部片子`
+    item.innerHTML = `${cover ? `<img class="wsthumb" src="${esc(cover)}" alt="">` : `<span class="wsthumb ph">${ic('i-folder')}</span>`}<span class="wscopy"><b>${esc(workspace.title)}</b><small>${workspace.films.length} 部片子</small></span>`
+    item.onclick = () => void openWorkspace(workspace.name).catch((error) => toast(error.message))
+    list.append(item)
+    if (!here) continue
+    for (const film of workspace.films) {
+      // 一轮还没收尾时,列表里那份状态是这一轮开始前读的:当前这部以事件流为准
+      const status = S.streaming && S.scope === 'film' && film.name === S.film ? 'busy' : film.status
+      const node = document.createElement('button')
+      node.className = `wsfilm${S.scope === 'film' && film.name === S.film && !S.settings ? ' active' : ''}`
+      node.title = `${film.title} · ${FILM_STATUS[status] ?? ''}`
+      node.innerHTML = `<i class="${esc(status)}"></i><span>${esc(film.title)}</span><small>${esc(FILM_STATUS[status] ?? '')}</small>`
+      node.onclick = () => void open(workspace.name, film.name).catch((error) => toast(error.message))
+      list.append(node)
+    }
+    const add = document.createElement('button')
+    add.className = 'wsfilm add'
+    add.innerHTML = `${ic('i-plus')}<span>加一部片子</span>`
+    add.onclick = () => void createFilm()
+    list.append(add)
+  }
+}
+
+// ───────── 顶栏:只做定位(工作区 › 片子)与状态 ─────────
+/** 空片子:既没有成片也没有剪辑单,舞台上是起手画面 */
+const filmIsEmpty = () => !S.state?.out && allClips().length === 0
+
+function renderTop() {
+  const st = scopeState()
+  // 工作区层的状态本身就是工作区;片子的状态里工作区是它的一个字段
+  const workspace = S.scope === 'workspace' ? st : st?.workspace
+  const filmTitle = !S.home && S.scope === 'film' ? st?.title ?? S.film ?? '' : ''
+  $('wsTitle').textContent = S.home ? '选择工作区' : workspace?.title ?? '…'
+  $('wsFilmTitle').textContent = filmTitle
+  $('wsFilmTitle').hidden = !filmTitle
+  $('wsSep').hidden = !filmTitle
+  // 改片名/删片子的入口跟着当前片子走:没有片子就不摆
+  $('filmMenu').hidden = !filmTitle
+  // 缩略图按这部片子的画幅取一帧:关键帧是一条多帧联系表,靠这个比例裁出第一帧
+  const ratio = !S.home && S.scope === 'film' && st?.film?.width && st.film.height ? st.film.width / st.film.height : null
+  if (ratio) document.documentElement.style.setProperty('--thumb-ratio', String(Math.round(ratio * 10000) / 10000))
+  else document.documentElement.style.removeProperty('--thumb-ratio')
+  // 工作区页的大标题下面已经有一句话了,顶栏不再重复
+  $('wsBrief').textContent = S.home || S.scope === 'workspace' || filmTitle ? '' : workspaceDesc(workspace)
+  // 视图切换只属于有内容的片子页
+  $('viewSeg').hidden = S.home || S.scope !== 'film' || filmIsEmpty() || Boolean(S.state?.pending?.plans?.length)
+  $('savePill').querySelector('span').textContent = st?.savedAt ? `已落盘 ${wallClock(st.savedAt)}` : '还没有写文件'
+  $('draftPill').replaceChildren()
+  // 每一轮(第一次制作也一样)都在草稿里做,交付才合并;进行中或等你答复时,片子与对话已经说清楚了。
+  // 只有停在半路、草稿没合并时才在这里提醒——那不是"返修",是上一轮的改动还悬着。
+  const draft = st?.draft && typeof st.draft === 'object' ? st.draft : null
+  if (draft && !st.busy && !st.pending) {
+    const pill = document.createElement('span')
+    pill.className = 'draftpill'
+    pill.title = `上一轮「${draft.label}」停在草稿里,还没合并到片子;接着说会从上次交付的版本重新开工,「撤销上一轮」会丢掉这份草稿。`
+    pill.innerHTML = '<i></i>改到一半 · 未合并'
+    $('draftPill').append(pill)
+  } else if (st?.draft === true) {
+    const pill = document.createElement('span')
+    pill.className = 'draftpill'
+    pill.title = '这个工作区还没落盘:聊一句、改设定、加片子或传封面后才真正建出来。'
+    pill.innerHTML = '<i></i>未落盘'
+    $('draftPill').append(pill)
+  }
+}
+
+// ───────── 首页:灵感库 ─────────
+const CASE_ICONS = { 产品: 'i-cam', 知识: 'i-book', 社交: 'i-chat', 品牌: 'i-clap', 数据: 'i-chart', 故事: 'i-film', 活动: 'i-expand', 音乐: 'i-note' }
+const CASE_ARTS = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h']
+
+async function loadCases() {
+  try {
+    S.cases = (await api('/api/cases')).cases ?? []
+  } catch {
+    S.cases = []
+  }
+}
+
+/** 首页与起手页用的例子:服务端案例(带示例片与封面)在前,没有就退回内置灵感 */
+function activeCases() {
+  if (!S.cases?.length) return CASES
+  return S.cases.map((item, index) => ({
+    id: item.id,
+    cat: item.tags?.[0] ?? '案例',
+    art: CASE_ARTS[index % CASE_ARTS.length],
+    icon: CASE_ICONS[item.tags?.[0]] ?? 'i-film',
+    tag: item.title,
+    // 服务端案例的说明本身已经写了时长与画幅,不再重复拼一遍
+    note: item.description || [item.seconds ? `${item.seconds} 秒` : '', item.orientation === 'portrait' ? '竖屏' : item.orientation === 'landscape' ? '横屏' : ''].filter(Boolean).join(' · '),
+    say: item.say,
+    posterUrl: item.posterUrl,
+    filmUrl: item.filmUrl,
+  }))
+}
+
+const caseCats = () => ['全部', ...new Set(activeCases().map((item) => item.cat))]
+
+/** 项目模板:建项目时点一个,把说法填进输入框 */
+const PROJECT_TEMPLATES = [
+  { tag: '系列课程', note: '多支 3 分钟左右的课,每支只讲一件事', say: '我要做一套系列课程:每支 3 分钟左右,每支只讲一件事。先帮我把课程整体规划出来,再一支一支做。' },
+  { tag: '品牌片头 + 短片', note: '先做片头定调,再做几支知识短片', say: '我要给频道做一套片头和知识短片:先做片头把调性定下来,后面几支短片都沿用同一套光效与配色。' },
+  { tag: '产品发布', note: '主片 + 竖屏切片 + 倒计时', say: '我要给一个产品做发布物料:一支主片、一支竖屏切片、一支倒计时。先帮我规划这个项目该有哪些片子。' },
+  { tag: '活动宣传', note: '预热、主片、回顾各一支', say: '我要给一场活动做宣传:预热、主片、回顾各一支。先把整体规划聊出来。' },
+]
+
+const HOME_COPY = {
+  film: { title: '今天想做一支什么片子?', sub: '说一句就行:主题、给谁看、多长时间。agent 会开好片子带你进去。', placeholder: '说说你要的片子…' },
+  project: { title: '今天想做一个什么项目?', sub: '多支片子共用一套设定与规划。先说项目要做什么、给谁看、什么调性。', placeholder: '说说这个项目:做什么、给谁看、什么调性…' },
+}
+
+function renderHome() {
+  const mode = S.askMode === 'project' ? 'project' : 'film'
+  const copy = HOME_COPY[mode]
+  $('homeTitle').textContent = copy.title
+  $('homeSub').textContent = copy.sub
+  $('homeAsk').placeholder = copy.placeholder
+  for (const tab of $('homeTabs').children) tab.classList.toggle('on', tab.dataset.ask === mode)
+  renderHomeIdeas(mode)
+}
+
+/** 输入框下面的一行小卡:做片子给灵感,建项目给项目模板 */
+function renderHomeIdeas(mode) {
+  const box = $('homeIdeas')
+  box.classList.toggle('all', S.homeAll)
+  if (mode === 'project') {
+    $('homeMore').hidden = true
+    box.innerHTML = PROJECT_TEMPLATES.map((item, index) => `<button class="idea" data-tpl="${index}"><b>${esc(item.tag)}</b><small>${esc(item.note)}</small></button>`).join('')
+    return
+  }
+  const all = activeCases()
+  const list = S.homeAll ? all : all.slice(0, 6)
+  box.innerHTML = list.map((item, index) => `<button class="idea" data-case="${index}"><b>${esc(item.tag)}</b><small>${esc(item.note)}</small></button>`).join('')
+  $('homeMore').hidden = false
+  $('homeMore').textContent = S.homeAll ? '收起灵感' : `全部 ${all.length} 个灵感 ›`
+}
+
+/** 首页发出去:做片子就直接开一部片子再说;建项目则进工作区层的对话(聊共同约束与规划) */
+async function sendFromHome() {
+  const text = $('homeAsk').value.trim()
+  if (!text) return toast('先说说你想做什么')
+  if (!S.library?.llm) return toast('没有配置模型:先在左下角「设置」里把模型配好')
+  if (S.streaming) return toast('这一轮还在进行,等它结束再回首页')
+  const mode = S.askMode === 'project' ? 'project' : 'film'
+  $('homeAsk').value = ''
+  if (mode === 'project') {
+    openDraftWorkspace()
+    $('draft').value = text
+    await send()
+    return
+  }
+  try {
+    await ensureWorkspace()
+    const made = await api(`/api/workspaces/${S.workspace}/films`, {})
+    await loadLibrary()
+    await open(S.workspace, made.name)
+    renderAll()
+    $('draft').value = text
+    await send()
+  } catch (error) {
+    toast(`没能开片子:${error.message}`)
+  }
+}
+
+function initHome() {
+  $('brandHome').onclick = goHome
+  $('navHome').onclick = goHome
+  $('homeTabs').onclick = (event) => {
+    const tab = event.target.closest('[data-ask]')
+    if (!tab) return
+    S.askMode = tab.dataset.ask
+    renderHome()
+  }
+  $('homeMore').onclick = () => {
+    S.homeAll = !S.homeAll
+    renderHomeIdeas(S.askMode === 'project' ? 'project' : 'film')
+  }
+  $('homeSend').onclick = () => void sendFromHome()
+  $('homeAsk').onkeydown = (event) => {
+    if (event.key === 'Enter' && !event.shiftKey) {
+      event.preventDefault()
+      void sendFromHome()
+    }
+  }
+  $('homeIdeas').onclick = (event) => {
+    const idea = event.target.closest('[data-case], [data-tpl]')
+    if (!idea) return
+    const box = $('homeAsk')
+    box.value = idea.dataset.tpl !== undefined ? PROJECT_TEMPLATES[Number(idea.dataset.tpl)].say : activeCases()[Number(idea.dataset.case)].say
+    box.focus()
+    box.setSelectionRange(box.value.length, box.value.length)
+    toast('已经填好:改完按回车就开工')
+  }
+  // 对话输入框:长高与发送按钮状态跟着内容走;模型菜单点外面或按 Esc 收起
+  $('draft').addEventListener('input', syncDraft)
+  $('modelBtn').onclick = () => toggleModelMenu()
+  $('modelFilter').oninput = () => renderModelList()
+  $('modelFilter').onkeydown = (event) => {
+    if (event.key === 'Enter') {
+      event.preventDefault()
+      void chooseModel($('modelFilter').value)
+    } else if (event.key === 'Escape') {
+      closeModelMenu()
+      $('modelBtn').focus()
+    }
+  }
+  document.addEventListener('click', (event) => {
+    if (!$('modelPick')?.contains(event.target)) closeModelMenu()
+  })
+}
+
+// ───────── 工作区页:片子为主,规划对照,共同约束 ─────────
+const WS_FIELDS = [
+  ['背景', 'background'],
+  ['意图', 'intent'],
+  ['目标', 'goals'],
+  ['受众', 'audience'],
+  ['平台', 'platform'],
+  ['风格', 'style'],
+]
+
+/** 规划的总述:几部、合计多长 */
+const planSum = (rows) => {
+  const total = rows.reduce((sum, row) => sum + (Number(row.seconds) || 0), 0)
+  const span = total >= 60 ? `约 ${Math.round(total / 60)} 分钟` : total > 0 ? `${Math.round(total)} 秒` : ''
+  return rows.length ? `${rows.length} 部${span ? ` · ${span}` : ''}` : '还没定'
+}
+
+function renderWorkspace() {
+  const box = $('wsPage')
+  const st = S.wstate
+  if (!st) return box.replaceChildren()
+  $('stageLoading').hidden = true
+  const films = st.films ?? []
+  const plan = st.plan
+  const rows = plan?.films ?? []
+  // 用户在工作台手改过的字段:agent 不再覆盖,这里标出来
+  const human = new Set(st.humanFields ?? [])
+  const fields = WS_FIELDS.map(([label, key]) => [label, key, Array.isArray(st[key]) ? st[key].join('；') : st[key]])
+  // 规划行对上已经开出来的片子:卡片直接打开它,不再重复开
+  const filmByTitle = new Map(films.map((film) => [film.title, film]))
+  const firstRow = rows[0]
+  // 标题行只留短标签,括号里的补充说明留给下面的共同约束
+  const short = (value) => String(value ?? '').split(/[(:：]/)[0].trim()
+  const meta = [['平台', st.platform], ['风格', st.style], ['受众', st.audience]]
+    .filter(([, value]) => value)
+    .map(([label, value]) => [label, short(value), value])
+  const counts = [`片子 ${films.length} 部`, rows.length ? `规划 ${rows.length} 部` : '还没有规划']
+  const primary = firstRow
+    ? `<button class="btn btn-dark btn-compact" data-plan-start="0" title="按第一集直接开工,不用再打一遍">${ic('i-play')}开始第一片</button>`
+    : `<button class="btn btn-dark btn-compact" data-plan-edit>${ic('i-book')}写规划</button>`
+  box.innerHTML = `
+    <div class="wsp-progress" aria-hidden="true"><i id="wspProgress"></i></div>
+    <div class="wsp">
+      <header class="wsp-masthead">
+        <div class="wsp-eyebrow">
+          <span class="wsp-kicker">系列项目</span>
+          ${counts.map((text) => `<span class="wsp-dot" aria-hidden="true"></span><span>${text}</span>`).join('')}
+        </div>
+        <div class="wsp-masthead-main">
+          <div class="wsp-titleblock">
+            <h1>${esc(st.title ?? st.name)}</h1>
+            <p class="wsp-desc">${esc(st.description || '还没定一句话。先在右边聊聊:这个项目要做什么、给谁看、什么调性。')}</p>
+          </div>
+          ${st.coverUrl ? `<span class="wsp-cover"><img src="${esc(st.coverUrl)}" alt=""></span>` : ''}
+          <div class="wsp-actions">
+            <button class="btn btn-compact" data-edit>编辑设定</button>
+            ${films.length ? '' : `<button class="btn btn-compact" data-add title="开一部空片,内容由你来定">${ic('i-plus')}加一部</button>${primary}`}
+          </div>
+        </div>
+        ${meta.length ? `<div class="wsp-meta">${meta.map(([label, value, full]) => `<span title="${esc(full)}"><i>${label}</i>${esc(value)}</span>`).join('')}</div>` : ''}
+        ${st.draft ? '<p class="wsp-draft">这个项目还没保存:聊一句或改一下设定,它才真正建出来;什么都不做就离开,不会留下任何东西。</p>' : ''}
+      </header>
+      ${films.length ? `<section class="wsp-section">
+        <header class="wsp-sec-head"><h2>片子 <small>${films.length} 部</small></h2><button class="btn btn-compact" data-add>${ic('i-plus')}加一部</button></header>
+        <div class="wsp-films">${films.map(filmCardHtml).join('')}</div>
+      </section>` : ''}
+      <section class="wsp-section">
+        <header class="wsp-sec-head"><h2>剧集规划 <small>${planSum(rows)}</small></h2><button class="btn btn-compact" data-plan-edit>${rows.length ? '改规划' : '写规划'}</button></header>
+        ${plan?.note ? `<p class="wsp-plan-note">${esc(plan.note)}</p>` : ''}
+        ${rows.length
+          ? `<ol class="wsp-series">${rows.map((row, index) => seriesCardHtml(row, index, filmByTitle.get(row.title))).join('')}</ol>`
+          : '<p class="ws-hint">还没有规划:在右边说一句「帮我规划 15 片,每片讲什么」,agent 会写好;也可以自己点「写规划」。</p>'}
+      </section>
+      <section class="wsp-section">
+        <header class="wsp-sec-head"><h2>共同约束 <small>这个项目里每部片子都照着做</small></h2></header>
+        <dl class="wsp-fields">${fields.map(([label, key, value]) => `<div class="wsp-field${human.has(key) ? ' human' : ''}"><dt>${label}${human.has(key) ? '<em title="你手改过的字段,agent 不再覆盖">你改过</em>' : ''}</dt><dd${value ? '' : ' class="empty"'}>${value ? esc(value) : '还没聊'}</dd></div>`).join('')}</dl>
+      </section>
+    </div>`
+  syncWorkspaceProgress()
+}
+
+/** 没有常驻滚动条时,用顶部一条细线表示读到哪了 */
+function syncWorkspaceProgress() {
+  const page = $('wsPage')
+  const bar = $('wspProgress')
+  if (!page || !bar) return
+  const max = page.scrollHeight - page.clientHeight
+  bar.style.width = max > 1 ? `${Math.min(100, Math.max(0, (page.scrollTop / max) * 100))}%` : '0%'
+}
+
+/** 片子卡:有封面就铺满,没有就用片场感的渐层,状态与时长压在画面上 */
+function filmCardHtml(film) {
+  const seconds = film.seconds ? `${Math.round(film.seconds * 10) / 10} 秒` : ''
+  return `<div class="wsp-film-card">
+    <button class="wsp-film" data-film="${esc(film.name)}">
+      <span class="wsp-thumb${film.thumb ? '' : ' ph'}">${film.thumb ? `<img src="${esc(film.thumb)}" alt="" loading="lazy">` : ic('i-film')}<span class="wsp-film-st ${esc(film.status)}">${esc(FILM_STATUS[film.status] ?? '')}</span>${seconds ? `<span class="wsp-film-sec">${seconds}</span>` : ''}</span>
+      <span class="wsp-film-title">${esc(film.title)}</span>
+    </button>
+    <button class="film-more" data-film-menu="${esc(film.name)}" title="改片名 / 删除这部片子" aria-label="《${esc(film.title)}》的更多操作">${ic('i-more')}</button>
+  </div>`
+}
+
+/** 规划卡:整张可点。已开出来的直接打开;没开的填进对话框,由 agent 展开 */
+function seriesCardHtml(row, index, film) {
+  const opened = Boolean(film)
+  const seconds = Number(row.seconds) > 0 ? `${Math.round(Number(row.seconds))} 秒` : ''
+  const attrs = opened
+    ? `data-film="${esc(film.name)}" title="打开《${esc(row.title)}》"`
+    : `data-plan-row="${esc(row.id)}" data-plan-index="${index}" title="把这一集填进右边对话框,回车后 agent 开片"`
+  return `<li><button class="wsp-ep${opened ? ' on' : ''}" ${attrs}>
+    <span class="wsp-ep-top"><span class="wsp-ep-no mono">${String(index + 1).padStart(2, '0')}</span><span class="wsp-ep-sec">${seconds}</span></span>
+    <b class="wsp-ep-title">${esc(row.title)}</b>
+    <span class="wsp-ep-say">${esc(row.say ?? '')}</span>
+    <span class="wsp-ep-foot"><span class="wsp-ep-state${opened ? ' on' : ''}">${opened ? '已开' : '未开'}</span><span class="wsp-ep-go">${opened ? '打开' : '开片'}${ic('i-right')}</span></span>
+  </button></li>`
+}
+
+/** 规划的一行:序号、片名、要表达什么、预计时长;flag 标出这一行有没有已经开成片子 */
+function planRowHtml(row, index, action = '', flag = '') {
+  const seconds = Number(row.seconds) > 0 ? `${Math.round(Number(row.seconds))} 秒` : ''
+  const opened = flag === '已开'
+  return `<li class="ws-plan-row${opened ? ' opened' : ''}"><span class="chapter-no mono">${String(index + 1).padStart(2, '0')}</span><span class="ws-plan-title" title="${esc(row.title)}">${esc(row.title)}</span><span class="ws-plan-say">${esc(row.say ?? '')}</span><span class="ws-plan-sec">${seconds}</span>${flag ? `<span class="ws-plan-flag${opened ? ' on' : ''}">${flag}</span>` : ''}${action}</li>`
+}
+
+/** 按规划的一行拼出要发给 agent 的话 */
+function planRowPrompt(index) {
+  const row = (S.wstate?.plan?.films ?? [])[index]
+  if (!row) return null
+  return `做第 ${index + 1} 部《${row.title}》${row.say ? `:${row.say}` : ''}`
+}
+
+/** 主按钮:不再只填进输入框,点下去就直接开工 */
+async function startFromPlan(index) {
+  if (S.streaming) return toast('这一轮还在进行,等它结束再开下一片')
+  const text = planRowPrompt(index)
+  if (!text) return
+  // 窄屏对话栏是抽屉:先打开,用户能看到这一轮在做什么
+  if (window.matchMedia('(max-width: 980px)').matches) $('app').classList.add('chat-open')
+  $('draft').value = text
+  $('draft').focus()
+  await send()
+}
+
+/** 规划里的一行:把内容填进输入框,由 agent 展开成这部片子的主题与叙事。不建绑定,也不自动发送 */
+function fillFromPlanRow(id, index) {
+  const rows = S.wstate?.plan?.films ?? []
+  const at = Number.isInteger(index) ? index : rows.findIndex((row) => row.id === id)
+  const text = planRowPrompt(at)
+  if (!text) return
+  const box = $('draft')
+  box.value = text
+  // 窄屏对话栏是抽屉:填好了就打开它,不然用户看不到下一步
+  if (window.matchMedia('(max-width: 980px)').matches) $('app').classList.add('chat-open')
+  box.focus()
+  box.setSelectionRange(box.value.length, box.value.length)
+  toast('已填好:按回车,agent 会把它展开成这部片子的主题与叙事')
+}
+
+/** 规划编辑:整份替换。改过的行记成"用户手改过",agent 的 update_plan 不再覆盖 */
+function planDialog() {
+  const workspace = S.scope === 'workspace' ? S.wstate : S.state?.workspace
+  if (!workspace) return toast('先选一个工作区')
+  const current = workspace.plan ?? { films: [] }
+  const rows = (current.films ?? []).map((row) => ({ id: row.id, title: row.title ?? '', say: row.say ?? '', seconds: row.seconds ? String(row.seconds) : '' }))
+  const body = document.createElement('div')
+  body.className = 'form'
+  body.insertAdjacentHTML('beforeend', '<p class="dlg-note">整体规划:打算做哪些片子、每部表达什么。顺序就是制作顺序。它只是参考,不与任何片子绑定;你在这里改过的行,agent 不会再覆盖。</p>')
+  const note = document.createElement('div')
+  note.className = 'field'
+  note.innerHTML = `<label for="plan-note">总述<small>这份规划怎么来的、要注意什么</small></label><textarea class="inp" id="plan-note" rows="2" spellcheck="false">${esc(current.note ?? '')}</textarea>`
+  body.append(note)
+  const list = document.createElement('div')
+  list.className = 'plan-rows'
+  body.append(list)
+  const paint = () => {
+    list.replaceChildren()
+    rows.forEach((row, index) => {
+      const item = document.createElement('div')
+      item.className = 'plan-row'
+      item.innerHTML = `<span class="chapter-no mono">${String(index + 1).padStart(2, '0')}</span><input class="inp" data-f="title" placeholder="片名" value="${esc(row.title)}" autocomplete="off"><input class="inp" data-f="say" placeholder="这一部要表达什么" value="${esc(row.say)}" autocomplete="off"><input class="inp plan-sec" data-f="seconds" placeholder="秒" value="${esc(row.seconds)}" autocomplete="off" inputmode="numeric"><button class="foot-btn icon-btn" data-up title="上移">${ic('i-up')}</button><button class="foot-btn icon-btn" data-down title="下移">${ic('i-down')}</button><button class="foot-btn icon-btn" data-del title="删掉这一行">${ic('i-x')}</button>`
+      for (const node of item.querySelectorAll('[data-f]')) node.oninput = () => { row[node.dataset.f] = node.value }
+      item.querySelector('[data-up]').onclick = () => {
+        if (index === 0) return
+        ;[rows[index - 1], rows[index]] = [rows[index], rows[index - 1]]
+        paint()
+      }
+      item.querySelector('[data-down]').onclick = () => {
+        if (index === rows.length - 1) return
+        ;[rows[index + 1], rows[index]] = [rows[index], rows[index + 1]]
+        paint()
+      }
+      item.querySelector('[data-del]').onclick = () => {
+        rows.splice(index, 1)
+        paint()
+      }
+      list.append(item)
+    })
+    const add = document.createElement('button')
+    add.className = 'btn btn-compact'
+    add.innerHTML = `${ic('i-plus')}加一行`
+    add.onclick = () => {
+      rows.push({ id: '', title: '', say: '', seconds: '' })
+      paint()
+    }
+    list.append(add)
+  }
+  paint()
+  const save = async () => {
+    const films = rows
+      .map((row) => ({ ...(row.id ? { id: row.id } : {}), title: row.title.trim(), say: row.say.trim(), ...(Number(row.seconds) > 0 ? { seconds: Number(row.seconds) } : {}) }))
+      .filter((row) => row.title || row.say)
+    const noteText = note.querySelector('textarea').value.trim()
+    try {
+      // 草稿工作区:第一次改规划才真正建它
+      if (!S.workspace) await ensureWorkspace()
+      await patch(`/api/workspaces/${S.workspace}`, { plan: { ...(noteText ? { note: noteText } : {}), films } })
+      closeDialog()
+      await refresh()
+      toast('规划已保存:开片子时 agent 会照着它取材')
+    } catch (error) {
+      toast(`没有保存:${error.message}`)
+    }
+  }
+  dialog('整体规划', body, [['取消', closeDialog], ['保存', save, true]], true)
+}
+
+/** 概览里的一行旁白:显示这部片子定下的供应商与音色,点开同一个音色弹窗 */
+function ovVoiceHtml(st) {
+  if (!st.voice) return '<p><b>旁白</b><button class="ov-voice" data-voice-open title="选择这部片子的旁白供应商与音色"><span class="empty">合成时按默认音色;点这里指定</span></button></p>'
+  const label = `${st.voiceProvider ?? '默认'} · ${st.voice}`
+  return `<p><b>旁白</b><button class="ov-voice" data-voice-open title="${esc(label)}(点一下更换)">${esc(label)}</button></p>`
+}
+
+/** 概览里的用量:一行累计,展开看每一轮 */
+function ovUsageHtml(st) {
+  const rounds = st.roundUsage ?? []
+  if (!rounds.length) return '<div class="ov-fold"><b>用量</b><span>还没有跑完一轮</span></div>'
+  return `<details class="ov-fold ov-usage-fold"><summary><b>用量</b><span>${rounds.length} 轮 · ${usageText(usageSum(rounds))}</span></summary><div class="ov-usage">${rounds.map((entry) => `<p><b>第 ${entry.round} 轮</b><span>${usageText(entry.usage)}</span></p>`).join('')}</div></details>`
+}
+
+/** 概览视图:把画面这一块换成这一部的方案、镜头表、章节与规划参考 */
+function renderOverview() {
+  const box = $('overview')
+  const st = S.state
+  if (!st) return box.replaceChildren()
+  const plan = st.workspace?.plan
+  const rows = plan?.films ?? []
+  const total = filmTotal()
+  const shots = allClips().filter((clip) => clip.kind !== 'audio')
+  const chapters = st.chapters ?? []
+  // 有片段没写起止时 seconds 是 null:显示已知部分,并说清楚
+  const open = st.diagnostics?.openClips?.length ?? 0
+  const secondsText = st.seconds ? `${Math.round(st.seconds * 10) / 10} 秒` : total > 0 ? `至少 ${Math.round(total * 10) / 10} 秒(${open} 个片段没写起止)` : ''
+  const meta = [st.film ? `${st.film.width}×${st.film.height}` : '', secondsText, st.out ? '已成片' : '还没成片'].filter(Boolean).join(' · ')
+  box.innerHTML = `
+    <div class="ov-head"><b>${esc(st.title ?? S.film)}</b><span class="state">${esc(meta)}</span></div>
+    <div class="ov-kv">
+      <p><b>主题</b>${st.topic ? esc(st.topic) : '<span class="empty">还没定</span>'}</p>
+      <p><b>叙事</b>${st.narrative ? esc(st.narrative) : '<span class="empty">还没定</span>'}</p>
+      ${ovVoiceHtml(st)}
+    </div>
+    <div class="ov-shots">
+      ${shots.length
+        ? shots.map((clip, index) => {
+          const span = SPAN(clip, total)
+          const issues = issuesOf(clip.id)
+          return `<button class="ov-shot${issues.length ? ' err' : ''}" data-clip="${esc(clip.id)}" title="${esc(clipName(clip))}${issues.length ? `\n${issues.map((issue) => issue.message).join('\n')}` : ''}"><img src="${thumbUrl(clip.id)}" alt="" loading="lazy" onerror="this.remove()"><span><b>${String(index + 1).padStart(2, '0')} ${esc(clip.shot ? `镜头 ${clip.shot}` : clip.id)}</b><small>${span ? `${Math.round(span * 10) / 10} 秒` : ''}</small></span></button>`
+        }).join('')
+        : '<p class="ws-hint">还没有镜头:剪辑单里排上镜头后,这里会列出每一镜。点一格跳到那一镜。</p>'}
+    </div>
+    <div class="ov-fold"><b>章节</b><span>${chapters.length ? chapters.map((chapter) => esc(chapter.title)).join(' · ') : '这部片子没有分章(超过 30 秒才会拆)'}</span></div>
+    ${ovUsageHtml(st)}
+    <details class="ov-fold"><summary><b>规划参考</b><span>${rows.length ? `${rows.length} 部 · 只读,改规划在工作区页` : '这个项目还没有规划'}</span></summary>${plan?.note ? `<p class="ws-plan-note">${esc(plan.note)}</p>` : ''}<ol class="ws-plan-rows">${rows.map((row, index) => planRowHtml(row, index)).join('')}</ol></details>`
+}
+
+/** 概览里点一格:跳到那一镜并切回画面;点旁白行:打开音色弹窗 */
+function initOverview() {
+  $('overview').onclick = (event) => {
+    if (event.target.closest('[data-voice-open]')) return void voiceDialog()
+    const shot = event.target.closest('[data-clip]')
+    if (!shot) return
+    const clip = findClip(shot.dataset.clip)
+    if (!clip) return
+    setView('film')
+    seek(clip.at + 0.01)
+  }
+}
+
+function initWorkspace() {
+  $('wsPage').onscroll = syncWorkspaceProgress
+  $('wsPage').onclick = (event) => {
+    if (event.target.closest('[data-edit]')) return workspaceDialog()
+    if (event.target.closest('[data-plan-edit]')) return planDialog()
+    if (event.target.closest('[data-add]')) return void createFilm()
+    const more = event.target.closest('[data-film-menu]')
+    if (more) return openFilmMenu(more, filmsHere().find((item) => item.name === more.dataset.filmMenu))
+    const start = event.target.closest('[data-plan-start]')
+    if (start) return void startFromPlan(Number(start.dataset.planStart))
+    const row = event.target.closest('[data-plan-row]')
+    if (row) return fillFromPlanRow(row.dataset.planRow, row.dataset.planIndex === undefined ? undefined : Number(row.dataset.planIndex))
+    const film = event.target.closest('[data-film]')
+    if (film) return void open(S.workspace, film.dataset.film).catch((error) => toast(error.message))
+  }
+}
+
+// 片子在左侧栏的工作区里展开切换,主区不再有片子条;进度与步骤在浮层里,方案在概览视图里
+
+// 灵感:8 类 16 个。首页一行 6 个(可展开全部);空片子的起手页每批挑 4 个,可以换一批
+const CASES = [
+  { cat: '产品', art: 'a', icon: 'i-cam', tag: '新品预告', note: '20 秒 · 横屏 · 暗色科技', say: '做一支 20 秒横屏新品预告,介绍一款叫「Aura」的智能音箱:暗色背景先出现产品轮廓,一道光扫过,再用三个短句说清「听见光」「跟着房间变」「一句话唤醒」,最后落名字和口号「Aura,听见空间」,不要旁白。' },
+  { cat: '知识', art: 'b', icon: 'i-book', tag: '知识卡片', note: '30 秒 · 竖屏 · 手绘感', say: '做一支 30 秒竖屏知识卡片,主题是「网页其实就是一张会动的画布」:大字幕配手绘线条和小图标,节奏清楚,适合直接发到手机上。' },
+  { cat: '社交', art: 'c', icon: 'i-chat', tag: '口播切片', note: '25 秒 · 竖屏 · 大字幕', say: '做一支 25 秒竖屏口播切片,主题「为什么你的视频没人看完」:开头两秒抛出问题,中间三条原因逐条弹出,大字幕跟着节奏走,结尾一句「先留住前 3 秒」,不要真人出镜。' },
+  { cat: '品牌', art: 'd', icon: 'i-clap', tag: '片头', note: '8 秒 · 横屏 · 光效扫字', say: '做一支 8 秒片头:黑底,我的名字「林一」被一道光扫过带出来,配一个短促的音效,最后干净收黑。' },
+  { cat: '数据', art: 'e', icon: 'i-tt', tag: '数据播报', note: '15 秒 · 竖屏 · 数字动画', say: '把「这个月有 1 万人在用」「平均每天 3 分钟」「覆盖 12 个城市」三个数字做成 15 秒竖屏动画:数字滚动到位,条形图依次长出来,配一行字幕。' },
+  { cat: '故事', art: 'f', icon: 'i-film', tag: '历史一分钟', note: '60 秒 · 横屏 · 版画', say: '做一支 60 秒横屏历史短片,讲「盐为什么曾经比金子贵」:用版画质感的场景分四段讲产地、贸易、战争和「工资」一词的由来,每段一句旁白,结尾落一句「它曾是一条命脉」。' },
+  { cat: '活动', art: 'g', icon: 'i-expand', tag: '倒计时', note: '10 秒 · 竖屏 · 霓虹', say: '做一支 10 秒竖屏活动倒计时:黑底霓虹,数字从 10 跳到 1,每秒一下,背景有轻微电流和光晕,最后一秒出现活动名「夜航」和日期。' },
+  { cat: '音乐', art: 'h', icon: 'i-note', tag: '歌词排版', note: '20 秒 · 竖屏 · 动态字', say: '做一支 20 秒竖屏歌词短片,用「城市醒了,灯还没睡」这两句:字随节拍逐行出现,背景是缓慢流动的色块,结尾收成一个静止画面。' },
+  { cat: '产品', art: 'a', icon: 'i-refresh', tag: '功能上线', note: '30 秒 · 横屏 · 界面动效', say: '做一支 30 秒横屏功能短片,介绍 Motionshot 的「逐镜重渲」:三张界面卡片展示改一镜、只重渲这一段、其它镜头复用,用「45 秒 → 8 秒」做对比,结尾出现「只重做改过的那一镜」,旁白简短。' },
+  { cat: '知识', art: 'b', icon: 'i-pen', tag: '分步教程', note: '45 秒 · 竖屏 · 蓝图层', say: '做一支 45 秒竖屏分步教程,主题「怎么把网页变成视频」:三步各用一张蓝图线稿讲清「写页面」「排剪辑单」「渲染」,每步有编号、箭头和一句不超过 12 字的说明,结尾给一句总结。' },
+  { cat: '社交', art: 'c', icon: 'i-check', tag: '清单盘点', note: '20 秒 · 竖屏 · 快节奏', say: '做一支 20 秒竖屏清单,标题「5 个让画面变高级的小技巧」:五条技巧每条 3 秒,编号从 1 跳到 5,每条配一个简单图形演示,最后定格,出现「收藏起来慢慢用」。' },
+  { cat: '品牌', art: 'd', icon: 'i-home', tag: '团队介绍', note: '35 秒 · 横屏 · 暖色', say: '做一支 35 秒横屏团队介绍,给一家 12 人的小工作室:六张手绘人物卡片轮流出现,每张一句他们负责的事,最后拼成一张合影式的网格,出现「一起把想法做成片子」。' },
+  { cat: '数据', art: 'e', icon: 'i-chart', tag: '数据对比', note: '30 秒 · 横屏 · 图表', say: '做一支 30 秒横屏数据对比,主题「同样 1 分钟,不同工具能做什么」:三根横向条形图依次长出来,分别标「手剪」「模板」「agent」,数字从 0 滚到 1、3、10,最后出现「把时间花在创作上」。' },
+  { cat: '故事', art: 'f', icon: 'i-image', tag: '绘本故事', note: '45 秒 · 竖屏 · 蜡笔', say: '做一支 45 秒竖屏绘本故事,讲一只小刺猬第一次冬眠:五个画面,蜡笔质感,旁白温柔简短,最后一句「春天见」。' },
+  { cat: '活动', art: 'g', icon: 'i-film', tag: '年终回顾', note: '50 秒 · 横屏 · 胶片', say: '做一支 50 秒横屏年终回顾,给一个独立开发者:胶片质感的卡片按月翻过 12 个月,每个月一句关键词和一个小图标,最后停在「这一年,做了 12 件小事」。' },
+  { cat: '音乐', art: 'h', icon: 'i-vol', tag: '节奏可视化', note: '15 秒 · 横屏 · 节奏', say: '做一支 15 秒横屏节奏可视化,没有旁白:一圈条形随节拍起伏,重拍时闪一下,背景是深色渐变,最后收黑,出现「Motionshot」。' },
+]
+
+const CASE_BATCH = 4
+/** 起手页这一批例子(4 个)连同它们在全部例子里的下标;按顺序往后翻,翻到头回到第一批 */
+function startCases() {
+  const all = activeCases()
+  const pages = Math.max(1, Math.ceil(all.length / CASE_BATCH))
+  const from = (S.caseBatch % pages) * CASE_BATCH
+  return all.slice(from, from + CASE_BATCH).map((item, offset) => ({ item, index: from + offset }))
+}
+
+function starterHtml() {
+  if (!S.library?.llm) {
+    return `<div class="start-note"><span class="start-note-icon">${ic('i-gear')}</span><div><b>还没有配置模型</b><p>现在只能浏览。在左下角「设置」里填好模型,就能让 agent 开工。</p></div><button class="btn" data-settings>去设置</button></div>`
+  }
+  const cards = startCases().map(({ item, index }) => `<button class="case" data-case="${index}"><span class="case-art art-${item.art}">${ic(item.icon, 'ic')}</span><span class="case-copy"><b>${esc(item.tag)}</b><small>${esc(item.note)}</small></span><span class="case-go">${ic('i-right', 'ic ic-sm')}</span></button>`).join('')
+  const siblings = S.state?.siblings ?? []
+  const variants = siblings.length
+    ? `<div class="start-block"><div class="start-label"><span>沿用这个工作区里已有的片子</span></div><div class="start-grid">${siblings
+        .map((film) => `<button class="case" data-variant="${esc(film.name)}"><span class="case-art art-keep">${ic('i-film', 'ic')}</span><span class="case-copy"><b>做《${esc(film.title)}》的变体</b><small>剪辑单、页面、素材带过来,只改要变的部分</small></span><span class="case-go">${ic('i-right', 'ic ic-sm')}</span></button>`)
+        .join('')}</div></div>`
+    : ''
+  return `<div class="start-block"><div class="start-label"><span>灵感</span><span class="start-tools"><button class="linkbtn" data-shuffle>换一批 ${ic('i-refresh', 'ic ic-sm')}</button><button class="linkbtn" data-home>全部灵感 ${ic('i-right', 'ic ic-sm')}</button></span></div><div class="start-grid">${cards}</div></div>${variants}<p class="start-hint">${ic('i-left', 'ic ic-sm')}点一个例子只会把说法填进右边的输入框</p>`
+}
+
+// ───────── 制作中:实时进度面板 ─────────
+/**
+ * 制作进度按片子里的实物算:方案写没写、关键帧出没出、样片过没过、镜头页与旁白齐没齐、
+ * 时间线排没排、成片在不在。工具调用只用来写"最近在做",不再拿它猜阶段。
+ */
+const EMPTY_PROGRESS = {
+  treatment: false, stills: 0, shotPages: 0, pages: 0, voices: 0, sound: 0,
+  cut: false, out: false, poster: false, subtitles: false, credits: false,
+  sampleMade: false, seconds: null, look: false, sample: false,
+}
+
+/** 进度来自状态接口与每个工具事件;都还没有时先按空进度画,不猜 */
+const makeFacts = () => S.progress ?? S.state?.progress ?? EMPTY_PROGRESS
+
+/**
+ * 这一轮是不是真的在动手做片子:本轮调用过会产出东西的工具(写文件、渲图、合成、渲染…)。
+ * 只读文件、查指南、提问、确认这些都不算——所以随手一句 "hi" 不会摆出制作进度。
+ */
+const productionStarted = () => makeTools().length > 0
+
+/**
+ * 阶段:方案 → 画面 → (长片的样片)→ 镜头 → 剪辑 → 成片。
+ * 长片多一步"看样片",因为样片是渲染整片前的硬门禁;短片没有这一步。
+ */
+function makePlan() {
+  const p = makeFacts()
+  const narration = Boolean(S.state?.voice)
+  const long = (p.seconds ?? 0) > 30 || p.sampleMade || p.sample
+  // 镜头页与旁白都齐了才算镜头做完;没有旁白的片子由"排上时间线"来确认镜头已齐
+  const built = p.cut || (p.shotPages > 0 && narration && p.voices >= p.shotPages)
+  const steps = [
+    { key: 'plan', label: '定方案', done: p.treatment, partial: false },
+    { key: 'look', label: '试画面', done: p.look, partial: p.stills > 0 },
+  ]
+  if (long) steps.push({ key: 'sample', label: '看样片', done: p.sample, partial: p.sampleMade })
+  steps.push(
+    { key: 'build', label: '做镜头', done: built, partial: p.shotPages > 0 || p.voices > 0 },
+    { key: 'cut', label: '排剪辑', done: p.cut, partial: p.pages > 0 },
+    { key: 'render', label: '出成片', done: p.out, partial: false },
+  )
+  const current = steps.findIndex((step) => !step.done)
+  const allDone = current < 0
+  const units = steps.filter((step) => step.done).length + (!allDone && steps[current].partial ? 0.5 : 0)
+  const plan = {
+    facts: p,
+    steps,
+    states: steps.map((step, index) => (step.done ? 'done' : index === current ? 'active' : 'todo')),
+    allDone,
+    active: allDone ? null : steps[current],
+    stage: allDone ? '收尾' : steps[current].label,
+    pct: Math.round((units / steps.length) * 100),
+    key: '',
+    hint: '',
+  }
+  plan.key = [p.treatment, p.look, p.sample, p.shotPages, p.pages, p.voices, p.sound, p.cut, p.out, p.poster, p.subtitles, p.credits, p.stills].join(',')
+  plan.hint = makeHint(plan)
+  return plan
+}
+
+/** 当前这一步在做什么:比"正在继续…"具体,数字都是片子里的实数 */
+function makeHint(plan) {
+  const p = plan.facts
+  if (plan.allDone) {
+    const missing = [!p.poster && '海报', !p.subtitles && '字幕', !p.credits && '致谢'].filter(Boolean)
+    return missing.length ? `成片已出 · 正在补${missing.join('、')}` : '成片已出 · 这一轮在改它'
+  }
+  switch (plan.active?.key) {
+    case 'plan':
+      return '先写清风格、叙事与镜头表'
+    case 'look':
+      if (p.stills) return `已出 ${p.stills} 张关键帧,正在对分镜`
+      // 一张关键帧都没出:按最近真正做过的事说,不写死"正在渲关键帧"——它可能正在查资料或做音效
+      return noStillsHint()
+    case 'sample':
+      return p.sampleMade ? '样片已出,确认后再做整片' : '长片先出 10–15 秒样片'
+    case 'build': {
+      const parts = []
+      if (p.shotPages) parts.push(`${p.shotPages} 个镜头页`)
+      if (p.voices) parts.push(`${p.voices} 段旁白`)
+      if (p.sound) parts.push(`${p.sound} 段音乐音效`)
+      return parts.length ? `逐镜在做:${parts.join(' · ')}` : '开始逐镜做画面与旁白'
+    }
+    case 'cut':
+      return p.pages ? `时间线上已排 ${p.pages} 个镜头` : '把做好的镜头排上时间线'
+    case 'render':
+      return '整片渲染与自查,出了就交付'
+  }
+  return '正在继续…'
+}
+
+/** 这些是实现细节(读文件、查指南、分章、自查、批准工具),不进入对话和制作日志 */
+const INTERNAL_TOOLS = new Set([
+  'get_workspace', 'read_file', 'list_files', 'recall', 'list_references', 'read_reference', 'use_lib', 'use_font',
+  'check_plan', 'check_cues', 'check_subtitles', 'log_decision',
+  'plan_chapters', 'mark_chapter', 'request_approval', 'ask_user', 'propose_options',
+])
+const visibleTools = (tools) => (tools ?? []).filter((tool) => !INTERNAL_TOOLS.has(tool.name))
+
+/** 这一轮已经收到结果的全部工具调用(含查读这类实现细节) */
+function allTools() {
+  const tools = []
+  for (const item of S.live ?? []) {
+    if (item.kind === 'agent' && item.tools) tools.push(...item.tools)
+  }
+  return tools
+}
+
+/** 这一轮已经收到结果的工具调用(事件流里的顺序就是发生的顺序) */
+function makeTools() {
+  return visibleTools(allTools())
+}
+
+/**
+ * 还没出关键帧时说清此刻在做什么:按最近真正做过的工具说,不写死"正在渲关键帧"。
+ * 进度按实物算,没有产物时界面会停在同一句;这句话让"卡在哪"看得见。
+ */
+function noStillsHint() {
+  const recent = allTools().slice(-12)
+  if (!recent.length) return '先写清风格、叙事与镜头表'
+  const files = recent.filter((tool) => tool.name === 'read_file').map((tool) => tool.args?.file).filter(Boolean)
+  const top = files.reduce((best, file) => {
+    const count = files.filter((item) => item === file).length
+    return count > best.count ? { file, count } : best
+  }, { file: '', count: 0 })
+  if (top.count >= 2) return `还没出关键帧 · 反复读 ${top.file}(${top.count} 次)`
+  const last = recent[recent.length - 1]
+  return `还没出关键帧 · 刚${TOOL_VERBS[last.name] ?? '查资料'}`
+}
+
+/** 进度面板最上面那行:在途的一步优先(说清正在做什么),没有在途的才退回按实物算的阶段提示 */
+function liveLabel(hint) {
+  const running = S.inflight
+  if (running?.kind === 'tool') return `正在${TOOL_VERBS[running.name] ?? '继续下一步'}`
+  if (running?.kind === 'model') return '正在想下一步'
+  return hint || '刚开工,正在读需求'
+}
+
+function elapsedText(ms) {
+  const total = Math.max(0, Math.floor(ms / 1000))
+  const h = Math.floor(total / 3600)
+  const m = Math.floor((total % 3600) / 60)
+  const s = total % 60
+  return h
+    ? `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
+    : `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
+}
+
+/** 在途的一步已经跑了多久:不到两秒不报,免得一闪一闪 */
+function inflightSeconds() {
+  if (!S.inflight) return ''
+  const seconds = Math.floor((Date.now() - S.inflight.at) / 1000)
+  return seconds >= 2 ? `${seconds}s` : ''
+}
+
+let makeClock = null
+function startMakeClock() {
+  if (makeClock) return
+  makeClock = setInterval(() => {
+    const elapsed = elapsedText(Date.now() - (S.roundStart ?? Date.now()))
+    const el = $('makeElapsed')
+    if (el) el.textContent = elapsed
+    // 在途的一步跑了多久:长工具与慢请求期间靠它看得出还在跑,不是冻结
+    const liveTime = $('makeLiveTime')
+    if (liveTime) liveTime.textContent = inflightSeconds()
+    // 收起时没有文字,用 title 让悬停也能看到阶段与用时
+    const mini = document.querySelector('.make-mini')
+    if (mini) mini.title = `展开进度 · ${mini.dataset.stage ?? ''} · 已运行 ${elapsed}`
+  }, 1000)
+}
+function stopMakeClock() {
+  if (!makeClock) return
+  clearInterval(makeClock)
+  makeClock = null
+}
+
+/** 对话里的流式状态:挂了几秒也顺手报出来 */
+let chatClock = null
+function startChatClock() {
+  const tick = () => {
+    const el = $('typingTime')
+    if (!el) return
+    const seconds = Math.floor((Date.now() - (S.roundStart ?? Date.now())) / 1000)
+    el.textContent = seconds >= 3 ? `${seconds}s` : ''
+  }
+  tick()
+  if (chatClock) return
+  chatClock = setInterval(tick, 1000)
+}
+function stopChatClock() {
+  if (!chatClock) return
+  clearInterval(chatClock)
+  chatClock = null
+}
+
+function makeRailHtml(plan) {
+  return plan.steps.map((step, index) => {
+    const state = plan.states[index]
+    const node = state === 'done' ? ic('i-check') : state === 'active' ? '<i></i>' : String(index + 1)
+    return `<li class="mk-step ${state}" data-state="${state}"><span class="mk-node">${node}</span><span class="mk-label">${step.label}</span></li>`
+  }).join('')
+}
+
+/** 最近在做:正在做的这一步压在最上面,下面是这一轮做过的每一件(新→旧);整块可滚,不再只留三行 */
+function makeLines(tools, hint) {
+  const live = `<div class="mk-line mk-live"><span class="mk-dots" aria-hidden="true"><i></i><i></i><i></i></span><span>${esc(liveLabel(hint))}</span><span class="mk-live-time mono" id="makeLiveTime"></span></div>`
+  const history = tools.slice().reverse().map((tool, index) => `<div class="mk-line${tool.ok ? '' : ' err'}${index === 0 ? ' new' : ''}">${ic(tool.ok ? 'i-check' : 'i-x')}<span>${toolLabel(tool.name, tool.args)}${tool.note ? ` <span class="${tool.ok ? '' : 'note-err'}">· ${esc(tool.note)}</span>` : ''}</span></div>`).join('')
+  return live + history
+}
+
+/** 片子里的实物数量:镜头、关键帧、旁白、声音、成片与交付件 */
+function makeChips(plan) {
+  const p = plan.facts
+  const delivered = p.out && p.poster && p.subtitles && p.credits
+  const chips = [
+    p.shotPages ? `${ic('i-film')}${p.shotPages} 个镜头` : '',
+    p.stills ? `${ic('i-cam')}${p.stills} 张关键帧` : '',
+    p.voices ? `${ic('i-mic')}${p.voices} 段旁白` : '',
+    p.sound ? `${ic('i-note')}${p.sound} 段声音` : '',
+    p.out ? `${ic('i-play')}成片已出` : '',
+    delivered ? `${ic('i-check')}海报 · 字幕 · 致谢` : '',
+  ].filter(Boolean)
+  // 能进到这张卡说明这一轮已经动过手:没产物时说清卡在哪一步,不说「还没动手」
+  if (!chips.length) return `<span class="mk-empty">${plan.steps.some((step) => step.done) ? '正在整理素材' : `方案还没落地 · 等${plan.active?.label ?? '下一步'}`}</span>`
+  return chips.map((html) => `<span>${html}</span>`).join('')
+}
+
+function makePanelHtml() {
+  const tools = makeTools()
+  const plan = makePlan()
+  const elapsed = elapsedText(Date.now() - (S.roundStart ?? Date.now()))
+  if (S.makeCollapsed) {
+    // 收起:画面角上只留一个圆形进度,点一下展开
+    const offset = (2 * Math.PI * 20 * (100 - plan.pct)) / 100
+    return `<div class="make is-mini" data-tools="${tools.length}">
+      <button class="make-mini" data-make-toggle data-stage="${plan.stage}" title="展开进度 · ${plan.stage} · 已运行 ${elapsed}" aria-label="展开进度" aria-expanded="false">
+        <svg class="make-mini-ring" viewBox="0 0 48 48" aria-hidden="true"><circle class="track" cx="24" cy="24" r="20"/><circle class="make-mini-bar" cx="24" cy="24" r="20" stroke-dasharray="125.66" stroke-dashoffset="${offset.toFixed(2)}"/></svg>
+        <span class="make-mini-core" aria-hidden="true"></span>
+      </button>
+    </div>`
+  }
+  return `<div class="make" data-tools="${tools.length}">
+    <div class="make-top">
+      <span class="make-orb"><svg class="ic"><use href="#i-clap"/></svg><i class="make-ring"></i></span>
+      <div class="make-title"><b>agent 正在制作</b><small>已运行 <span id="makeElapsed" class="mono">${elapsed}</span><span id="makeMeta">${makeMetaText(tools)}</span></small></div>
+      <span class="make-bars" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
+      <button class="make-toggle" data-make-toggle title="收起进度" aria-label="收起进度" aria-expanded="true">${ic('i-down', 'ic')}</button>
+      <button class="btn btn-compact make-stop" data-stop title="停下这一轮:做完的改动留在草稿里">停下</button>
+    </div>
+    <ol class="make-rail">${makeRailHtml(plan)}</ol>
+    <div class="make-track" aria-hidden="true"><i style="width:${plan.pct}%"></i></div>
+    <div class="make-log"><span class="make-label">最近在做</span><div class="make-lines" data-key="${esc(`${tools.length}|${plan.hint}`)}">${makeLines(tools, plan.hint)}</div></div>
+    <div class="make-stats" data-key="${plan.key}">${makeChips(plan)}</div>
+  </div>`
+}
+
+/** 有新事件:只换变了的几块,不重绘整块面板(重绘会把动效打断) */
+function updateMake() {
+  const panel = $('overlay')?.querySelector('.make')
+  if (!panel) return
+  const tools = makeTools()
+  const plan = makePlan()
+  const elapsed = elapsedText(Date.now() - (S.roundStart ?? Date.now()))
+  // 收起态只有一圈进度:更新弧长与悬停说明
+  if (panel.classList.contains('is-mini')) {
+    const bar = panel.querySelector('.make-mini-bar')
+    if (bar) bar.setAttribute('stroke-dashoffset', ((2 * Math.PI * 20 * (100 - plan.pct)) / 100).toFixed(2))
+    const button = panel.querySelector('.make-mini')
+    if (button) {
+      button.dataset.stage = plan.stage
+      button.title = `展开进度 · ${plan.stage} · 已运行 ${elapsed}`
+    }
+    panel.dataset.tools = String(tools.length)
+    return
+  }
+  const rail = panel.querySelector('.make-rail')
+  if (!rail) return
+  // 阶段数会变(长片多一步样片):数量对不上就整条重画
+  if (rail.children.length !== plan.steps.length) rail.innerHTML = makeRailHtml(plan)
+  else {
+    rail.querySelectorAll('.mk-step').forEach((node, index) => {
+      const state = plan.states[index]
+      if (node.dataset.state === state) return
+      node.dataset.state = state
+      node.className = `mk-step ${state}`
+      node.querySelector('.mk-node').innerHTML = state === 'done' ? ic('i-check') : state === 'active' ? '<i></i>' : String(index + 1)
+    })
+  }
+  panel.querySelector('.make-track i').style.width = `${plan.pct}%`
+  const stats = panel.querySelector('.make-stats')
+  if (stats && stats.dataset.key !== plan.key) {
+    stats.dataset.key = plan.key
+    stats.innerHTML = makeChips(plan)
+  }
+  const lines = panel.querySelector('.make-lines')
+  const running = S.inflight
+  const hintKey = `${tools.length}|${plan.hint}|${running ? `${running.kind}:${running.name ?? ''}:${running.at}` : ''}`
+  if (lines && lines.dataset.key !== hintKey) {
+    lines.dataset.key = hintKey
+    lines.innerHTML = makeLines(tools, plan.hint)
+  }
+  const meta = panel.querySelector('#makeMeta')
+  if (meta) meta.textContent = makeMetaText(tools)
+  panel.dataset.tools = String(tools.length)
+}
+
+/** 进度面板右上角那句:做了几件事,另外查读了多少次(查读不产出东西,但也别让人看不见) */
+function makeMetaText(tools) {
+  const hidden = allTools().length - tools.length
+  if (!tools.length && !hidden) return ' · 刚开工'
+  return `${tools.length ? ` · 已做 ${tools.length} 件事` : ''}${hidden ? ` · 另有 ${hidden} 次查读` : ''}`
+}
+
+/** 空片子的起手画面:只给例子。制作中整页换成一张等填的分镜纸,等你拍板时整页让开,只留确认卡 */
+function renderStart() {
+  const box = $('startBody')
+  if (!box) return
+  const st = S.state
+  // 工作区页没有起手页
+  const pause = S.streaming ? S.livePause : st?.pending
+  // 只在真的开始动手时才让开:聊一句"hi"不该把例子页收走
+  const making = Boolean(st?.busy || S.streaming) && productionStarted()
+  const onFilm = !S.home && S.scope === 'film'
+  // 制作中:舞台换成一张等填的分镜纸(卡片仍浮在上面);等你拍板:整页让开,只留确认卡
+  const canvas = Boolean(onFilm && making)
+  const away = Boolean(onFilm && !making && pause)
+  $('start').classList.toggle('away', away)
+  $('start').classList.toggle('canvas', canvas)
+  if (canvas) {
+    const html = canvasHtml()
+    if (html !== canvasCache) {
+      canvasCache = html
+      box.innerHTML = html
+    }
+    return
+  }
+  canvasCache = ''
+  if (away) {
+    box.replaceChildren()
+    return
+  }
+  box.innerHTML = starterHtml()
+}
+
+/** 上次画过的分镜纸:内容没变就不重画,免得到处闪 */
+let canvasCache = ''
+
+/**
+ * 镜头位:只认已经落盘的实物——出过的关键帧、写过的镜头页。
+ * 一样都没有时返回空数组,由 canvasHtml 摆空槽(不猜镜数)。
+ */
+function canvasSlots() {
+  const stills = S.state?.stillsByShot ?? {}
+  const ids = Object.keys(stills).sort()
+  if (ids.length) return ids.map((id) => ({ id, ref: stills[id] }))
+  const pages = makeFacts().shotPages ?? 0
+  if (pages > 0) return Array.from({ length: pages }, (_, index) => ({ id: String(index + 1).padStart(2, '0'), ref: '' }))
+  return []
+}
+
+/**
+ * 制作中占满舞台的那张纸:镜头位先摆出来,出了关键帧就填进对应的格。
+ * 空白期也要看得出「这里将会是一张分镜墙」,而不是一片什么都没有的底色。
+ * 底部留出的高度由 --dock-h 决定——进度卡还是浮层,只是纸给它让开。
+ */
+function canvasHtml() {
+  const plan = makePlan()
+  const p = plan.facts
+  const film = S.state?.film
+  const slots = canvasSlots()
+  // 镜头表还没定:先摆六个空位,让舞台是一张等填的分镜纸
+  const cells = slots.length ? slots : Array.from({ length: 6 }, () => ({ id: '', ref: '' }))
+  const filled = cells.filter((cell) => cell.ref).length
+  const note = slots.length ? `${filled}/${cells.length} 张关键帧已出` : '镜头表定下后,每一格会填上关键帧'
+  const meta = [p.seconds ? `${Math.round(p.seconds)} 秒` : '', film ? `${film.width}×${film.height}` : ''].filter(Boolean).join(' · ')
+  const wall = cells.map((cell, index) => {
+    const num = cell.id || String(index + 1).padStart(2, '0')
+    if (cell.ref) {
+      return `<figure class="cv-slot filled"><img src="${fileUrl(cell.ref)}" alt="" loading="lazy" onerror="this.closest('figure').classList.add('empty');this.remove()"><figcaption><b>${esc(num)}</b><span>关键帧</span></figcaption></figure>`
+    }
+    return `<figure class="cv-slot${slots.length ? '' : ' blank'}">${slots.length ? `<b class="cv-num">${esc(num)}</b>` : ''}<span class="cv-slot-ic">${ic('i-cam', 'ic')}</span><span class="cv-slot-hint">${slots.length ? '待出关键帧' : '镜头位'}</span></figure>`
+  }).join('')
+  return `<div class="cv">
+    <div class="cv-head">
+      <span class="cv-kicker">${ic('i-clap', 'ic ic-sm')}正在${esc(plan.stage)}</span>
+      <span class="cv-note">${esc(note)}</span>
+    </div>
+    <div class="cv-meta">
+      <b class="cv-title">${esc(S.state?.title || '片名待定')}</b>
+      ${meta ? `<span class="cv-dim">${esc(meta)}</span>` : ''}
+    </div>
+    <div class="cv-wall">${wall}</div>
+  </div>`
+}
+
+let dockObserver = null
+
+/** 进度卡是浮层:把它的实际高度写给舞台,分镜纸据此在底部让开,卡片就不会压住最后一排 */
+function syncDockHeight() {
+  const box = $('overlay')
+  const stage = box?.closest('.stage')
+  if (!box || !stage) return
+  const height = box.hidden ? 0 : Math.round(box.getBoundingClientRect().height)
+  stage.style.setProperty('--dock-h', `${height}px`)
+}
+
+function watchDock() {
+  if (dockObserver) return
+  const box = $('overlay')
+  if (!box || typeof ResizeObserver !== 'function') return
+  dockObserver = new ResizeObserver(syncDockHeight)
+  dockObserver.observe(box)
+  window.addEventListener('resize', syncDockHeight)
+  syncDockHeight()
+}
+
+/** 浮在舞台上的那层:制作中是进度,需要你拍板时是确认卡;方案选择走整页,这里不摆 */
+function renderOverlay() {
+  const box = $('overlay')
+  const st = S.state
+  if (S.home || S.scope !== 'film' || !st) {
+    stopMakeClock()
+    box.hidden = true
+    return box.replaceChildren()
+  }
+  const pause = S.streaming ? S.livePause : st.pending
+  const making = Boolean(st.busy || S.streaming) && productionStarted()
+  // 窄屏对话栏是浮层:有确认卡或候选方案时打开它,不然用户看不到要拍板的东西
+  if (pause && window.matchMedia('(max-width: 980px)').matches) app.classList.add('chat-open')
+  if (pause?.plans?.length || pause?.styles?.length) {
+    stopMakeClock()
+    box.hidden = true
+    return box.replaceChildren()
+  }
+  if (pause) {
+    stopMakeClock()
+    box.hidden = false
+    // 浮层自己只留 overlay:再挂 make/ask 会撞上后面 .make 的 position,把 absolute 覆盖掉
+    box.className = 'overlay is-ask'
+    box.innerHTML = askCardHtml(pause)
+    return
+  }
+  // 概览页整页都是方案与镜头表:制作进度不摆在这里(确认卡还是要摆,不然用户没法拍板)
+  if (making && S.view !== 'overview') {
+    box.hidden = false
+    // 舞台上是画面还是空片的分镜纸:卡片据此决定收多紧(有画面时画面是主角)
+    const onPaper = !st.out && allClips().length === 0
+    box.className = `overlay is-make${S.makeCollapsed ? ' is-mini' : ''}${onPaper ? ' is-on-paper' : ' is-on-screen'}`
+    box.innerHTML = makePanelHtml()
+    watchDock()
+    startMakeClock()
+    return
+  }
+  stopMakeClock()
+  box.hidden = true
+  box.replaceChildren()
+}
+
+/** 起手页上的点击:例子填进输入框,变体直接开,待答复/没模型给出下一步 */
+function initStart() {
+  $('start').onclick = (event) => {
+    if (event.target.closest('[data-shuffle]')) {
+      S.caseBatch += 1
+      return renderStart()
+    }
+    if (event.target.closest('[data-home]')) return goHome()
+    const picked = event.target.closest('[data-case]')
+    if (picked) {
+      const item = activeCases()[Number(picked.dataset.case)]
+      if (!item) return
+      if (!S.library?.llm) return toast('没有配置模型:先在左下角「设置」里把模型配好')
+      const box = $('draft')
+      box.value = item.say
+      box.focus()
+      box.setSelectionRange(box.value.length, box.value.length)
+      return toast('已经填进右边的输入框,改完按回车开工')
+    }
+    const variant = event.target.closest('[data-variant]')
+    if (variant) return void createFilm(variant.dataset.variant)
+    if (event.target.closest('[data-settings]')) openSettings()
+  }
+}
+
+function initScreen() {
+  const screen = $('screen')
+  screen.innerHTML = `
+    <div id="media"></div>
+    <div class="crop-layer" id="cropLayer"></div>
+    <button class="play-big" id="playBig" title="播放">${ic('i-play')}</button>
+    <div class="tools">
+      <button class="tool" id="toolStills" title="看已存的关键帧静帧,点一次切一张">${ic('i-image', 'ic')}静帧</button>
+      <button class="tool" id="toolPoster" title="看这部片子的海报;还没有就请 agent 出一张">${ic('i-cam', 'ic')}海报</button>
+      <button class="tool" id="toolFull" title="全屏播放">${ic('i-expand', 'ic')}全屏</button>
+    </div>
+    <div class="transport" id="transport">
+      <button class="tbtn" id="playBtn" title="播放/暂停">${ic('i-play', 'ic ic-fill')}</button>
+      <span class="tc mono" id="timeText">00:00.0 / 00:00.0</span>
+      <button class="tbtn" id="pinFrame" title="把当前这一帧加入返修">${ic('i-frame', 'ic')}</button>
+      <div class="scrub" id="scrub"><div class="scrub-track"><div class="scrub-fill" id="scrubFill"></div></div><span class="scrub-head" id="scrubHead"></span></div>
+      <button class="tbtn" id="muteBtn" title="静音">${ic('i-vol', 'ic')}</button>
+      <button class="tbtn" id="fullBtn" title="全屏">${ic('i-expand', 'ic')}</button>
+    </div>`
+  $('playBig').onclick = togglePlay
+  $('playBtn').onclick = togglePlay
+  $('muteBtn').onclick = toggleMute
+  $('pinFrame').onclick = addFrameTarget
+  $('fullBtn').onclick = $('toolFull').onclick = () => (document.fullscreenElement ? document.exitFullscreen() : screen.requestFullscreen?.())
+  // 视图切换在顶栏那一行:成片 / 实时预览 / 概览
+  $('viewFilm').onclick = () => setView('film')
+  $('viewPreview').onclick = () => setView('preview')
+  $('viewOverview').onclick = () => setView('overview')
+  $('toolStills').onclick = openStills
+  $('toolPoster').onclick = () => (S.state?.posterUrl ? lightbox(S.state.posterUrl) : toast('还没有海报:让 agent 出一张(make_poster)'))
+  initCrop()
+  // 拖动进度
+  const scrub = $('scrub')
+  let dragging = false
+  const at = (event) => seek((event.offsetX / scrub.clientWidth) * (clock.total || filmTotal()))
+  scrub.onpointerdown = (event) => {
+    dragging = true
+    try { scrub.setPointerCapture(event.pointerId) } catch { /* 合成事件没有活动指针 */ }
+    at(event)
+  }
+  scrub.onpointermove = (event) => dragging && at(event)
+  scrub.onpointerup = () => {
+    dragging = false
+    if (clock.playing) scheduleChromeHide()
+  }
+  // 播放时控件自动让开:动鼠标、Tab 进来或暂停时回来;点画面也能播放/暂停
+  screen.addEventListener('pointermove', () => {
+    if (clock.playing) scheduleChromeHide()
+  })
+  screen.addEventListener('focusin', () => {
+    if (clock.playing) scheduleChromeHide()
+  })
+  // 指针离开控制条才重新计时,停在条上(拖进度、看点)不淡出
+  $('transport').addEventListener('pointerleave', () => {
+    if (clock.playing && !dragging) scheduleChromeHide()
+  })
+  screen.addEventListener('click', (event) => {
+    if (cropJustDone) return
+    if (event.target.closest('button, a, .transport, .tools, .screen-tr')) return
+    togglePlay()
+  })
+}
+
+// ───────── 画面框选:返修态下在画面上直接拖 ─────────
+let cropDrag = null
+/** 刚拖完一个框:这一下的 click 不该当成播放/暂停 */
+let cropJustDone = false
+
+/** 拖框之前先把画面停下来,免得框的时候画面还在走 */
+function pauseForCrop() {
+  if (video && !video.paused) video.pause()
+  else if (preview && clock.playing) {
+    preview.contentWindow.postMessage({ type: 'pause' }, '*')
+    setPlaying(false)
+  }
+}
+
+/** 丢掉正在拖的框(退出返修态或按 Esc 时) */
+function cancelCropDrag() {
+  cropDrag?.box?.remove()
+  cropDrag = null
+}
+
+function initCrop() {
+  const layer = $('cropLayer')
+  const clamp = (value, max) => Math.max(0, Math.min(max, value))
+  const point = (event, rect) => ({
+    x: clamp(event.clientX - rect.left, rect.width),
+    y: clamp(event.clientY - rect.top, rect.height),
+  })
+  // 返修态下直接在画面上拖就是框选;没拖动的点击照常播放/暂停
+  layer.addEventListener('pointerdown', (event) => {
+    if (!S.markMode || event.button !== 0) return
+    const rect = layer.getBoundingClientRect()
+    cropDrag = { rect, start: point(event, rect), last: null, box: null, moved: false, pointerId: event.pointerId }
+    try { layer.setPointerCapture(event.pointerId) } catch { /* 合成事件没有活动指针 */ }
+  })
+  layer.addEventListener('pointermove', (event) => {
+    if (!cropDrag || event.pointerId !== cropDrag.pointerId) return
+    const now = point(event, cropDrag.rect)
+    if (!cropDrag.moved) {
+      // 超过 5px 才算拖:没超过就是点击,交给 click 去播放/暂停
+      if (Math.abs(now.x - cropDrag.start.x) < 5 && Math.abs(now.y - cropDrag.start.y) < 5) return
+      cropDrag.moved = true
+      pauseForCrop()
+      cropDrag.box = document.createElement('div')
+      cropDrag.box.className = 'crop-box'
+      layer.append(cropDrag.box)
+    }
+    const left = Math.min(cropDrag.start.x, now.x)
+    const top = Math.min(cropDrag.start.y, now.y)
+    const width = Math.abs(now.x - cropDrag.start.x)
+    const height = Math.abs(now.y - cropDrag.start.y)
+    cropDrag.last = { left, top, width, height }
+    cropDrag.box.style.cssText = `left:${left}px;top:${top}px;width:${width}px;height:${height}px`
+  })
+  layer.addEventListener('pointerup', (event) => {
+    if (!cropDrag || event.pointerId !== cropDrag.pointerId) return
+    const drag = cropDrag
+    cropDrag = null
+    drag.box?.remove()
+    // 只是点了一下:不是框选,也不提示"框太小"
+    if (!drag.moved) return
+    cropJustDone = true
+    setTimeout(() => { cropJustDone = false }, 0)
+    if (!drag.last || drag.last.width < 12 || drag.last.height < 12) return toast('框太小了,再拖一次')
+    const { left, top, width, height } = drag.last
+    const t = round1(clock.t)
+    const shot = shotAt(t)
+    addTarget({
+      kind: 'region',
+      t,
+      shot: shot?.shot || shot?.id,
+      clipId: shot?.id,
+      x: +(left / drag.rect.width).toFixed(3),
+      y: +(top / drag.rect.height).toFixed(3),
+      w: +(width / drag.rect.width).toFixed(3),
+      h: +(height / drag.rect.height).toFixed(3),
+    })
+  })
+  layer.addEventListener('pointercancel', cancelCropDrag)
+}
+
+function renderCropMarks() {
+  const layer = $('cropLayer')
+  if (!layer) return
+  for (const node of layer.querySelectorAll('.crop-mark')) node.remove()
+  for (const target of S.targets) {
+    if (target.kind !== 'region') continue
+    const mark = document.createElement('div')
+    mark.className = 'crop-mark'
+    mark.style.cssText = `left:${target.x * 100}%;top:${target.y * 100}%;width:${target.w * 100}%;height:${target.h * 100}%`
+    mark.innerHTML = `<span>t${fmtT(target.t)} · 画面框</span>`
+    layer.append(mark)
+  }
+}
+
+function addFrameTarget() {
+  if (!(clock.total > 0) || !allClips().length) return toast('还没有可定位的画面')
+  if (!S.markMode) return needMarkMode()
+  const t = round1(clock.t)
+  const shot = shotAt(t)
+  addTarget({ kind: 'frame', t, shot: shot?.shot || shot?.id, clipId: shot?.id })
+}
+
+/** 当前该显示什么:概览、成片,或没有成片时按剪辑单实时预览 */
+function screenMode() {
+  const hasOut = Boolean(S.state?.out)
+  if (S.view === 'overview') return 'overview'
+  if (S.view === 'preview') return 'preview'
+  if (S.view === 'film' && hasOut) return 'film'
+  return hasOut ? 'film' : 'preview'
+}
+
+function setView(view) {
+  // 概览会藏起画面,但不该让隐藏的视频继续出声
+  if (view === 'overview') pausePlayback()
+  S.view = view
+  updateScreen()
+  // 浮层跟着视图走:概览页不摆制作进度,切回来要重新摆上
+  renderOverlay()
+}
+
+/** 顶栏那一行的视图切换:当前看的是哪一块 */
+function renderViewSeg() {
+  const mode = screenMode()
+  $('viewFilm').classList.toggle('on', mode === 'film')
+  $('viewPreview').classList.toggle('on', mode === 'preview')
+  $('viewOverview').classList.toggle('on', mode === 'overview')
+  $('viewFilm').disabled = !S.state?.out
+  $('viewPreview').disabled = allClips().length === 0
+}
+
+let video = null
+let preview = null
+
+function updateScreen() {
+  const st = S.state
+  // 刚点开另一部片子、状态还没读回来:先摆一个「正在打开」,别把「空片子」的起手页闪出来
+  if (!st) {
+    $('plans').hidden = true
+    $('start').hidden = true
+    $('screen').hidden = true
+    $('overview').hidden = true
+    $('timeline').hidden = true
+    $('overlay').hidden = true
+    $('stageLoadingText').textContent = '正在打开片子…'
+    $('stageLoading').hidden = false
+    return
+  }
+  $('stageLoading').hidden = true
+  const pause = S.streaming ? S.livePause : st?.pending
+  // 提案/已选决定:主区整块换成版本页,画面与时间线都让开
+  const pending = pause && (pause.plans?.length || pause.styles?.length) ? pause : null
+  const clips = allClips()
+  const empty = !st?.out && clips.length === 0
+  const decision = st.decision ?? null
+  // 还没剪辑时,主区停在已选的风格/结构上;有静帧就带在下面
+  const decided = empty && !pending && decision
+    ? decision.structure ? { decided: true, plan: decision.structure, style: decision.style }
+      : decision.style ? { decided: true, style: decision.style }
+        : null
+    : null
+  const view = pending ?? decided
+  $('plans').hidden = !view
+  // 概览是整页的方案与镜头表:时间线不让位,免得把内容挤成一条
+  $('timeline').hidden = Boolean(view) || empty || S.view === 'overview'
+  $('start').hidden = !empty || Boolean(view)
+  // 有产物之后舞台就不是这张纸了:别把制作中的类留在隐藏的起手页上
+  if (!empty) $('start').classList.remove('canvas', 'away')
+  $('screen').hidden = empty || Boolean(view) || S.view === 'overview'
+  $('overview').hidden = empty || Boolean(view) || S.view !== 'overview'
+  if (view) {
+    pausePlayback()
+    stopMakeClock()
+    return renderDecisionView(view)
+  }
+  if (empty) {
+    renderStart()
+    updateTransport()
+    return
+  }
+  stopMakeClock()
+  renderOverview()
+  renderViewSeg()
+  if (S.view === 'overview') {
+    updateTransport()
+    return
+  }
+  const media = $('media')
+  const mode = screenMode()
+  media.replaceChildren()
+  video = null
+  preview = null
+  clock.total = 0
+  clock.t = 0
+  setPlaying(false)
+  if (mode === 'film') {
+    video = document.createElement('video')
+    video.src = st.out.url
+    if (st.posterUrl) video.poster = st.posterUrl
+    video.playsInline = true
+    video.volume = 0.8
+    video.ontimeupdate = () => setTime(video.currentTime, video.duration || clock.total)
+    video.onloadedmetadata = () => (clock.total = video.duration)
+    video.onplay = () => setPlaying(true)
+    video.onpause = () => setPlaying(false)
+    video.onended = () => setPlaying(false)
+    media.append(video)
+  } else {
+    preview = document.createElement('iframe')
+    preview.src = `/preview.html?workspace=${encodeURIComponent(S.workspace)}&film=${encodeURIComponent(S.film)}`
+    preview.allow = 'autoplay'
+    media.append(preview)
+    clock.total = filmTotal()
+  }
+  updateTransport()
+}
+
+function setTime(t, total) {
+  clock.t = t
+  if (total) clock.total = total
+  updateTransport()
+  const head = $('tlbody')?.querySelector('.playhead')
+  if (head && clock.total) head.style.left = pct(t / clock.total)
+  if (clock.playing && S.zoom !== 100) followPlayhead()
+}
+
+function updateTransport() {
+  $('timeText').textContent = `${fmt(clock.t)} / ${fmt(clock.total)}`
+  const ratio = clock.total ? clock.t / clock.total : 0
+  $('scrubFill').style.width = pct(ratio)
+  $('scrubHead').style.left = pct(ratio)
+}
+
+let chromeTimer = null
+/** 播放时把控件让开:一动鼠标就回来,停住 1.8 秒再淡出 */
+function showChrome() {
+  clearTimeout(chromeTimer)
+  chromeTimer = null
+  $('screen').classList.remove('watching')
+}
+function scheduleChromeHide() {
+  showChrome()
+  if (!clock.playing) return
+  chromeTimer = setTimeout(() => {
+    if (!clock.playing) return
+    // 指针还在控制条上就先不走:淡出了也点不到;移开时 pointerleave 会重新计时
+    if ($('transport')?.matches(':hover')) return
+    $('screen').classList.add('watching')
+  }, 1800)
+}
+function setPlaying(playing) {
+  clock.playing = playing
+  $('playBig').style.display = playing ? 'none' : ''
+  $('playBtn').innerHTML = ic(playing ? 'i-pause' : 'i-play', 'ic ic-fill')
+  if (playing) scheduleChromeHide()
+  else showChrome()
+}
+
+/** 离开这一层时把声音和画面都停下来,别让隐藏的播放器继续响 */
+function pausePlayback() {
+  if (video && !video.paused) video.pause()
+  if (preview && clock.playing) preview.contentWindow.postMessage({ type: 'pause' }, '*')
+  if (clock.playing) setPlaying(false)
+}
+
+function togglePlay() {
+  if (video) video.paused ? void video.play().catch(() => toast('浏览器拦了播放,再点一次')) : video.pause()
+  else if (preview) {
+    const playing = !clock.playing
+    preview.contentWindow.postMessage({ type: playing ? 'play' : 'pause' }, '*')
+    setPlaying(playing)
+  }
+}
+
+let muted = false
+function toggleMute() {
+  muted = !muted
+  if (video) video.muted = muted
+  if (preview) preview.contentWindow.postMessage({ type: 'mute', muted }, '*')
+  $('muteBtn').innerHTML = ic(muted ? 'i-mute' : 'i-vol', 'ic')
+  $('muteBtn').title = muted ? '取消静音' : '静音'
+}
+
+function seek(t) {
+  const safe = Math.max(0, Math.min(t, clock.total || 0))
+  if (video) video.currentTime = safe
+  else if (preview) preview.contentWindow.postMessage({ type: 'seek', t: safe }, '*')
+  setTime(safe)
+  if (S.zoom !== 100) followPlayhead()
+}
+
+// 实时预览页回报进度
+window.addEventListener('message', (event) => {
+  if (event.source !== preview?.contentWindow || event.data?.type !== 'time') return
+  setTime(event.data.t, event.data.total)
+})
+
+// ───────── 灯箱 ─────────
+function lightbox(url) {
+  $('lightboxImg').src = url
+  $('lightbox').classList.add('on')
+}
+$('lightbox').onclick = () => $('lightbox').classList.remove('on')
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape') {
+    if (cropDrag) return cancelCropDrag()
+    $('lightbox').classList.remove('on')
+    $('modal').classList.remove('on')
+    closeUndoAsk()
+  }
+})
+
+let stillIndex = 0
+function openStills() {
+  // 海报单独一个入口;静帧这里只轮播镜头关键帧
+  const stills = (S.state?.stills ?? []).filter((ref) => !/^poster\./i.test(ref))
+  if (stills.length === 0) return toast('还没有静帧:让 agent 先出几个关键镜头看看')
+  lightbox(fileUrl(stills[stillIndex % stills.length]))
+  stillIndex++
+}
+
+// ───────── 时间线:拖选时间段、点镜头、定位播放 ─────────
+const SPAN = (clip, total) => (clip.start === null || clip.end === null ? total - clip.at : (clip.end - clip.start) / (clip.speed ?? 1))
+/** 没写起止(#t=)的片段:按整段素材播,时长要量素材才知道 */
+const isOpenClip = (clip) => clip.start === null || clip.end === null
+/**
+ * 成片时长。服务端只要有一个片段没写起止(#t=)就算不出总长(seconds 为 null),
+ * 时间线不能因此整块不画:退回到"时长已知的片段能撑到哪一秒"。
+ */
+const filmTotal = () => S.state?.seconds ?? S.state?.knownSeconds ?? 0
+const clipName = (clip) => (clip.kind === 'audio' ? (clip.shot ? `旁白 · 镜头 ${clip.shot}` : clip.id) : clip.shot ? `镜头 ${clip.shot}` : clip.id)
+
+/** 轨道:画面、旁白、字幕(旁白的 vtt)、配乐与音效;简略模式只留画面;没有内容的轨道不占高度 */
+function lanes() {
+  const clips = allClips()
+  const rows = [{ id: 'video', label: '画面', icon: 'i-film', items: clips.filter((clip) => clip.kind !== 'audio') }]
+  if (S.tlMode === 'full') {
+    rows.push({ id: 'voice', label: '旁白', icon: 'i-mic', items: clips.filter((clip) => clip.kind === 'audio' && clip.shot) })
+    const cues = S.state?.cues ?? []
+    if (cues.length > 0) rows.push({ id: 'cue', label: '字幕', icon: 'i-tt', items: cues.map((cue, index) => ({ id: `cue-${index}`, kind: 'cue', ...cue })) })
+    rows.push({ id: 'sound', label: '配乐', title: '配乐与音效', icon: 'i-note', items: clips.filter((clip) => clip.kind === 'audio' && !clip.shot) })
+  }
+  return rows.filter((row) => row.items.length > 0)
+}
+
+/** 刻度间隔从"整齐的秒数"里挑,保证每个标签之间至少约 72px;长片自动过渡到分钟 */
+const TICK_STEPS = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 1200, 1800, 3600]
+function tickStep(total, zoom, width) {
+  const canvas = Math.max(240, width) * zoom
+  return TICK_STEPS.find((step) => (canvas * step) / total >= 72) ?? TICK_STEPS[TICK_STEPS.length - 1]
+}
+function tickLabel(t, long = false) {
+  if (!long && t < 60) return `${Math.round(t * 10) / 10}s`
+  const hours = Math.floor(t / 3600)
+  const minutes = Math.floor((t % 3600) / 60)
+  const seconds = Math.round(t % 60)
+  const mmss = `${minutes}:${String(seconds).padStart(2, '0')}`
+  return hours ? `${hours}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}` : mmss
+}
+
+/** 画面轨的高度(与样式里的 .lane-video 一致):胶片条每格按它和成片宽高比算宽度 */
+const LANE_VIDEO_HEIGHT = 46
+/** 一格胶片最窄也要能看清画面:再窄就不铺了 */
+const MIN_TILE_PX = 32
+/** 成片宽高比:胶片条每格按它保持画面比例,不裁切 */
+const filmAspect = () => {
+  const film = S.state?.film
+  return film?.width && film?.height ? film.width / film.height : 16 / 9
+}
+/**
+ * 一块画面铺几格胶片:每格按成片宽高比占满轨道高度,块越宽帧越多;
+ * 块只够一格时就铺两格小图(不裁切,按比例缩小),再窄才退回一格。封顶 12 格,免得一次请求几十张缩略图。
+ */
+function frameCount(length, total, canvasPx) {
+  const framePx = Math.max(MIN_TILE_PX, Math.round(LANE_VIDEO_HEIGHT * filmAspect()))
+  const blockPx = (length / total) * canvasPx
+  const ideal = Math.max(1, Math.min(12, Math.round(blockPx / framePx)))
+  return ideal < 2 && blockPx >= MIN_TILE_PX * 2 ? 2 : ideal
+}
+
+/**
+ * 缩略图第一次要的时候可能还没有:服务端立刻回 202、后台生成,不占着连接等。
+ * 这里隔一会儿再要一次;连着几次都要不到(比如素材真没了)才把这张图拿掉。
+ */
+function retryThumb(img) {
+  const tries = Number(img.dataset.retry ?? '0')
+  if (tries >= 8) return img.remove()
+  img.dataset.retry = String(tries + 1)
+  setTimeout(() => {
+    if (!img.isConnected) return
+    const url = new URL(img.src, location.origin)
+    url.searchParams.set('retry', String(tries + 1))
+    img.src = url.pathname + url.search
+  }, 700 + tries * 500)
+}
+
+function clipNode(item, total, canvasPx = 0) {
+  const node = document.createElement('div')
+  const open = item.kind !== 'cue' && isOpenClip(item)
+  const length = item.kind === 'cue' ? item.until - item.at : SPAN(item, total)
+  const kind = item.kind === 'cue' ? 'cue' : item.kind === 'audio' ? (item.shot ? 'voice' : item.id === 'music' || length > 2 ? 'music' : 'sfx') : 'shot'
+  const picked = S.targets.some((target) => target.kind === 'shot' && target.clipId === item.id)
+  node.className = `clip clip-${kind}${picked ? ' tgt' : ''}${open ? ' open' : ''}`
+  node.style.left = pct(item.at / total)
+  node.style.width = pct(Math.max(length / total, 0.004))
+  node.style.setProperty('--w', pct(Math.max(length / total, 0.004)))
+  node.dataset.id = item.id
+  if (item.kind === 'cue') {
+    // 太窄的字幕条放不下字,只留一条颜色和提示,免得出现被切碎的单字
+    if (length / total >= 0.035) node.textContent = item.text
+    node.title = `${item.text}\n点一下把这个时间段加入返修`
+  } else {
+    const issues = issuesOf(item.id)
+    if (issues.length) node.classList.add('err')
+    // 画面与旁白都用镜头号做小标签,上下两行能直接对上;配乐与音效靠轨道名和颜色区分
+    const tag = item.shot || (item.kind === 'audio' ? '' : item.id)
+    // 画面:一块里按时间均匀取几帧铺成胶片条,每格取这一格中间那一刻;声音仍是一整条波形。
+    // 没写起止的片段量不出素材多长,服务端只能给开头那一帧,所以它不铺多帧
+    const frames = kind === 'shot' && !open ? frameCount(length, total, canvasPx) : 1
+    const tile = (index) => `<img src="${thumbUrl(item.id, frames > 1 ? (index + 0.5) / frames : undefined)}" alt="" loading="lazy" data-retry="0" onerror="retryThumb(this)">`
+    const visual = kind === 'shot'
+      ? `<span class="strip" style="--n:${frames};--ar:${filmAspect().toFixed(4)}">${Array.from({ length: frames }, (_, index) => tile(index)).join('')}</span>`
+      : tile(0)
+    node.innerHTML = `${visual}${tag ? `<span class="tag">${esc(tag)}</span>` : ''}${item.overrides?.length ? `<span class="hand" title="有手改">${ic('i-pen', 'ic')}</span>` : ''}${issues.length ? `<span class="note">${esc(issues[0].message.slice(0, 24))}</span>` : ''}`
+    node.title = `${clipName(item)}\n${item.src}${open ? '\n没写起止(#t=):按整段素材播,时长要量素材才知道' : ''}${item.kind === 'audio' ? '\n点一下把这个时间段加入返修' : '\n点一下加入返修,再点取消'}${issues.length ? `\n${issues.map((issue) => issue.message).join('\n')}` : ''}`
+  }
+  node.onclick = (event) => {
+    event.stopPropagation()
+    selectClip(item, total)
+  }
+  return node
+}
+
+function renderTimeline() {
+  const st = S.state
+  const total = filmTotal()
+  const rows = lanes()
+  const hasFilm = allClips().length > 0
+  const body = $('tlbody')
+  // 还有片段没写起止:时间线照画(用已知部分),但说清楚时长是估的,并给一键补全
+  const open = st?.diagnostics?.openClips ?? []
+  const warn = $('tlWarn')
+  if (warn) {
+    warn.hidden = !(hasFilm && open.length > 0)
+    if (open.length > 0) $('tlWarnText').textContent = `${open.length} 个片段没写起止(#t=),成片时长按已知部分估的:${open.slice(0, 4).join('、')}${open.length > 4 ? '…' : ''}`
+  }
+  $('zoom').disabled = !hasFilm || !(total > 0)
+  $('zoom').style.setProperty('--z', pct((S.zoom - 100) / 300))
+  $('zoomVal').textContent = `${S.zoom}%`
+  const keepScroll = $('tlscroll')?.scrollLeft ?? 0
+  body.replaceChildren()
+  // 刚点开另一部片子、状态还没读回来:时间线先空着
+  if (!st) return
+  if (!hasFilm || !(total > 0)) {
+    // 有成片却画不出轨道:把自查需要的事实列出来,别让人以为片子还没做
+    const d = st?.diagnostics
+    if (st?.out) {
+      const facts = [
+        `成片文件 <code>${esc(d?.out ?? st.out.name)}</code>`,
+        `剪辑单 film.html ${d?.filmHtml ? '在' : '<b>缺失</b>'}`,
+        `片段 ${d?.clips ?? 0} 个`,
+        `校验问题 ${d?.issues ?? 0} 条`,
+        d?.inDraft ? '这一轮还停在草稿里(没合并进片子)' : '',
+      ].filter(Boolean)
+      // 剪辑单读到了、片段也在,却画不出来:是时长算不出来,不是"读不到剪辑单"
+      const why = !d || d.filmHtml === false
+        ? '让 agent 重新排一次剪辑单(put_film),或点对话栏的「重新渲染」按当前剪辑单重出成片。'
+        : d.clips === 0
+          ? '剪辑单里一个片段都没有:让 agent 重新排一次(put_film)。'
+          : `剪辑单读到了,但 ${d.clips} 个片段都没写起止(#t=),时长量不出来:让 agent 给每个片段写上起止秒,或点「重新渲染」。`
+      body.innerHTML = `<div class="tl-empty"><b>成片在,但画不出时间线</b><br>${facts.join(' · ')}<br>${why}</div>`
+    } else {
+      body.innerHTML = '<div class="tl-empty">还没有剪辑单。agent 排好之后,镜头、旁白、字幕和配乐会画在这里;<br>点「标记返修位置」后可以拖选时间段、点镜头或框选画面。</div>'
+    }
+    return
+  }
+  const zoom = S.zoom / 100
+  // 按可见宽度和缩放一起算刻度间隔:放大时变密,长片自动按分钟标
+  const bodyStyle = getComputedStyle(body)
+  // 左列轨道名宽度,与 styles.css 的 .tl-gutter 保持一致
+  const visible = Math.max(240, body.clientWidth - 56 - parseFloat(bodyStyle.paddingLeft) - parseFloat(bodyStyle.paddingRight))
+  const step = tickStep(total, zoom, visible)
+  const long = total >= 60
+  // 刻度:主线每 step 一格,中间补一根短刻度;首尾标签各自贴边,不会被容器裁掉
+  const marks = []
+  const gridLines = []
+  for (let index = 0; index * step <= total + 1e-6; index++) {
+    const t = index * step
+    const ratio = t / total
+    const edge = ratio < 0.03 ? ' first' : ratio > 0.97 ? ' last' : ''
+    marks.push(`<span class="tick${edge}" style="left:${pct(ratio)}"><b>${tickLabel(t, long)}</b></span>`)
+    if (ratio > 0 && ratio < 1) gridLines.push(`<i style="left:${pct(ratio)}"></i>`)
+    const half = t + step / 2
+    if (half <= total - 0.001) {
+      marks.push(`<span class="tick minor" style="left:${pct(half / total)}"></span>`)
+      gridLines.push(`<i class="minor" style="left:${pct(half / total)}"></i>`)
+    }
+  }
+
+  // 左列固定轨道名,右侧一条滚动容器装刻度与所有轨道:一条播放头贯穿,横向滚动也只滚一处
+  const gutter = document.createElement('div')
+  gutter.className = 'tl-gutter'
+  gutter.innerHTML = '<div class="gutter-ruler"></div>'
+  const scroll = document.createElement('div')
+  scroll.className = 'tl-scroll'
+  scroll.id = 'tlscroll'
+  const canvas = document.createElement('div')
+  canvas.className = 'tl-canvas'
+  canvas.style.width = `${zoom * 100}%`
+  const ruler = document.createElement('div')
+  ruler.className = 'ruler'
+  ruler.innerHTML = marks.join('')
+  canvas.append(ruler)
+
+  for (const lane of rows) {
+    const head = document.createElement('div')
+    head.className = `thead thead-${lane.id}`
+    if (lane.title) head.title = lane.title
+    head.innerHTML = `${ic(lane.icon, 'ic')}${esc(lane.label)}`
+    gutter.append(head)
+
+    const track = document.createElement('div')
+    track.className = `lane lane-${lane.id}${lane.id === 'voice' || lane.id === 'sound' ? ' under' : ''}`
+    const grid = document.createElement('div')
+    grid.className = 'lane-grid'
+    grid.innerHTML = gridLines.join('')
+    track.append(grid)
+    for (const item of lane.items) track.append(clipNode(item, total, visible * zoom))
+    canvas.append(track)
+  }
+
+  // 返修位置落点:时间段画一条淡色带,单帧/画面框画一条虚线
+  for (const target of S.targets) {
+    if (target.kind === 'shot') continue
+    if (target.kind === 'range') {
+      const band = document.createElement('div')
+      band.className = 'tl-target'
+      band.style.left = pct(Math.min(target.from, target.to) / total)
+      band.style.width = pct(Math.max(Math.abs(target.to - target.from), 0.004) / total)
+      band.title = targetLabel(target)
+      canvas.append(band)
+    } else {
+      const mark = document.createElement('div')
+      mark.className = 'tl-frame'
+      mark.style.left = pct(target.t / total)
+      mark.title = `${targetLabel(target)}${target.kind === 'region' ? ' · 画面框' : ''}`
+      canvas.append(mark)
+    }
+  }
+
+  // 在空白处拖动选时间段;轻点仍然只是定位。触屏留给原生横向滚动
+  let drag = null
+  const timeAt = (event) => {
+    const rect = canvas.getBoundingClientRect()
+    return Math.max(0, Math.min(total, ((event.clientX - rect.left) / rect.width) * total))
+  }
+  const endDrag = () => {
+    drag?.ghost?.remove()
+    drag = null
+  }
+  canvas.addEventListener('pointerdown', (event) => {
+    if (event.button !== 0 || event.pointerType === 'touch' || event.target.closest('.clip')) return
+    const at = timeAt(event)
+    drag = { at, from: at, to: at, moved: false, ghost: null, pointerId: event.pointerId }
+    try { canvas.setPointerCapture(event.pointerId) } catch { /* 合成事件没有活动指针 */ }
+  })
+  canvas.addEventListener('pointermove', (event) => {
+    if (!drag || event.pointerId !== drag.pointerId) return
+    // 没开返修态:拖动只是定位,不给选区
+    if (!S.markMode) return
+    const at = timeAt(event)
+    if (!drag.moved) {
+      const rect = canvas.getBoundingClientRect()
+      drag.moved = Math.abs(at - drag.at) / total * rect.width > 3
+      if (!drag.moved) return
+    }
+    drag.from = Math.min(drag.at, at)
+    drag.to = Math.max(drag.at, at)
+    if (!drag.ghost) {
+      drag.ghost = document.createElement('div')
+      drag.ghost.className = 'tl-target drag'
+      canvas.append(drag.ghost)
+    }
+    drag.ghost.style.left = pct(drag.from / total)
+    drag.ghost.style.width = pct((drag.to - drag.from) / total)
+  })
+  canvas.addEventListener('pointerup', (event) => {
+    if (!drag || event.pointerId !== drag.pointerId) return
+    const current = drag
+    endDrag()
+    if (!current.moved) return seek(current.at)
+    if (current.to - current.from < 0.15) return seek((current.from + current.to) / 2)
+    if (!S.markMode) return seek(current.to)
+    addTarget({ kind: 'range', from: round1(current.from), to: round1(current.to) })
+  })
+  canvas.addEventListener('pointercancel', endDrag)
+
+  const head = document.createElement('span')
+  head.className = 'playhead'
+  canvas.append(head)
+  scroll.append(canvas)
+  // 放大后滚轮直接横移时间轴,不用按住 Shift
+  scroll.addEventListener('wheel', (event) => {
+    if (scroll.scrollWidth <= scroll.clientWidth) return
+    if (Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return
+    scroll.scrollLeft += event.deltaY
+    event.preventDefault()
+  }, { passive: false })
+  body.append(gutter, scroll)
+  // 太窄的片段放不下镜头号,收起标签只留缩略图/波形(22px 以下才收:镜头号是认镜头的主要线索,能放就放)
+  for (const node of body.querySelectorAll('.clip')) if (node.clientWidth < 22) node.classList.add('narrow')
+  scroll.scrollLeft = keepScroll
+  setTime(clock.t, total || clock.total)
+}
+
+/** 让播放头留在视野里(放大后) */
+function followPlayhead() {
+  const scroll = $('tlscroll')
+  if (!scroll || S.zoom === 100) return
+  const ratio = clock.total ? clock.t / clock.total : 0
+  const left = ratio * scroll.scrollWidth
+  if (left < scroll.scrollLeft + 40 || left > scroll.scrollLeft + scroll.clientWidth - 40) {
+    scroll.scrollLeft = Math.max(0, left - scroll.clientWidth / 2)
+  }
+}
+
+// ───────── 返修位置:时间段 / 镜头 / 单帧 / 画面框 ─────────
+const round1 = (n) => Math.round(n * 10) / 10
+const fmtT = (t) => `${round1(t)}`
+const targetKey = (target) => {
+  if (target.kind === 'shot') return `shot:${target.clipId}`
+  if (target.kind === 'range') return `range:${round1(target.from)}-${round1(target.to)}`
+  if (target.kind === 'frame') return `frame:${round1(target.t)}`
+  return `region:${round1(target.t)}:${target.x}:${target.y}:${target.w}:${target.h}`
+}
+function targetLabel(target) {
+  if (target.kind === 'shot') return `镜头 ${target.shot || target.clipId}`
+  if (target.kind === 'range') return `t${fmtT(target.from)}–t${fmtT(target.to)}`
+  return `t${fmtT(target.t)}`
+}
+const targetIcon = (target) => target.kind === 'shot' ? 'i-film' : target.kind === 'range' ? 'i-range' : target.kind === 'frame' ? 'i-frame' : 'i-crop'
+function targetSub(target) {
+  if (target.kind === 'shot') return `t${fmtT(target.from)}–t${fmtT(target.to)}`
+  return target.kind === 'region' ? '画面框' : ''
+}
+/** 发给 agent 的位置描述:坐标按画面比例,方便它定位到具体像素 */
+function targetLine(target) {
+  const where = target.shot ? `(镜头 ${target.shot})` : ''
+  let line
+  if (target.kind === 'range') line = `- 时间段 t${fmtT(target.from)}–t${fmtT(target.to)}`
+  else if (target.kind === 'shot') line = `- 镜头 ${target.shot || target.clipId}:t${fmtT(target.from)}–t${fmtT(target.to)}`
+  else if (target.kind === 'frame') line = `- 单帧 t${fmtT(target.t)}${where}`
+  else {
+    const px = (value) => Math.round(value * 100)
+    line = `- 单帧 t${fmtT(target.t)}${where} 的画面局部:左 ${px(target.x)}%、上 ${px(target.y)}%、宽 ${px(target.w)}%、高 ${px(target.h)}%(相对画面)`
+  }
+  // 这一处自己写的意见跟着位置一起发过去,agent 不用猜
+  return target.note ? `${line}\n  意见:${target.note}` : line
+}
+function messageWithTargets(text) {
+  if (S.targets.length === 0) return text
+  return `${text}\n\n【定点返修 · ${S.targets.length} 处】\n${S.targets.map(targetLine).join('\n')}`
+}
+
+/** 正在问意见的输入框:再开一个之前先把它收下,免得已经敲的字白写 */
+let noteAsk = null
+/** 选中一处之后立刻问这一处要改成什么:回车写进这一处,Esc 跳过;已经写过的可以改写或清空 */
+function askTargetNote(target) {
+  noteAsk?.(true)
+  const box = document.createElement('div')
+  box.className = 'note-ask'
+  box.innerHTML = `<b>${esc(targetLabel(target))}${targetSub(target) ? ` · ${esc(targetSub(target))}` : ''}</b><input type="text" placeholder="这一处要改成什么?回车确定 · Esc 跳过" aria-label="这一处的修改意见">`
+  document.body.append(box)
+  const input = box.querySelector('input')
+  input.value = target.note ?? ''
+  let closed = false
+  const close = (save) => {
+    if (closed) return
+    closed = true
+    if (noteAsk === close) noteAsk = null
+    const text = input.value.trim()
+    box.remove()
+    if (!save) return
+    const before = target.note ?? ''
+    if (text === before) return
+    if (text) target.note = text
+    else delete target.note
+    renderComposer()
+    renderTimeline()
+  }
+  noteAsk = close
+  input.onkeydown = (event) => {
+    if (event.key === 'Enter') { event.preventDefault(); close(true) }
+    else if (event.key === 'Escape') { event.preventDefault(); close(false) }
+  }
+  // 点别处也算写完(保留已经敲的字),免得白写
+  input.onblur = () => close(true)
+  input.focus()
+  input.select()
+}
+
+function addTarget(target) {
+  const key = targetKey(target)
+  if (S.targets.some((item) => targetKey(item) === key)) return toast('这一处已经在返修位置里了')
+  S.targets.push(target)
+  renderComposer()
+  renderTimeline()
+  askTargetNote(target)
+}
+function removeTarget(key) {
+  S.targets = S.targets.filter((target) => targetKey(target) !== key)
+  renderComposer()
+  renderTimeline()
+}
+function shotTarget(clip, total) {
+  return { kind: 'shot', clipId: clip.id, shot: clip.shot || clip.id, from: clip.at, to: clip.at + SPAN(clip, total) }
+}
+/** 当前这一帧落在哪个画面镜头里,给 agent 一个更稳的定位 */
+function shotAt(t) {
+  const total = filmTotal()
+  return allClips().find((clip) => clip.kind !== 'audio' && clip.at <= t && t < clip.at + SPAN(clip, total))
+}
+
+// ───────── 返修态:打开后才能把选中的帧、时间段、镜头、画面框加入返修位置 ─────────
+function setMarkMode(on) {
+  S.markMode = Boolean(on)
+  const button = $('markMode')
+  if (!button) return
+  button.classList.toggle('on', S.markMode)
+  button.setAttribute('aria-pressed', String(S.markMode))
+  // 返修态下这个按钮就是退出:文字说清楚现在点它是干什么
+  button.innerHTML = `${ic('i-pen', 'ic ic-sm')}${S.markMode ? '退出返修' : '标记返修'}`
+  button.title = S.markMode ? '退出返修态:回到只看与播放' : '打开后才能把选中的帧、时间段、镜头、画面框加入返修位置'
+  app.classList.toggle('marking', S.markMode)
+  if (!S.markMode) {
+    cancelCropDrag()
+    document.querySelector('.note-ask')?.remove()
+  }
+  renderComposer()
+}
+const needMarkMode = () => toast('先点时间线右边的「标记返修」,再选要改的地方')
+$('markMode').onclick = () => setMarkMode(!S.markMode)
+
+/** 一键补全:没写起止的片段按素材时长补上并落盘,成片时长从此是确切值 */
+$('tlFix').onclick = async () => {
+  try {
+    const result = await api(`/api/workspaces/${S.workspace}/films/${S.film}/fix-clips`, {})
+    S.state = result.state
+    renderAll()
+    toast(result.filled.length > 0 ? `补全了 ${result.filled.length} 个片段的起止` : '没有需要补全的片段')
+  } catch (error) {
+    toast(error.message)
+  }
+}
+
+/** 返修位置的悬停预览:那一处的画面 + 位置 + 你写的意见 */
+function showTargetTip(chip, target) {
+  const tip = $('targetTip')
+  const clip = target.kind === 'shot' ? findClip(target.clipId) : shotAt(target.t ?? target.from ?? 0)
+  // 优先显示这一处自己的意见;没有就退回底部输入框里写的
+  const note = target.note?.trim() || $('draft').value.trim()
+  tip.innerHTML = `${clip ? `<img src="${thumbUrl(clip.id)}" alt="" onerror="this.remove()">` : ''}<b>${esc(targetLabel(target))}${targetSub(target) ? ` · ${esc(targetSub(target))}` : ''}</b><p>${note ? esc(note) : '还没写意见:点一下这一处可以补写'}</p>`
+  tip.hidden = false
+  const rect = chip.getBoundingClientRect()
+  tip.style.left = `${Math.max(12, Math.min(window.innerWidth - 252, rect.left))}px`
+  tip.style.bottom = `${window.innerHeight - rect.top + 8}px`
+}
+const hideTargetTip = () => { $('targetTip').hidden = true }
+
+/** 点镜头:已在返修位置里就取消,否则加进来;字幕条与声音按它自己的时间段算。没开返修态时只定位 */
+function selectClip(item, total) {
+  if (!S.markMode) return seek(item.at + 0.02)
+  if (item.kind === 'cue') {
+    addTarget({ kind: 'range', from: round1(item.at), to: round1(item.until) })
+    return seek(item.at + 0.02)
+  }
+  if (item.kind === 'audio') {
+    addTarget({ kind: 'range', from: round1(item.at), to: round1(item.at + SPAN(item, total)) })
+    return seek(item.at + 0.02)
+  }
+  const target = shotTarget(item, total)
+  const key = targetKey(target)
+  if (S.targets.some((entry) => targetKey(entry) === key)) return removeTarget(key)
+  addTarget(target)
+  seek(item.at + 0.02)
+}
+
+$('tlMode').onclick = (event) => {
+  const button = event.target.closest('button')
+  if (!button) return
+  S.tlMode = button.dataset.mode
+  for (const peer of $('tlMode').querySelectorAll('button')) peer.classList.toggle('on', peer === button)
+  renderTimeline()
+}
+$('zoom').oninput = (event) => {
+  S.zoom = Number(event.target.value)
+  renderTimeline()
+}
+/** 上一镜/下一镜:按播放头所在的镜头走,只定位不选中 */
+const stepShot = (direction) => {
+  const shots = allClips().filter((clip) => clip.kind !== 'audio').sort((a, b) => a.at - b.at)
+  if (shots.length === 0) return
+  let current = -1
+  for (let index = 0; index < shots.length; index++) if (shots[index].at <= clock.t + 0.001) current = index
+  const next = current < 0 ? (direction > 0 ? 0 : shots.length - 1) : Math.max(0, Math.min(shots.length - 1, current + direction))
+  seek(shots[next].at + 0.02)
+}
+$('prevShot').onclick = () => stepShot(-1)
+$('nextShot').onclick = () => stepShot(1)
+
+// ───────── 对话框 ─────────
+function closeDialog() {
+  $('modal').classList.remove('on')
+}
+$('modal').onclick = (event) => {
+  if (event.target === $('modal')) closeDialog()
+}
+function dialog(title, content, actions = [], wide = false) {
+  const node = document.createElement('div')
+  node.innerHTML = `<div class="dlg-head"><h3>${esc(title)}</h3><button title="关闭">${ic('i-x')}</button></div>`
+  node.querySelector('.dlg-head button').onclick = closeDialog
+  node.append(content)
+  const foot = document.createElement('div')
+  foot.className = 'dlg-foot'
+  for (const [label, action, primary] of actions) {
+    const button = document.createElement('button')
+    // true 是主按钮(深色);'danger' 是删掉这类不能撤销的
+    button.className = `btn${primary === 'danger' ? ' btn-danger' : primary ? ' btn-dark' : ''}`
+    button.textContent = label
+    button.onclick = action
+    foot.append(button)
+  }
+  node.append(foot)
+  $('dialog').replaceChildren(node)
+  $('dialog').classList.toggle('wide', wide)
+  $('modal').classList.add('on')
+}
+
+// ───────── 片子管理:改片名、删片子 ─────────
+/** 当前这一层能看到的片子:工作区页看工作区状态,片子页看片子状态里的工作区 */
+function filmsHere() {
+  return S.scope === 'workspace' ? (S.wstate?.films ?? []) : (S.state?.workspace?.films ?? [])
+}
+
+let filmMenu = null
+function closeFilmMenu() {
+  filmMenu?.remove()
+  filmMenu = null
+}
+
+/** 「⋯」菜单:贴在触发它的按钮下面,右边超出就向左收 */
+function openFilmMenu(anchor, film) {
+  closeFilmMenu()
+  if (!film) return
+  const menu = document.createElement('div')
+  menu.className = 'film-menu'
+  menu.innerHTML = `<button data-act="rename">${ic('i-pen', 'ic ic-sm')}修改片名</button><button class="danger" data-act="delete">${ic('i-trash', 'ic ic-sm')}删除片子</button>`
+  document.body.append(menu)
+  const rect = anchor.getBoundingClientRect()
+  const left = Math.max(8, Math.min(rect.right - menu.offsetWidth, innerWidth - menu.offsetWidth - 8))
+  const top = Math.max(8, Math.min(rect.bottom + 6, innerHeight - menu.offsetHeight - 8))
+  menu.style.left = `${left}px`
+  menu.style.top = `${top}px`
+  menu.querySelector('[data-act="rename"]').onclick = () => {
+    closeFilmMenu()
+    renameFilmDialog(film)
+  }
+  menu.querySelector('[data-act="delete"]').onclick = () => {
+    closeFilmMenu()
+    deleteFilmDialog(film)
+  }
+  filmMenu = menu
+}
+// 点别处、按 Esc、页面滚动都把菜单收起来
+document.addEventListener('pointerdown', (event) => {
+  if (filmMenu && !filmMenu.contains(event.target)) closeFilmMenu()
+}, true)
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape') closeFilmMenu()
+})
+window.addEventListener('scroll', closeFilmMenu, true)
+
+/** 改片名:文件夹名不动,只改显示的名字 */
+function renameFilmDialog(film) {
+  if (!film) return
+  const body = document.createElement('div')
+  body.className = 'form'
+  const field = document.createElement('div')
+  field.className = 'field'
+  field.innerHTML = `<label for="film-name">片名<small>文件夹名不变,只改显示的名字</small></label><input class="inp" id="film-name" maxlength="40" autocomplete="off" value="${esc(film.title ?? '')}">`
+  body.append(field)
+  const input = field.querySelector('input')
+  const save = async () => {
+    const title = input.value.trim()
+    if (!title) return input.focus()
+    try {
+      await api(`/api/workspaces/${encodeURIComponent(S.workspace)}/films/${encodeURIComponent(film.name)}/rename`, { title })
+      closeDialog()
+      await refresh()
+      toast(`片名改成《${title}》`)
+    } catch (error) {
+      toast(error.message)
+    }
+  }
+  input.onkeydown = (event) => {
+    if (event.key !== 'Enter') return
+    event.preventDefault()
+    void save()
+  }
+  dialog('修改片名', body, [['取消', closeDialog], ['保存', () => void save(), true]])
+  input.focus()
+  input.select()
+}
+
+/** 删片子:画面、素材、成片、对话一起删,删了就回不来 */
+function deleteFilmDialog(film) {
+  if (!film) return
+  if (S.streaming && S.scope === 'film' && S.film === film.name) return toast('这一轮还在进行:等它结束再删')
+  const body = document.createElement('div')
+  body.innerHTML = `<p class="dlg-note">删除《${esc(film.title ?? film.name)}》后,它的画面、素材、成片和对话都会从磁盘上删掉,不能恢复。</p>`
+  const remove = async () => {
+    try {
+      await api(`/api/workspaces/${encodeURIComponent(S.workspace)}/films/${encodeURIComponent(film.name)}`, undefined, 'DELETE')
+      closeDialog()
+      // 删的是正在看的这部:退回工作区页,别停在一部已经不存在的片子上
+      if (S.scope === 'film' && S.film === film.name) {
+        await loadLibrary()
+        await openWorkspace(S.workspace)
+      } else {
+        await refresh()
+      }
+      toast(`已删除《${film.title ?? film.name}》`)
+    } catch (error) {
+      toast(error.message)
+    }
+  }
+  dialog('删除片子', body, [['取消', closeDialog], ['删除', () => void remove(), 'danger']])
+}
+// ───────── 新建:点「+」只打开页面,不写任何东西;聊过或操作过才真正建工作区 ─────────
+/** 草稿工作区:磁盘上还没有它。聊一句或改一下设定才真正建出来 */
+function openDraftWorkspace() {
+  unsubscribe()
+  S.settings = false
+  // 上一轮的事件已经退订,这里的「执行中」不会再收到收尾:先结束它,免得显示成停不掉的假执行中
+  if (S.streaming) {
+    S.streaming = false
+    S.livePause = null
+    S.liveError = null
+  }
+  S.home = false
+  S.scope = 'workspace'
+  S.workspace = null
+  S.film = null
+  S.state = null
+  S.progress = null
+  S.targets = []
+  S.live = []
+  S.inflight = null
+  S.roundStart = null
+  S.pendingFilm = null
+  S.pendingFilmKickoff = false
+  S.wstate = {
+    draft: true,
+    name: null,
+    title: '未命名工作区',
+    description: null,
+    background: null,
+    intent: null,
+    goals: [],
+    audience: null,
+    platform: null,
+    style: null,
+    cover: null,
+    coverUrl: null,
+    plan: { films: [] },
+    films: [],
+    busy: false,
+    llm: Boolean(S.library?.llm),
+    conversation: [],
+    pending: null,
+    seq: 0,
+  }
+  // 没落盘的东西不留痕迹:刷新回来就当没点过
+  localStorage.removeItem('motionshot.selection')
+  $('draft').value = ''
+  renderAll()
+  $('draft').focus()
+}
+
+let creatingWorkspace = null
+/** 草稿工作区第一次被聊到或被操作:这时才真正建它,返回名字 */
+async function ensureWorkspace() {
+  if (S.workspace) return S.workspace
+  if (!creatingWorkspace) {
+    creatingWorkspace = (async () => {
+      // 不给标题:服务端顺延成 untitled、untitled-2,并把显示名写成"未命名工作区 N"
+      const made = await api('/api/workspaces', {})
+      await loadLibrary()
+      S.workspace = made.name
+      if (S.wstate) S.wstate = { ...S.wstate, draft: false, name: made.name }
+      localStorage.setItem('motionshot.selection', JSON.stringify({ workspace: made.name }))
+      return made.name
+    })().finally(() => {
+      creatingWorkspace = null
+    })
+  }
+  return creatingWorkspace
+}
+
+async function createFilm(variantOf) {
+  try {
+    if (!S.workspace) await ensureWorkspace()
+    const made = await api(`/api/workspaces/${S.workspace}/films`, variantOf ? { variantOf } : {})
+    await loadLibrary()
+    $('draft').value = ''
+    await open(S.workspace, made.name)
+    renderAll()
+    toast(variantOf ? '变体开好了:只说想改哪里,其余照搬' : '新片子开好了:说说想做什么')
+    $('draft').focus()
+  } catch (error) {
+    toast(error.message)
+  }
+}
+
+// ───────── 工作区设定:工作区层的约束,工作区里每部片子都照着做 ─────────
+const WORKSPACE_FIELDS = [
+  { key: 'title', label: '工作区名称', hint: '只改显示名,文件夹名不动' },
+  { key: 'description', label: '一句话', hint: '这个工作区要做什么;agent 每轮开头都会读' },
+  { key: 'background', label: '背景', hint: '已有的素材、品牌与事实,或者上一版的结论', area: true },
+  { key: 'intent', label: '意图', hint: '做这些片子要达成什么', area: true },
+  { key: 'goals', label: '目标', hint: '一行一条', area: true },
+  { key: 'audience', label: '受众', hint: '给谁看' },
+  { key: 'platform', label: '平台', hint: '发在哪里:画幅与时长按它来' },
+  { key: 'style', label: '风格', hint: '色调、字体、节奏这类统一要求' },
+]
+
+function workspaceDialog() {
+  // 工作区页的状态本身就是工作区;片子的状态里工作区是它的一个字段
+  const workspace = S.scope === 'workspace' ? S.wstate : S.state?.workspace
+  if (!workspace) return toast('先选一个工作区')
+  const current = Object.fromEntries(WORKSPACE_FIELDS.map((field) => [field.key, field.key === 'goals' ? (workspace.goals ?? []).join('\n') : String(workspace[field.key] ?? '')]))
+  const body = document.createElement('div')
+  body.className = 'form'
+  const cover = document.createElement('div')
+  cover.className = 'cover-preview'
+  const paintCover = (url) => {
+    cover.innerHTML = url ? `<img src="${esc(url)}" alt="">` : `<span class="cover-ph">${ic('i-image')}</span>`
+    const label = document.createElement('label')
+    label.className = 'btn btn-compact'
+    label.innerHTML = `${url ? '换封面' : '上传封面'}<input type="file" accept=".png,.jpg,.jpeg,.webp,.gif" hidden>`
+    label.querySelector('input').onchange = async (event) => {
+      const file = event.target.files?.[0]
+      if (!file) return
+      try {
+        // 草稿工作区:传封面也算操作过,先真正建它
+        if (!S.workspace) await ensureWorkspace()
+        const made = await api(`/api/workspaces/${S.workspace}/cover`, { name: file.name, data: await fileBase64(file) })
+        await refresh()
+        paintCover(`${made.workspace.coverUrl}?m=${Date.now()}`)
+        toast('封面已更新')
+      } catch (error) {
+        toast(error.message)
+      }
+    }
+    cover.append(label)
+  }
+  paintCover(workspace.coverUrl)
+  body.append(cover)
+  body.insertAdjacentHTML('beforeend', '<p class="dlg-note">这些是工作区层的约束,工作区里每部片子都照着做,agent 每轮都会读。你在这里改过的字段,agent 不会再覆盖;留空就是清掉那一项。</p>')
+  for (const field of WORKSPACE_FIELDS) {
+    const cell = document.createElement('div')
+    cell.className = 'field'
+    const id = `pf-${field.key}`
+    cell.innerHTML = `<label for="${id}">${esc(field.label)}<small>${esc(field.hint)}</small></label>${field.area ? `<textarea class="inp" id="${id}" data-key="${field.key}" rows="${field.key === 'goals' ? 3 : 2}" spellcheck="false">${esc(current[field.key])}</textarea>` : `<input class="inp" id="${id}" data-key="${field.key}" value="${esc(current[field.key])}" autocomplete="off">`}`
+    body.append(cell)
+  }
+  const collect = () => {
+    const values = {}
+    for (const node of body.querySelectorAll('[data-key]')) {
+      const key = node.dataset.key
+      const next = key === 'goals' ? node.value.split('\n').map((line) => line.trim()).filter(Boolean).join('\n') : node.value.trim()
+      // 只发改过的:没提到的字段不动,也不会被记成"用户手改过"
+      if (next === current[key]) continue
+      values[key] = key === 'goals' ? next.split('\n') : next
+    }
+    return values
+  }
+  const save = async () => {
+    const values = collect()
+    if (Object.keys(values).length === 0) return closeDialog()
+    try {
+      // 草稿工作区:第一次改设定才真正建它;建完照常 PATCH,这些字段才算"用户在工作台手改过"
+      if (!S.workspace) await ensureWorkspace()
+      await patch(`/api/workspaces/${S.workspace}`, values)
+      closeDialog()
+      await refresh()
+      toast('工作区设定已保存:agent 之后每轮都会读')
+    } catch (error) {
+      toast(`没有保存:${error.message}`)
+    }
+  }
+  dialog('工作区设定', body, [['取消', closeDialog], ['保存', save, true]], true)
+}
+
+async function assetsDialog() {
+  const body = document.createElement('div')
+  body.innerHTML = '<div class="dlg-note">工作区层的共享素材:每部片子都带一份(硬链接),页面里用 assets/<文件名> 引用。</div>'
+  const grid = document.createElement('div')
+  grid.className = 'asset-grid'
+  body.append(grid)
+  const paint = (files) => {
+    grid.replaceChildren()
+    for (const name of files) {
+      const cell = document.createElement('div')
+      const kind = /\.(mp3|wav|ogg)$/.test(name) ? 'audio' : /\.(mp4|webm|mov)$/.test(name) ? 'video' : /\.(png|jpe?g|webp|gif|svg)$/.test(name) ? 'image' : 'file'
+      cell.className = `asset ${kind === 'audio' ? 'audio' : ''}`
+      const url = `/files/${S.workspace}/${name}`
+      cell.innerHTML = kind === 'image' ? `<img src="${esc(url)}" alt="" loading="lazy">` : kind === 'video' ? `<video src="${esc(url)}" muted preload="metadata"></video>` : kind === 'audio' ? ic('i-note') : ''
+      cell.insertAdjacentHTML('beforeend', `<div title="${esc(name)}">${esc(name)}</div>`)
+      grid.append(cell)
+    }
+    const upload = document.createElement('label')
+    upload.className = 'upload'
+    upload.innerHTML = `拖不进来就点这里选文件<br>图片、视频、声音、字幕<small><input type="file" accept=".png,.jpg,.jpeg,.webp,.gif,.svg,.mp4,.webm,.mov,.mp3,.wav,.ogg,.vtt,.srt"></small>`
+    upload.querySelector('input').onchange = async (event) => {
+      const file = event.target.files?.[0]
+      if (!file) return
+      try {
+        await api(`/api/workspaces/${S.workspace}/assets`, { name: file.name, data: await fileBase64(file) })
+        await paintAgain()
+        toast(`已放进共享素材:${file.name}`)
+      } catch (error) {
+        toast(error.message)
+      }
+    }
+    grid.append(upload)
+  }
+  const paintAgain = async () => paint((await api(`/api/workspaces/${S.workspace}/assets`)).files)
+  try {
+    await paintAgain()
+  } catch (error) {
+    toast(error.message)
+  }
+  dialog('共享素材', body, [['关闭', closeDialog, true]])
+}
+
+async function referencesDialog() {
+  const body = document.createElement('div')
+  body.insertAdjacentHTML('beforeend', '<div class="dlg-note">agent 做之前会读这些;你自己也可以读。外部风格库与范例要用关键词检索,不列在这一页。</div>')
+  try {
+    const { references } = await api('/api/references')
+    if (references.length === 0) body.insertAdjacentHTML('beforeend', '<p class="dlg-note">(还没有参考)</p>')
+    for (const ref of references.slice(0, 200)) body.insertAdjacentHTML('beforeend', `<div class="guide"><em>${esc(ref.source)}</em><b>${esc(ref.title)}</b><div>${esc(ref.description)}</div></div>`)
+  } catch (error) {
+    toast(error.message)
+  }
+  dialog('指南', body, [['关闭', closeDialog, true]])
+}
+
+/** 设置的开关现在是什么样:工作区根、配置文件、模型与几项能力 */
+function settingsStatus(settings) {
+  const caps = S.library?.capabilities ?? {}
+  const on = (part, text) => (part?.available ? text ?? '开' : `关(${part?.reason ?? '未配置'})`)
+  const ttsReady = (caps.tts?.providers ?? []).filter((provider) => provider.available).map((provider) => provider.id)
+  const audioReady = (caps.audio?.providers ?? []).filter((source) => source.available)
+  return [
+    ['工作区根目录', S.library?.root ?? '–'],
+    ['配置文件', settings?.envFile ?? '没有开放写入:启动工作台时用 --env 指定 .env'],
+    ['模型', S.library?.llm ? `已连接${settings?.values?.MOTIONSHOT_LLM_MODEL ? ` · ${settings.values.MOTIONSHOT_LLM_MODEL}` : ''}` : '未配置(只能浏览)'],
+    ['旁白', caps.tts?.available ? `开 · ${caps.tts.default}${ttsReady.length > 1 ? ` · 已配 ${ttsReady.join(' / ')}` : ''}` : `关(${caps.tts?.reason ?? '未配置'})`],
+    ['配乐 / 音效', caps.audio?.available ? `开 · ${audioReady.map((source) => source.id).join(' / ')}` : `关(${caps.audio?.reason ?? '没有可用来源'})`],
+    ['图片生成', on(caps.image)],
+    ['素材检索', on(caps.stock)],
+    ['语音回查', on(caps.stt)],
+  ]
+}
+
+/** 设置页上的分类:短标题、图标、一句说明。字段仍以接口返回的 groups 为准 */
+const SETTINGS_META = {
+  模型: { nav: '模型', icon: 'i-cpu', blurb: '任意 OpenAI 兼容的 chat/completions。密钥和模型名要一起填;留空密钥表示不改。' },
+  '旁白(可选)': { nav: '旁白', icon: 'i-mic', blurb: '不配也能出片,只是没有旁白。每部片子可以自己选供应商和音色。' },
+  '配乐 / 音效(可选)': { nav: '配乐 / 音效', icon: 'i-note', blurb: '缺省用本地采样或代码合成,不需要密钥。下面的来源按次计费,只在点名时用。' },
+  '图片生成(可选)': { nav: '图片', icon: 'i-image', blurb: '不配也能出片:画面由代码画,不会去调图片接口。' },
+  '素材检索(可选)': { nav: '素材检索', icon: 'i-search', blurb: '不配时不去搜素材,只用共享素材和代码画面。' },
+  '语音回查(可选)': { nav: '语音回查', icon: 'i-tt', blurb: '旁白合成后转写一遍,和原稿比对,差太多就不采用。' },
+}
+/** 字段多的分组再拆成小块,避免一屏堆在一起。没列到的键会跟在「其他」里 */
+const SETTINGS_BLOCKS = {
+  '旁白(可选)': [
+    { title: '默认', note: '缺省用 edge,免密钥,需要网络。通用密钥跟着默认供应商走。', keys: ['MOTIONSHOT_TTS_PROVIDER', 'MOTIONSHOT_TTS_VOICE', 'MOTIONSHOT_TTS_KEY', 'MOTIONSHOT_TTS_BASE_URL', 'MOTIONSHOT_TTS_MODEL'] },
+    { title: '各供应商密钥', note: '同时用多家时再填。', keys: ['MOTIONSHOT_OPENAI_TTS_KEY', 'MOTIONSHOT_MINIMAX_KEY', 'MOTIONSHOT_MIMO_KEY', 'MOTIONSHOT_ELEVENLABS_KEY', 'MOTIONSHOT_VOLCENGINE_KEY'] },
+  ],
+  '配乐 / 音效(可选)': [
+    { title: 'Suno', note: '第三方线路,没有官方 API。', keys: ['MOTIONSHOT_SUNO_KEY', 'MOTIONSHOT_SUNO_BASE_URL', 'MOTIONSHOT_SUNO_MODEL'] },
+    { title: 'fal', keys: ['MOTIONSHOT_FAL_KEY', 'MOTIONSHOT_FAL_MUSIC_MODEL', 'MOTIONSHOT_FAL_SFX_MODEL'] },
+    { title: '其他生成', note: 'Replicate 与 Stable Audio。', keys: ['MOTIONSHOT_REPLICATE_KEY', 'MOTIONSHOT_REPLICATE_MODEL', 'MOTIONSHOT_STABILITY_KEY'] },
+    { title: '现成素材', note: '许可和作者会写进 credits。', keys: ['MOTIONSHOT_FREESOUND_KEY', 'MOTIONSHOT_JAMENDO_KEY'] },
+    { title: '自己的来源', note: '采样包是本地目录;自定义服务按你给的地址渲染。', keys: ['MOTIONSHOT_MUSIC_URL', 'MOTIONSHOT_MUSIC_KEY', 'MOTIONSHOT_SAMPLE_PACK'] },
+  ],
+}
+
+/** 最近一次读到的设置;表单留在页面上,来回切换不丢未保存的输入 */
+let settingsDoc = null
+let settingsCleared = {}
+let settingsSection = 'overview'
+let settingsMounted = false
+let settingsSaving = false
+let settingsLoad = 0
+
+const settingsMeta = (title) => SETTINGS_META[title] ?? { nav: title.replace(/\(可选\)$/, ''), icon: 'i-gear', blurb: '' }
+const capOn = (title) => {
+  if (title === '模型') return Boolean(S.library?.llm)
+  const id = { '旁白(可选)': 'tts', '配乐 / 音效(可选)': 'audio', '图片生成(可选)': 'image', '素材检索(可选)': 'stock', '语音回查(可选)': 'stt' }[title]
+  return Boolean(id && S.library?.capabilities?.[id]?.available)
+}
+const statusFor = (title, settings) => settingsStatus(settings).find(([key]) => title === key || title.startsWith(key))?.[1] ?? ''
+
+function settingsBlocks(group) {
+  const preset = SETTINGS_BLOCKS[group.title]
+  if (!preset) return [{ title: '', note: '', fields: group.fields }]
+  const used = new Set()
+  const blocks = []
+  for (const block of preset) {
+    const fields = block.keys.map((key) => group.fields.find((field) => field.key === key)).filter(Boolean)
+    for (const field of fields) used.add(field.key)
+    if (fields.length) blocks.push({ title: block.title, note: block.note ?? '', fields })
+  }
+  const rest = group.fields.filter((field) => !used.has(field.key))
+  if (rest.length) blocks.push({ title: '其他', note: '', fields: rest })
+  return blocks
+}
+
+function settingsFieldHtml(field, settings) {
+  const id = `set-${field.key}`
+  const current = settings.values[field.key] ?? ''
+  const shell = settings.fromShell?.includes(field.key)
+  const secret = Boolean(field.secret)
+  const set = secret && settings.secrets[field.key]
+  const clearing = Boolean(settingsCleared[field.key])
+  const disabled = !settings.editable || clearing ? ' disabled' : ''
+  const badge = shell ? '<span class="set-badge" title="这项在启动时由环境变量带入。这里改了只在本次运行有效">仅本次</span>' : ''
+  const clear = settings.editable && secret && (set || clearing) ? `<button class="set-clear" type="button" data-clear="${esc(field.key)}">${clearing ? '不清除了' : '清除'}</button>` : ''
+  const head = `<div class="set-field-top"><label for="${id}"><span>${esc(field.label)}</span><code>${esc(field.key)}</code></label>${badge}${clear}</div>`
+  if (field.options) {
+    const options = field.options.map((option) => `<option value="${esc(option.value)}">${esc(option.label)}</option>`).join('')
+    return `<div class="set-field">${head}<div class="set-select"><select class="inp" id="${id}" data-key="${esc(field.key)}"${disabled}>${options}</select>${ic('i-down')}</div></div>`
+  }
+  const placeholder = secret ? (clearing ? '保存后清除' : set ? '已配置,留空不改动' : '未配置') : field.placeholder ?? ''
+  const input = `<input class="inp mono" id="${id}" data-key="${esc(field.key)}" type="${secret ? 'password' : 'text'}" value="${secret ? '' : esc(current)}" placeholder="${esc(placeholder)}" autocomplete="off" spellcheck="false"${disabled}>`
+  const control = secret ? `<div class="set-secret">${input}<button class="set-eye" type="button" data-eye="${esc(field.key)}" aria-pressed="false" aria-label="显示密钥">显示</button></div>` : input
+  return `<div class="set-field">${head}${control}</div>`
+}
+
+/** 连续的密钥并成两列,其余配置项各占一行 */
+function settingsFieldsHtml(fields, settings) {
+  const chunks = []
+  let secrets = []
+  const flush = () => {
+    if (secrets.length >= 2) chunks.push({ split: true, fields: secrets })
+    else if (secrets.length === 1) chunks.push({ split: false, fields: secrets })
+    secrets = []
+  }
+  for (const field of fields) {
+    if (field.secret) secrets.push(field)
+    else {
+      flush()
+      chunks.push({ split: false, fields: [field] })
+    }
+  }
+  flush()
+  return chunks.map((chunk) => `<div class="set-fields${chunk.split ? ' is-split' : ''}">${chunk.fields.map((field) => settingsFieldHtml(field, settings)).join('')}</div>`).join('')
+}
+
+function collectSettings() {
+  const settings = settingsDoc
+  const root = $('setBody')
+  const values = {}
+  if (!settings || !root) return values
+  for (const input of root.querySelectorAll('[data-key]')) {
+    const key = input.dataset.key
+    const value = input.value.trim()
+    if (settingsCleared[key]) values[key] = ''
+    // 密钥:留空就是「不改动」(原文不回传,提交空串会被当成清掉)
+    else if (input.type === 'password') {
+      if (value) values[key] = value
+    } else if (value !== (settings.values[key] ?? '')) values[key] = value
+  }
+  return values
+}
+
+const settingsDirty = () => Object.keys(collectSettings()).length > 0
+
+function syncSettingsDirty() {
+  const foot = $('setFoot')
+  const note = $('setFootNote')
+  const save = $('setSave')
+  const discard = $('setDiscard')
+  if (!foot || !settingsDoc) return
+  foot.hidden = false
+  if (!settingsDoc.editable) {
+    save.hidden = true
+    discard.hidden = true
+    note.classList.remove('is-error')
+    delete note.dataset.error
+    note.textContent = '这台工作台没有开放写入。重新启动时保留 .env,或用 --env 指定配置文件。'
+    return
+  }
+  save.hidden = false
+  const dirty = settingsDirty()
+  save.disabled = settingsSaving || !dirty
+  save.textContent = settingsSaving ? '正在保存…' : '保存并生效'
+  save.setAttribute('aria-busy', settingsSaving ? 'true' : 'false')
+  discard.disabled = settingsSaving
+  discard.hidden = !dirty
+  if (note.dataset.error) return
+  note.classList.remove('is-error')
+  note.textContent = settingsSaving ? '正在写入配置…' : dirty ? '有未保存的更改' : '已是最新'
+}
+
+function showSettingsSection(id) {
+  const root = $('setBody')
+  const panels = [...root.querySelectorAll('[data-set-panel]')]
+  if (!panels.some((panel) => panel.dataset.setPanel === id)) id = 'overview'
+  settingsSection = id
+  for (const panel of panels) panel.hidden = panel.dataset.setPanel !== id
+  for (const tab of root.querySelectorAll('[data-set-nav]')) {
+    const on = tab.dataset.setNav === id
+    tab.classList.toggle('on', on)
+    tab.setAttribute('aria-selected', on ? 'true' : 'false')
+  }
+}
+
+function paintSettingsForm() {
+  const settings = settingsDoc
+  const root = $('setBody')
+  if (!settings || !root) return
+  const scroll = root.querySelector('.set-main')?.scrollTop ?? 0
+  const labels = Object.fromEntries(settings.groups.flatMap((group) => group.fields.map((field) => [field.key, field.label])))
+  const notices = []
+  if (settings.fromShell?.length) {
+    notices.push(`<p class="set-notice">这些项在启动时由环境变量带入,这里改了只在本次运行有效:${settings.fromShell.map((key) => esc(labels[key] ?? key)).join('、')}。</p>`)
+  }
+  if (!settings.editable) notices.push('<p class="set-notice is-warn">这台工作台没有开放写入。重新启动时不要去掉 .env,或用 --env 指定配置文件。</p>')
+  const rows = settingsStatus(settings)
+  const meta = (name) => rows.find(([key]) => key === name)?.[1] ?? '–'
+  const cards = settings.groups.map((group) => {
+    const metaInfo = settingsMeta(group.title)
+    const on = capOn(group.title)
+    return `<button class="set-stat" type="button" data-set-jump="${esc(group.title)}"><span class="set-stat-k">${ic(metaInfo.icon, 'ic ic-sm')}${esc(metaInfo.nav)}<em class="set-state${on ? ' on' : ''}">${on ? '开' : '关'}</em></span><span class="set-stat-v">${esc(statusFor(group.title, settings))}</span></button>`
+  }).join('')
+  const tabs = [`<button class="set-tab" type="button" role="tab" data-set-nav="overview" aria-selected="false">${ic('i-chart', 'ic ic-sm')}<span>概览</span></button>`]
+  const panels = [`<section class="set-panel" data-set-panel="overview" role="tabpanel" hidden><header class="set-sec-head"><h2>概览</h2><p>现在开了哪些能力。点一项去改。</p></header>${notices.join('')}<div class="set-stats">${cards}</div><div class="set-meta"><div><span>工作区根目录</span><code>${esc(meta('工作区根目录'))}</code></div><div><span>配置文件</span><code>${esc(meta('配置文件'))}</code></div></div></section>`]
+  for (const group of settings.groups) {
+    const metaInfo = settingsMeta(group.title)
+    const on = capOn(group.title)
+    tabs.push(`<button class="set-tab" type="button" role="tab" data-set-nav="${esc(group.title)}" aria-selected="false">${ic(metaInfo.icon, 'ic ic-sm')}<span>${esc(metaInfo.nav)}</span><em class="set-state${on ? ' on' : ''}">${on ? '开' : '关'}</em></button>`)
+    const blurb = metaInfo.blurb || group.note || ''
+    const cardsHtml = settingsBlocks(group).map((block) => {
+      const head = block.title ? `<h3>${esc(block.title)}</h3>${block.note ? `<p class="set-card-note">${esc(block.note)}</p>` : ''}` : ''
+      return `<article class="set-card">${head}${settingsFieldsHtml(block.fields, settings)}</article>`
+    }).join('')
+    panels.push(`<section class="set-panel" data-set-panel="${esc(group.title)}" role="tabpanel" hidden><header class="set-sec-head"><h2>${esc(metaInfo.nav)}</h2>${blurb ? `<p>${esc(blurb)}</p>` : ''}</header><div class="set-stack">${cardsHtml}</div></section>`)
+  }
+  root.className = 'set-body is-ready'
+  root.innerHTML = `<nav class="set-nav" role="tablist" aria-label="设置分类" aria-orientation="vertical">${tabs.join('')}</nav><div class="set-main">${panels.join('')}</div>`
+  for (const select of root.querySelectorAll('select[data-key]')) {
+    const key = select.dataset.key
+    select.value = (settings.values[key] ?? '').toLowerCase()
+  }
+  settingsMounted = true
+  showSettingsSection(settingsSection)
+  const main = root.querySelector('.set-main')
+  if (main) main.scrollTop = scroll
+  syncSettingsDirty()
+}
+
+async function loadSettingsForm() {
+  const token = ++settingsLoad
+  const root = $('setBody')
+  root.className = 'set-body'
+  root.innerHTML = '<p class="set-loading"><span class="spinner" aria-hidden="true"></span>正在读取设置…</p>'
+  $('setFoot').hidden = true
+  try {
+    const settings = await api('/api/settings')
+    if (token !== settingsLoad) return
+    settingsDoc = settings
+    settingsCleared = {}
+    const note = $('setFootNote')
+    note.classList.remove('is-error')
+    delete note.dataset.error
+    paintSettingsForm()
+  } catch (error) {
+    if (token !== settingsLoad) return
+    settingsMounted = false
+    root.innerHTML = `<div class="set-empty"><p>没有读到设置</p><p>${esc(error.message)}</p><button class="btn" id="setRetry" type="button">重试</button></div>`
+    $('setRetry').onclick = () => void loadSettingsForm()
+  }
+}
+
+/**
+ * 设置:整页配模型密钥与可选能力,保存后写进 .env 并立刻生效。
+ * 密钥不回传:输入框永远是空的,留空就是不改动;要清掉用旁边的「清除」。
+ */
+async function openSettings() {
+  if (S.settings) return
+  const keep = settingsMounted && settingsDoc && settingsDirty()
+  S.settings = true
+  renderAll()
+  if (!keep) await loadSettingsForm()
+  $('setBody').querySelector('.set-tab.on')?.focus()
+}
+
+async function saveSettings() {
+  if (!settingsDoc?.editable || settingsSaving) return
+  const values = collectSettings()
+  if (Object.keys(values).length === 0) return syncSettingsDirty()
+  settingsSaving = true
+  syncSettingsDirty()
+  try {
+    const result = await api('/api/settings', { values })
+    settingsDoc = { ...settingsDoc, envFile: result.envFile ?? settingsDoc.envFile, values: result.values ?? settingsDoc.values, secrets: result.secrets ?? settingsDoc.secrets, fromShell: result.fromShell ?? settingsDoc.fromShell }
+    settingsCleared = {}
+    const note = $('setFootNote')
+    note.classList.remove('is-error')
+    delete note.dataset.error
+    toast(`设置已保存,立刻生效:${result.envFile}`)
+    // 模型与能力换了,已有的片子换上新会话:列表、状态与事件订阅都重来一遍
+    try {
+      await refresh()
+      void attach()
+    } catch (error) {
+      toast(`设置已保存,但列表没有刷新:${error.message}`)
+    }
+    if (S.settings) paintSettingsForm()
+  } catch (error) {
+    const note = $('setFootNote')
+    note.dataset.error = '1'
+    note.classList.add('is-error')
+    note.textContent = `没有保存:${error.message}`
+    const jump = settingsDoc.groups.find((group) => group.fields.some((field) => String(error.message).includes(field.key)))
+    if (jump) showSettingsSection(jump.title)
+    else if (String(error.message).includes('模型')) showSettingsSection('模型')
+  } finally {
+    settingsSaving = false
+    syncSettingsDirty()
+  }
+}
+
+function bindSettingsPage() {
+  $('setBack').onclick = () => {
+    S.settings = false
+    renderAll()
+  }
+  $('setDiscard').onclick = () => {
+    if (!settingsDoc || settingsSaving) return
+    settingsCleared = {}
+    const note = $('setFootNote')
+    note.classList.remove('is-error')
+    delete note.dataset.error
+    paintSettingsForm()
+  }
+  $('setSave').onclick = () => void saveSettings()
+  const root = $('setBody')
+  root.addEventListener('click', (event) => {
+    const jump = event.target.closest('[data-set-jump]')
+    if (jump) return showSettingsSection(jump.dataset.setJump)
+    const tab = event.target.closest('[data-set-nav]')
+    if (tab) return showSettingsSection(tab.dataset.setNav)
+    const eye = event.target.closest('[data-eye]')
+    if (eye) {
+      const input = root.querySelector(`[data-key="${eye.dataset.eye}"]`)
+      if (!input) return
+      const show = input.type === 'password'
+      input.type = show ? 'text' : 'password'
+      eye.textContent = show ? '隐藏' : '显示'
+      eye.setAttribute('aria-pressed', show ? 'true' : 'false')
+      eye.setAttribute('aria-label', show ? '隐藏密钥' : '显示密钥')
+      return
+    }
+    const clear = event.target.closest('[data-clear]')
+    if (!clear) return
+    const key = clear.dataset.clear
+    settingsCleared[key] = !settingsCleared[key]
+    const input = root.querySelector(`[data-key="${key}"]`)
+    if (input) {
+      input.disabled = !settingsDoc?.editable || Boolean(settingsCleared[key])
+      input.value = ''
+      input.placeholder = settingsCleared[key] ? '保存后清除' : '已配置,留空不改动'
+    }
+    clear.textContent = settingsCleared[key] ? '不清除了' : '清除'
+    const note = $('setFootNote')
+    note.classList.remove('is-error')
+    delete note.dataset.error
+    syncSettingsDirty()
+  })
+  root.addEventListener('input', () => {
+    const note = $('setFootNote')
+    note.classList.remove('is-error')
+    delete note.dataset.error
+    syncSettingsDirty()
+  })
+  root.addEventListener('change', () => {
+    const note = $('setFootNote')
+    note.classList.remove('is-error')
+    delete note.dataset.error
+    syncSettingsDirty()
+  })
+  root.addEventListener('keydown', (event) => {
+    if (!event.target.closest('[data-set-nav]')) return
+    if (!['ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight'].includes(event.key)) return
+    const tabs = [...root.querySelectorAll('[data-set-nav]')]
+    const index = tabs.indexOf(document.activeElement)
+    if (index < 0) return
+    event.preventDefault()
+    const step = event.key === 'ArrowDown' || event.key === 'ArrowRight' ? 1 : -1
+    const next = tabs[(index + step + tabs.length) % tabs.length]
+    next.focus()
+    showSettingsSection(next.dataset.setNav)
+  })
+}
+/**
+ * 旁白音色:按供应商列出音色、可试听一句;保存写进这部片子的 film.json。
+ * 已经合成好的旁白不会自动重做——换音色只影响之后的合成。
+ */
+async function voiceDialog() {
+  const filmState = S.scope === 'film' ? S.state : null
+  if (!filmState) return
+  const registry = S.library?.capabilities?.tts ?? {}
+  const ready = (registry.providers ?? []).filter((provider) => provider.available)
+  if (ready.length === 0) return toast(`旁白不可用:${registry.reason ?? '没有配置供应商'}`)
+  const readyIds = ready.map((item) => item.id)
+  let provider = [filmState.voiceProvider, registry.default].find((id) => id && readyIds.includes(id)) ?? ready[0].id
+  let all = []
+  let chosen = provider === filmState.voiceProvider ? filmState.voice || '' : ''
+  let search = ''
+  const body = document.createElement('div')
+  body.innerHTML = `
+    <div class="voice-head">
+      <label class="muted">供应商 <select class="inp" id="voiceProvider">${ready.map((item) => `<option value="${esc(item.id)}">${esc(item.id)}</option>`).join('')}</select></label>
+      <input class="inp mono" id="voiceSearch" placeholder="搜索音色名字或 ID;列表里没有就直接填 ID" autocomplete="off" spellcheck="false">
+    </div>
+    <p class="voice-note" id="voiceNote"></p>
+    <div class="voice-list" id="voiceList"></div>`
+  const list = body.querySelector('#voiceList')
+  const note = body.querySelector('#voiceNote')
+  const searchInput = body.querySelector('#voiceSearch')
+  const providerSelect = body.querySelector('#voiceProvider')
+  providerSelect.value = provider
+  const paint = () => {
+    const query = search.trim().toLowerCase()
+    const matched = all.filter((voice) => !query || `${voice.id} ${voice.name} ${voice.language ?? ''} ${(voice.tags ?? []).join(' ')}`.toLowerCase().includes(query))
+    list.innerHTML = matched.length === 0
+      ? `<p class="voice-note">${all.length === 0 ? '这家没有内置音色列表;把音色 ID 打进上面的搜索框,保存即可。' : '没有匹配的音色;也可以直接填 ID。'}</p>`
+      : matched.map((voice) => `<div class="voice-item${voice.id === chosen ? ' on' : ''}" data-voice="${esc(voice.id)}"><b>${esc(voice.name)}</b><small>${esc(voice.id)}</small><span class="vtag">${esc(voice.words === 'native' ? '含逐词时间' : '无逐词时间')}${voice.language ? ` · ${esc(voice.language)}` : ''}</span></div>`).join('')
+  }
+  const load = async () => {
+    note.textContent = '正在读取音色…'
+    try {
+      const result = await api(`/api/tts/voices?provider=${encodeURIComponent(provider)}&limit=200`)
+      all = result.voices ?? []
+      note.textContent = all.length > 0 ? `${result.total ?? all.length} 个音色` : ''
+    } catch (error) {
+      all = []
+      note.textContent = `没有读到音色列表:${error.message};可以直接填 ID。`
+    }
+    paint()
+  }
+  list.addEventListener('click', (event) => {
+    const item = event.target.closest('[data-voice]')
+    if (!item) return
+    chosen = item.dataset.voice
+    paint()
+  })
+  searchInput.addEventListener('input', () => {
+    search = searchInput.value
+    paint()
+  })
+  providerSelect.addEventListener('change', () => {
+    provider = providerSelect.value
+    chosen = ''
+    void load()
+  })
+  const preview = async () => {
+    const voice = chosen || search.trim()
+    if (!voice) return toast('先选一个音色,或直接填音色 ID')
+    note.textContent = '正在合成试听…'
+    try {
+      const response = await fetch('/api/tts/preview', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ provider, voice }),
+      })
+      if (!response.ok) {
+        const detail = await response.json().catch(() => ({}))
+        throw new Error(detail.error ?? `HTTP ${response.status}`)
+      }
+      const url = URL.createObjectURL(await response.blob())
+      const audio = new Audio(url)
+      audio.onended = () => URL.revokeObjectURL(url)
+      await audio.play()
+      note.textContent = `试听:${voice}`
+    } catch (error) {
+      note.textContent = `试听失败:${error.message}`
+    }
+  }
+  const save = async () => {
+    const voice = chosen || search.trim()
+    if (!voice) return toast('先选一个音色,或直接填音色 ID')
+    try {
+      const result = await api(statePath('voice'), { provider, voice })
+      closeDialog()
+      if (S.scope === 'film') {
+        S.state = result.state
+        S.progress = result.state?.progress ?? S.progress
+      }
+      renderAll()
+      toast(`这部片子的旁白:${provider} · ${voice};已合成的旁白不会自动重做`)
+    } catch (error) {
+      toast(`没有保存:${error.message}`)
+    }
+  }
+  dialog('旁白音色', body, [['取消', closeDialog], ['试听', preview], ['用这个音色', save, true]])
+  await load()
+}
+
+// 顶栏:主题(放映室深色 / 纸面浅色)与对话栏收放
+const THEME_KEY = 'motionshot.theme'
+function applyTheme(theme) {
+  document.documentElement.dataset.theme = theme
+  localStorage.setItem(THEME_KEY, theme)
+  $('themeBtn').innerHTML = ic(theme === 'dark' ? 'i-sun' : 'i-moon')
+}
+applyTheme(localStorage.getItem(THEME_KEY) === 'light' ? 'light' : 'dark')
+$('themeBtn').onclick = () => applyTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark')
+$('chatToggle').onclick = () => {
+  // 宽屏对话栏与主区并排:点一下收起;窄屏它是浮层:点一下展开
+  if (window.matchMedia('(max-width: 980px)').matches) app.classList.toggle('chat-open')
+  else app.classList.toggle('chat-off')
+}
+// 顶栏片名旁的「⋯」:改片名、删片子
+$('filmMenu').onclick = (event) => {
+  const film = filmsHere().find((item) => item.name === S.film) ?? (S.film ? { name: S.film, title: S.state?.title ?? S.film } : null)
+  openFilmMenu(event.currentTarget, film)
+}
+// 左侧栏:新建工作区、收起侧栏
+$('newWorkspace').onclick = () => openDraftWorkspace()
+const SB_KEY = 'motionshot.sidebar'
+S.sbCollapsed = localStorage.getItem(SB_KEY) === 'collapsed'
+syncSbToggle()
+$('sbToggle').onclick = () => {
+  S.sbCollapsed = !S.sbCollapsed
+  localStorage.setItem(SB_KEY, S.sbCollapsed ? 'collapsed' : 'open')
+  renderNav()
+}
+$('navAssets').onclick = () => void openAssets()
+/** 素材面板属于工作区:草稿工作区点它也算"操作过",先真正建出来 */
+async function openAssets() {
+  if (S.home) return toast('先选一个工作区')
+  try {
+    if (!S.workspace) await ensureWorkspace()
+  } catch (error) {
+    return toast(`没能建工作区:${error.message}`)
+  }
+  void assetsDialog()
+}
+$('navGuides').onclick = () => void referencesDialog()
+bindSettingsPage()
+$('navSettings').onclick = () => void openSettings()
+
+// ───────── 对话 ─────────
+/** 极简 Markdown:先整体转义,再认标题、列表、表格、代码块、粗体与行内代码 */
+function mdLite(text) {
+  const out = []
+  const lines = String(text ?? '').split('\n').map(esc)
+  const inline = (line) => line.replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>').replace(/`([^`]+)`/g, '<code>$1</code>')
+  /** 表格的一行:去掉首尾的竖线,按竖线切单元格 */
+  const cells = (row) => row.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map((cell) => inline(cell.trim()))
+  /** 表格的分隔行:只有竖线、冒号与连字符 */
+  const isSeparator = (line) => line.includes('-') && /^\s*\|?\s*:?-{1,}:?\s*(\|\s*:?-{1,}:?\s*)*\|?\s*$/.test(line)
+  let list = null
+  let para = []
+  const flushPara = () => {
+    if (para.length) out.push(`<p>${para.join('<br>')}</p>`)
+    para = []
+  }
+  const flushList = () => {
+    if (!list) return
+    // 有序列表按原文的序号写死:条目之间有空行时会被拆成好几个 <ol>,靠浏览器自动编号就全成了 1
+    out.push(`<${list.tag}>${list.items.map((item) => (item.value === undefined ? `<li>${item.html}</li>` : `<li value="${item.value}">${item.html}</li>`)).join('')}</${list.tag}>`)
+    list = null
+  }
+  for (let index = 0; index < lines.length; index++) {
+    const escaped = lines[index]
+    // 代码块
+    if (escaped.trim().startsWith('```')) {
+      flushPara()
+      flushList()
+      const code = []
+      for (index++; index < lines.length && !lines[index].trim().startsWith('```'); index++) code.push(lines[index])
+      out.push(`<pre><code>${code.join('\n')}</code></pre>`)
+      continue
+    }
+    // 表格:一行表头 + 一行分隔 + 若干数据行
+    if (escaped.includes('|') && isSeparator(lines[index + 1] ?? '')) {
+      const head = cells(escaped)
+      const body = []
+      for (index += 2; index < lines.length && lines[index].includes('|') && lines[index].trim() !== ''; index++) body.push(cells(lines[index]))
+      index--
+      flushPara()
+      flushList()
+      const row = (tag, cellsOf) => `<tr>${cellsOf.map((cell) => `<${tag}>${cell}</${tag}>`).join('')}</tr>`
+      out.push(`<div class="md-table"><table><thead>${row('th', head)}</thead><tbody>${body.map((cellsOf) => row('td', cellsOf)).join('')}</tbody></table></div>`)
+      continue
+    }
+    const line = inline(escaped)
+    const bullet = /^\s*[-*•]\s+(.*)/.exec(line)
+    const numbered = /^\s*(\d+)[.、)]\s+(.*)/.exec(line)
+    const heading = /^\s*(#{1,4})\s+(.*)/.exec(line)
+    if (heading) {
+      flushPara()
+      flushList()
+      out.push(`<p><b>${heading[2]}</b></p>`)
+    } else if (bullet || numbered) {
+      flushPara()
+      const tag = bullet ? 'ul' : 'ol'
+      if (!list || list.tag !== tag) {
+        flushList()
+        list = { tag, items: [] }
+      }
+      list.items.push(bullet ? { html: bullet[1] } : { html: numbered[2], value: Number(numbered[1]) })
+    } else if (line.trim() === '') {
+      flushPara()
+      flushList()
+    } else if (list) {
+      const last = list.items[list.items.length - 1]
+      last.html += `<br>${line}`
+    } else para.push(line)
+  }
+  flushPara()
+  flushList()
+  return out.join('')
+}
+
+/** 工具调用的说法:写了哪个文件、渲了哪一段 */
+function toolLabel(name, args) {
+  const a = args && typeof args === 'object' ? args : {}
+  const code = (value) => `<code>${esc(value)}</code>`
+  switch (name) {
+    case 'write_file':
+      return `写了 ${code(a.file)}`
+    case 'read_file':
+      return `读了 ${code(a.film ? `${a.film}/${a.file}` : a.file)}`
+    case 'delete_file':
+      return `删了 ${code(a.file)}`
+    case 'put_film':
+      return '排了剪辑单'
+    case 'get_workspace':
+      return '看了片子现状'
+    case 'list_references':
+      return `找参考${a.query ? `:${esc(a.query)}` : ''}`
+    case 'read_reference':
+      return `读参考 ${code(a.ref)}`
+    case 'render_stills':
+      return `出静帧 ${code(a.src)} · ${(a.ts ?? []).map((t) => String(t)).join('、')} 秒`
+    case 'render_film':
+      return Array.isArray(a.range) ? `渲样片 ${a.range.join('–')} 秒` : '渲染成片'
+    case 'review_film':
+      return '体检成片'
+    case 'make_poster':
+      return '出海报'
+    case 'generate_voice':
+      return a.text ? `合成旁白「${esc(a.text.slice(0, 16))}${a.text.length > 16 ? '…' : ''}」` : '合成旁白'
+    case 'make_music':
+      return `配乐 ${esc(a.mood)}${a.seconds ? ` ${a.seconds} 秒` : ''}`
+    case 'make_sfx':
+      return `音效 ${esc(a.kind)}`
+    case 'get_media':
+      return a.kind === 'video' ? (a.query ? `找视频:${esc(a.query)}` : '找实拍视频') : a.query ? `找图:${esc(a.query)}` : '生成图片'
+    case 'ask_user':
+      return '向你提问'
+    case 'request_approval':
+      return `请你批准${STAGE[a.stage] ? ` · ${STAGE[a.stage]}` : ''}`
+    case 'log_decision':
+      return '记了一条决策'
+    case 'create_film':
+      return '开了一部新片子'
+    case 'update_film':
+      return a.title ? `定了片名 ${code(a.title)}` : '记下了这一部的需求'
+    case 'update_workspace':
+      return '更新了工作区设定'
+    case 'update_plan':
+      return '更新了整体规划'
+    case 'mix_audio':
+      return '调好了旁白与配乐'
+    case 'export_subtitles':
+      return '导出了字幕'
+    case 'undo_last':
+      return '撤销了一轮'
+    case 'list_voices':
+      return a.provider ? `看了 ${esc(a.provider)} 的音色` : '看了可用的音色'
+    case 'find_audio':
+      return a.query ? `找声音:${esc(a.query)}` : '找现成的音乐音效'
+    case 'use_audio':
+      return '用了现成的声音'
+    case 'voice_cues':
+      return '对齐了旁白的逐词时间'
+    default:
+      return esc(name)
+  }
+}
+
+const MAX_TOOL_LINES = 5
+
+/**
+ * 一组工具行:新的在上,只画最近几步。
+ * 以前按发生的顺序画前 5 行,一轮做久了看到的是最早那几件,最近在做什么反而折在「还有 N 步…」里。
+ */
+function toolsGroupHtml(tools) {
+  const shown = visibleTools(tools).reverse()
+  if (!shown.length) return ''
+  const lines = shown.map((tool, index) => `<div class="tline${tool.ok ? '' : ' err'}${index >= MAX_TOOL_LINES ? ' extra' : ''}"${index >= MAX_TOOL_LINES ? ' hidden' : ''}>${ic(tool.ok ? 'i-check' : 'i-x')}<span>${toolLabel(tool.name, tool.args)}${tool.note ? ` <span class="${tool.ok ? '' : 'note-err'}">· ${esc(tool.note)}</span>` : ''}</span></div>`)
+  const more = shown.length > MAX_TOOL_LINES ? `<button class="tmore">还有 ${shown.length - MAX_TOOL_LINES} 步…</button>` : ''
+  return `<div class="tools-group">${lines.join('')}${more}</div>`
+}
+
+const thumbsHtml = (images) => (images?.length ? `<div class="thumbs">${images.map((url) => `<img src="${esc(url)}" alt="" loading="lazy">`).join('')}</div>` : '')
+
+/** 最近一次产出的关键帧(给确认卡配图);只认 render_stills,review_film 回的是整片联系表 */
+function recentStills() {
+  const items = [...(scopeState()?.conversation ?? []), ...S.live]
+  for (let index = items.length - 1; index >= 0; index--) {
+    const item = items[index]
+    if (item.kind !== 'agent') continue
+    const images = (item.tools ?? []).filter((tool) => tool.name === 'render_stills').flatMap((tool) => tool.images ?? [])
+    if (images.length) return images.slice(0, 3)
+  }
+  return []
+}
+
+/** agent 头像:同一组消息只出现一次 */
+const agentAvatar = '<span class="av" aria-hidden="true"><svg><use href="#mascot"/></svg></span>'
+
+const agentHasContent = (item) => Boolean(item.text?.trim()) || visibleTools(item.tools).length > 0 || Boolean(item.images?.length)
+
+/** 一份用量的一行字:输入 / 输出 / 缓存命中 / 共 / 用时 */
+const usageText = (u) => {
+  const n = (value) => Number(value ?? 0).toLocaleString()
+  return `输入 ${n(u.promptTokens)} · 输出 ${n(u.completionTokens)} · 缓存命中 ${n(u.cachedTokens)} · 共 ${n(u.totalTokens)} · 用时 ${fmt(u.elapsedMs / 1000)}`
+}
+
+/** 每轮用量相加:对话小字的悬停说明与概览页的累计都用它 */
+const usageSum = (rounds) => rounds.reduce((acc, entry) => ({
+  requests: acc.requests + entry.usage.requests,
+  promptTokens: acc.promptTokens + entry.usage.promptTokens,
+  completionTokens: acc.completionTokens + entry.usage.completionTokens,
+  cachedTokens: acc.cachedTokens + entry.usage.cachedTokens,
+  totalTokens: acc.totalTokens + entry.usage.totalTokens,
+  elapsedMs: acc.elapsedMs + entry.usage.elapsedMs,
+}), { requests: 0, promptTokens: 0, completionTokens: 0, cachedTokens: 0, totalTokens: 0, elapsedMs: 0 })
+
+/** 这一轮花掉的 token 与耗时:接在这一轮最后一条消息下面的一行小字;悬停看请求次数与累计 */
+function usageLineHtml(u) {
+  const rounds = scopeState()?.roundUsage ?? []
+  const title = [`本轮 ${Number(u.requests ?? 0).toLocaleString()} 次请求:${usageText(u)}`, rounds.length ? `累计 ${rounds.length} 轮:${usageText(usageSum(rounds))}` : ''].filter(Boolean).join('\n')
+  return `<div class="m-usage" title="${esc(title)}">本轮 ${usageText(u)}</div>`
+}
+
+/** 连续的 agent 消息并成一组;空消息直接丢掉,免得留下没有内容的光头 */
+function chatGroups(items) {
+  const groups = []
+  for (const item of items) {
+    let placed = false
+    if (item.kind === 'user') {
+      if (String(item.text ?? '').trim() || item.targets?.length) {
+        groups.push({ kind: 'user', item, extras: [] })
+        placed = true
+      }
+    } else if (item.kind === 'auto') {
+      // 托管替用户答的那一句:单独一条,标清楚不是用户自己说的
+      groups.push({ kind: 'auto', item, extras: [] })
+      placed = true
+    } else if (agentHasContent(item)) {
+      const last = groups[groups.length - 1]
+      if (last?.kind === 'agent') last.items.push(item)
+      else groups.push({ kind: 'agent', items: [item], extras: [] })
+      placed = true
+    }
+    // 这一轮的用量接在这一轮最后一条消息下面;这一轮没留下看得见的消息就单起一行
+    if (!item.usage) continue
+    const last = groups[groups.length - 1]
+    if (placed && last) last.extras.push(usageLineHtml(item.usage))
+    else groups.push({ kind: 'usage', item })
+  }
+  return groups
+}
+
+function chatGroupHtml(group) {
+  if (group.kind === 'usage') return usageLineHtml(group.item.usage)
+  if (group.kind === 'auto') {
+    const item = group.item
+    return `<div class="m-user m-auto"><div><span class="m-auto-tag">托管替你答 · ${esc(item.label ?? '答复')}</span>${mdLite(item.text)}</div></div>${group.extras.join('')}`
+  }
+  if (group.kind === 'user') {
+    const item = group.item
+    const refs = item.targets?.length
+      ? `<div class="m-refs">${item.targets.map((target) => `<span>${esc(targetLabel(target))}${targetSub(target) ? ` · ${esc(targetSub(target))}` : ''}</span>`).join('')}</div>`
+      : ''
+    return `<div class="m-user"><div>${mdLite(item.text)}${refs}</div></div>${group.extras.join('')}`
+  }
+  const body = group.items.map((item) => `${item.text?.trim() ? `<div class="md">${mdLite(item.text)}</div>` : ''}${toolsGroupHtml(item.tools)}${item.images?.length ? thumbsHtml(item.images) : ''}`).join('')
+  return `<div class="m-agent">${agentAvatar}<div class="m-body">${body}${group.extras.join('')}</div></div>`
+}
+
+/** 这一轮正在做什么:说人话,而不是一句「正在办…」 */
+const TOOL_VERBS = {
+  get_workspace: '读取工作区',
+  write_file: '写文件',
+  read_file: '读文件',
+  delete_file: '删除文件',
+  put_film: '整理剪辑单',
+  list_references: '查找参考',
+  read_reference: '翻阅参考',
+  render_stills: '生成静帧',
+  render_film: '渲染画面',
+  review_film: '体检成片',
+  make_poster: '生成海报',
+  generate_voice: '合成旁白',
+  make_music: '配乐',
+  make_sfx: '制作音效',
+  get_media: '取素材',
+  ask_user: '整理要确认的问题',
+  request_approval: '整理要你确认的改动',
+  log_decision: '记录决策',
+  create_film: '新建片子',
+  update_film: '整理片名与需求',
+  update_workspace: '写回工作区',
+  update_plan: '写回整体规划',
+  mix_audio: '混音',
+  export_subtitles: '导出字幕',
+  undo_last: '撤销',
+}
+
+function typingLabel() {
+  if (S.offline) return '连接中断,正在重连'
+  // 在途的一步优先:工具开工、模型在途都说清楚,不拿上一件做完的事冒充"正在做"
+  const running = S.inflight
+  if (running?.kind === 'tool') return `正在${TOOL_VERBS[running.name] ?? '继续下一步'}`
+  if (running?.kind === 'model') return '正在想下一步'
+  const last = S.live[S.live.length - 1]
+  if (last?.kind === 'agent' && last.tools?.length) {
+    const tool = [...last.tools].reverse().find((item) => item.ok !== false) ?? last.tools[last.tools.length - 1]
+    return `正在${TOOL_VERBS[tool.name] ?? '继续下一步'}`
+  }
+  if (last?.kind === 'agent' && last.text) return '正在继续'
+  return '正在理解你的意思'
+}
+
+const typingHtml = () => `<div class="typing" role="status"><span class="typing-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="typing-label">${esc(typingLabel())}</span><span class="typing-time mono" id="typingTime"></span></div>`
+
+/** 空对话:先说清楚这里能做什么,不做成一条警示框 */
+function chatEmptyHtml(st) {
+  if (st?.llm === false || S.library?.llm === false) {
+    return '<div class="chat-empty"><p><b>还没有配置模型</b></p><p>这里暂时只能浏览已有内容。点左下角「设置」把模型配好,保存后立刻生效。</p></div>'
+  }
+  if (S.scope === 'workspace') {
+    return `<div class="chat-empty"><p><b>先把这个工作区聊清楚</b></p><p>做什么、给谁看、什么调性。要开片时直接说「做一支…」,agent 会带着规划过去。${S.wstate?.draft ? '这个工作区还没保存:第一句话发出去才真正建出来。' : ''}</p></div>`
+  }
+  return '<div class="chat-empty"><p><b>告诉 agent 你想做什么</b></p><p>主题、给谁看、时长画幅;也可以点画面里的例子。</p></div>'
+}
+
+/** 名字:列表里读得到就用显示名,读不到退回文件夹名 */
+function filmLabel(name) {
+  const entry = S.library?.workspaces.find((item) => item.name === S.workspace)
+  return entry?.films.find((item) => item.name === name)?.title || name
+}
+
+/** agent 在这一层新开了一部片子:把「开好了、在哪」说清楚,进不进去由人点 */
+function filmHandoffHtml(name) {
+  const title = filmLabel(name)
+  const where = S.scope === 'workspace' ? '工作区' : '这一部'
+  return `<div class="card-q qcard film-open"><span class="q-tag">${ic('i-film')}新片子已开好</span><div class="subtle">《${esc(title)}》建好了,这段对话留在${where}里。要进去接着做这一部,点下面的按钮。</div><div class="q-actions"><button class="btn btn-dark q-strong" data-open-film="${esc(name)}">去《${esc(title)}》</button></div></div>`
+}
+
+/** 确认卡上勾了哪些候选:可以多选,点「确认」一起答复 */
+const askPicked = new Set()
+const askOptions = (pause) => pause.options ?? []
+
+/** 确认卡的选项:批准卡是「批准 / 不批准」;提问卡是候选(可多选)+ 确认 + 自己写,没有候选时是确认 + 自己写 */
+function askActionsHtml(pause) {
+  if (pause.kind === 'approval') return `<button class="btn btn-dark q-opt q-strong" data-answer="批准" data-choice="approve">批准</button><button class="btn q-opt q-alt" data-answer="不批准,我要改" data-choice="reject">不批准,我要改</button>`
+  const options = askOptions(pause)
+  // 开放问题(agent 没给候选)也要有个能按的按钮:确认它的理解,或者自己写
+  if (options.length === 0) return `<div class="q-foot"><button class="btn btn-dark q-strong" data-answer="确认">确认</button><button class="btn q-opt q-alt" data-type="">我有别的想法,自己写</button></div>`
+  const picks = options.map((option) => `<button class="btn q-opt q-check${askPicked.has(option) ? ' on' : ''}" data-pick="${esc(option)}" aria-pressed="${askPicked.has(option)}">${esc(option)}</button>`).join('')
+  return `${picks}<div class="q-foot"><button class="btn btn-dark q-strong" data-confirm>确认${askPicked.size ? `(${askPicked.size})` : ''}</button><button class="btn q-opt q-alt" data-type="">我有别的想法,自己写</button></div>`
+}
+
+/** 确认卡本体:浮在画面上那份与对话栏里那份共用同一份 */
+function askCardHtml(pause) {
+  const approval = pause.kind === 'approval'
+  const stills = recentStills()
+  return `<div class="card-q qcard"><span class="q-tag">${ic('i-wand')}等你确认 · ${approval ? (STAGE[pause.stage] ?? '确认') : '回答'}</span><div class="subtle">${mdLite(pause.question)}</div>${stills.length ? thumbsHtml(stills) : ''}<div class="q-actions">${askActionsHtml(pause)}</div></div>`
+}
+
+// ───────── 方案/风格选择:主区是版本页,对话栏列候选 + 确认卡 ─────────
+const PLAN_NAMES = ['一', '二', '三']
+const planName = (index) => `方案${PLAN_NAMES[index] ?? index + 1}`
+const styleName = (index) => `风格${PLAN_NAMES[index] ?? index + 1}`
+const planSeconds = (plan) => (plan?.shots ?? []).reduce((sum, shot) => sum + (Number(shot.seconds) || 0), 0)
+
+/** 对话栏里的候选:点一个,主区就换成那一版 */
+function planCardsHtml(pause) {
+  const styles = pause.styles ?? []
+  const count = styles.length || pause.plans?.length || 1
+  S.planIndex = Math.min(S.planIndex, count - 1)
+  if (styles.length) {
+    return `<div class="planlist">${styles.map((style, index) => `<button class="plancard${index === S.planIndex ? ' on' : ''}" data-plan="${index}"><span><b>${styleName(index)}</b>${style.recommended ? '<em>推荐</em>' : ''}</span><small>${esc(style.name)}${style.summary ? ` · ${esc(style.summary)}` : ''}</small></button>`).join('')}</div>`
+  }
+  const plans = pause.plans ?? []
+  return `<div class="planlist">${plans.map((plan, index) => {
+    const seconds = planSeconds(plan)
+    return `<button class="plancard${index === S.planIndex ? ' on' : ''}" data-plan="${index}"><span><b>${planName(index)}</b>${plan.recommended ? '<em>推荐</em>' : ''}</span><small>${esc(plan.title)} · ${plan.shots.length} 镜${seconds ? ` · ${Math.round(seconds)} 秒` : ''}</small></button>`
+  }).join('')}</div>`
+}
+
+/** 对话栏里的确认卡:用当前正在看的那一版 */
+function planAskHtml(pause) {
+  const styles = pause.styles ?? []
+  const count = styles.length || pause.plans?.length || 1
+  S.planIndex = Math.min(S.planIndex, count - 1)
+  if (styles.length) {
+    const style = styles[S.planIndex]
+    const label = style ? `${styleName(S.planIndex)} · ${style.name}` : ''
+    return `<div class="card-q qcard"><span class="q-tag">${ic('i-wand')}等你确认 · 选一个风格</span><div class="subtle">${mdLite(pause.question)}</div><div class="q-actions"><button class="btn btn-dark q-opt q-strong" data-answer="${esc(label)}" data-choice="${esc(style?.id ?? '')}">用这个风格</button><button class="btn q-opt q-alt" data-type="改这一版:">让 agent 改这一版</button></div></div>`
+  }
+  const plan = pause.plans?.[S.planIndex]
+  const label = plan ? `${planName(S.planIndex)} · ${plan.title}` : ''
+  return `<div class="card-q qcard"><span class="q-tag">${ic('i-wand')}等你确认 · 选一个方案</span><div class="subtle">${mdLite(pause.question)}</div><div class="q-actions"><button class="btn btn-dark q-opt q-strong" data-answer="${esc(label)}" data-choice="${esc(plan?.id ?? '')}">用这个方案</button><button class="btn q-opt q-alt" data-type="改这一版:">让 agent 改这一版</button></div></div>`
+}
+
+/** 风格板:色板、字体、运动与参考图 */
+function styleBoardHtml(style) {
+  const refs = style.references ?? []
+  return `<div class="style-board">
+    <div class="style-copy"><h2>${esc(style.name)}</h2>${style.summary ? `<p>${esc(style.summary)}</p>` : ''}<p class="style-motion">${esc(style.motion)}</p></div>
+    <div class="style-palette">${(style.palette ?? []).map((color) => `<span style="background:${esc(color)}" title="${esc(color)}"><i>${esc(color)}</i></span>`).join('')}</div>
+    <div class="style-type"><b>${esc(style.type?.display ?? '')}</b><span>${esc(style.type?.body ?? '')}</span>${style.type?.mono ? `<code>${esc(style.type.mono)}</code>` : ''}</div>
+    ${refs.length ? `<div class="style-refs">${refs.map((ref) => `<img src="${fileUrl(ref)}" alt="" loading="lazy" onerror="this.remove()">`).join('')}</div>` : ''}
+  </div>`
+}
+
+/** 主区的风格版本页:切换 + 当前风格板 */
+function renderStyleOptions(pause) {
+  const box = $('plans')
+  const styles = pause.styles ?? []
+  if (!styles.length) return box.replaceChildren()
+  if (S.planIndex >= styles.length) S.planIndex = 0
+  const style = styles[S.planIndex]
+  box.innerHTML = `
+    <div class="pl-top">
+      <span class="pl-label">风格版本</span>
+      <div class="seg">${styles.map((item, index) => `<button class="${index === S.planIndex ? 'on' : ''}" data-plan="${index}">${styleName(index)}</button>`).join('')}</div>
+      <span class="pl-rec">${style.recommended ? 'agent 推荐这一版' : ''}</span>
+    </div>
+    <div class="pl-head">
+      <h2>风格 ${S.planIndex + 1} / ${styles.length} · ${esc(style.name)}${style.recommended ? '<em>（推荐）</em>' : ''}</h2>
+      ${style.summary ? `<p>${esc(style.summary)}</p>` : ''}
+    </div>
+    ${styleBoardHtml(style)}
+    <div class="pl-transport"><span class="pl-note">选定风格后再写分镜</span></div>`
+}
+
+/** 已选风格的静态页:选定之后主区停在这里,直到有分镜/静帧 */
+function renderStylePage(style) {
+  $('plans').innerHTML = `<div class="pl-top"><span class="pl-label">已选风格</span><span class="pl-rec">你选的这一版</span></div>${styleBoardHtml(style)}`
+}
+
+/** 主区的分镜版本页:版本切换、方案标题与说明、示意画面、预览控制条、四条轨道 */
+function renderPlans(pause, options = {}) {
+  const box = $('plans')
+  const decided = options.decided === true
+  const plans = decided ? [options.plan] : (pause.plans ?? [])
+  if (!plans.length) return box.replaceChildren()
+  const index = decided ? 0 : Math.min(S.planIndex, plans.length - 1)
+  if (!decided) S.planIndex = index
+  const plan = plans[index]
+  const total = planSeconds(plan)
+  const size = S.state?.film ? `${S.state.film.width}×${S.state.film.height}` : ''
+  const lane = (kind, name, cells) => `<div class="pl-lane ${kind}"><span class="name">${name}</span><span class="cells">${cells}</span></div>`
+  // 时间刻度:整片平均分五段,标到秒
+  const clock = (t) => `${String(Math.floor(t / 60)).padStart(2, '0')}:${String(Math.floor(t % 60)).padStart(2, '0')}`
+  const ruler = total > 0 ? `<div class="pl-ruler">${Array.from({ length: 6 }, (_, i) => `<span>${clock((total * i) / 5)}</span>`).join('')}</div>` : ''
+  // 每镜的关键帧:render_stills 按 shots/<id>.html 记在 stills.json 里
+  const stillOf = (shot, i) => S.state?.stillsByShot?.[shot.id ?? String(i + 1).padStart(2, '0')] ?? ''
+  const wall = plan.shots.some((shot, i) => stillOf(shot, i))
+  const wallHtml = `<div class="pl-wall">${plan.shots.map((shot, i) => {
+    const id = shot.id ?? String(i + 1).padStart(2, '0')
+    const ref = stillOf(shot, i)
+    return `<figure class="${ref ? '' : 'empty'}">${ref ? `<img src="${fileUrl(ref)}" alt="" loading="lazy" onerror="this.closest('figure').classList.add('empty');this.style.display='none'">` : `<span>${esc(id)}</span>`}<figcaption><b>${esc(id)}</b>${esc(shot.title)}${shot.seconds ? `<i>${Math.round(shot.seconds * 10) / 10}s</i>` : ''}</figcaption></figure>`
+  }).join('')}</div>`
+  box.innerHTML = `
+    <div class="pl-top">
+      <span class="pl-label">${decided ? '已选方案' : '分镜版本'}</span>
+      ${plans.length > 1 ? `<div class="seg">${plans.map((item, i) => `<button class="${i === index ? 'on' : ''}" data-plan="${i}">${planName(i)}</button>`).join('')}</div>` : ''}
+      <span class="pl-rec">${decided ? '你选的这一版' : plan.recommended ? 'agent 推荐这一版' : ''}</span>
+    </div>
+    <div class="pl-head">
+      <h2>${decided ? '方案' : `方案 ${index + 1} / ${plans.length}`} · ${esc(plan.title)}${!decided && plan.recommended ? '<em>（推荐）</em>' : ''}</h2>
+      <p>${esc(plan.summary)}</p>
+      ${options.style ? `<div class="pl-style"><span>风格 · ${esc(options.style.name)}</span>${(options.style.palette ?? []).map((color) => `<i style="background:${esc(color)}"></i>`).join('')}</div>` : ''}
+    </div>
+    ${wall ? wallHtml : `<div class="pl-stage">
+      <span class="pl-spec tl">示意画面 // ${esc(plan.title)}</span>
+      ${size ? `<span class="pl-spec tr">${esc(size)}</span>` : ''}
+      <span class="pl-spec bl">${decided ? '线框示意 · 按这一版做' : '线框示意 · 选定后按它做'}</span>
+      <span class="pl-spec br">${total ? `${Math.round(total)} 秒 · ` : ''}${plan.shots.length} 镜</span>
+      <div class="pl-ring"></div>
+      <div class="pl-wire"><span class="w-base"></span><span class="w-body"></span><span class="w-scan"></span></div>
+      ${plan.stills?.length ? `<img class="pl-still" src="${fileUrl(plan.stills[0])}" alt="">` : ''}
+    </div>`}
+    <div class="pl-transport">
+      <span class="tc mono">00:00.0 / ${fmt(total)}</span>
+      <span class="pl-ctl" aria-hidden="true"><i>|◁</i><i>‹</i><b>▶</b><i>›</i><i>▷|</i></span>
+      <span class="pl-zoom" aria-hidden="true"></span>
+      <span class="pl-vol" aria-hidden="true">${ic('i-vol', 'ic')}</span>
+      <span class="pl-note">${wall ? '分镜墙 · 关键帧来自每一镜' : decided ? '已选定 · 关键帧会出现在这里' : '选定之前不会渲任何东西'}</span>
+    </div>
+    <div class="pl-tracks">
+      ${ruler}
+      ${lane('pic', '画面', plan.shots.map((shot, i) => `<span class="${i === 0 ? 'on' : ''}" style="flex:${Number(shot.seconds) || 1}" title="${esc(shot.say ? `${shot.title}:${shot.say}` : shot.title)}"><b>镜头 ${esc(shot.id ?? String(i + 1).padStart(2, '0'))}</b><i>${esc(shot.title)}</i></span>`).join(''))}
+      ${lane('sub', '字幕', plan.subtitles?.length ? plan.subtitles.map((line) => `<span style="flex:1" title="${esc(line)}">${esc(line)}</span>`).join('') : '<span class="empty" style="flex:1">这一版不加字幕</span>')}
+      ${lane('vox', '旁白', plan.voice?.length ? plan.voice.map((line) => `<span style="flex:1" title="${esc(line)}">${esc(line)}</span>`).join('') : '<span class="empty" style="flex:1">这一版没有旁白</span>')}
+      ${lane('mus', '音乐', plan.music ? `<span style="flex:1" title="${esc(plan.music)}">${esc(plan.music)}</span>` : '<span class="empty" style="flex:1">配乐还没定</span>')}
+    </div>`
+}
+
+/** 主区该显示哪一版:待定的提案优先,其次是用户已选的决定 */
+function renderDecisionView(view) {
+  if (view.styles) return renderStyleOptions(view)
+  if (view.plan) return renderPlans({}, { decided: true, plan: view.plan, style: view.style })
+  if (view.style) return renderStylePage(view.style)
+  return renderPlans(view)
+}
+
+/** 切换版本:待定提案只换预览,不改决定 */
+function pickPlan(index) {
+  S.planIndex = index
+  const pause = S.streaming ? S.livePause : S.state?.pending
+  if (!pause) return
+  if (pause.styles?.length) renderStyleOptions(pause)
+  else if (pause.plans?.length) renderPlans(pause)
+  renderChat()
+}
+
+function renderChat() {
+  const st = scopeState()
+  const box = $('msgs')
+  const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 120
+  const items = [...(st?.conversation ?? []), ...S.live]
+  const groups = chatGroups(items)
+  const pause = S.streaming ? S.livePause : st?.pending
+  // 确认卡、报错、这一轮的状态都接在最后一组 agent 消息里:不再多长一个空头像
+  const appendToAgent = (html) => {
+    const last = groups[groups.length - 1]
+    if (last?.kind === 'agent') last.extras.push(html)
+    else groups.push({ kind: 'agent', items: [], extras: [html] })
+  }
+  if (pause?.plans?.length || pause?.styles?.length) appendToAgent(`${planCardsHtml(pause)}${planAskHtml(pause)}`)
+  else if (pause) appendToAgent(askCardHtml(pause))
+  // 新开的片子不跳过去:在这一层的对话里留一张卡,人点了才切
+  if (S.pendingFilm && !S.streaming && !S.home) appendToAgent(filmHandoffHtml(S.pendingFilm))
+  if (S.liveError) appendToAgent(`<div class="errbox">${esc(S.liveError)}</div>`)
+  if (S.streaming) appendToAgent(typingHtml())
+  box.innerHTML = groups.length ? groups.map(chatGroupHtml).join('') : chatEmptyHtml(st)
+  // 草稿提示与顶栏胶囊同源:进行中、等你答复、工作区未落盘(布尔 draft)时都不算"改到一半没合并"。
+  // 早先只判断 st?.draft,暂停等答复时会误报"没有合并进片子",工作区页还会把布尔值当对象用,标签变成 undefined。
+  const draft = S.scope === 'film' && st?.draft && typeof st.draft === 'object' ? st.draft : null
+  if (draft && !st.busy && !st.pending && !S.streaming) {
+    box.insertAdjacentHTML('afterbegin', `<div class="notice">上一轮「${esc(draft.label)}」改到一半,还停在草稿里,没有合并进片子。撤销会整轮丢掉。</div>`)
+  }
+  if (nearBottom || S.streaming) box.scrollTop = box.scrollHeight
+  if (S.streaming) startChatClock()
+  else stopChatClock()
+  const live = $('live')
+  live.hidden = !(S.streaming || st?.pending)
+  if (!live.hidden) {
+    live.classList.toggle('wait', !S.streaming)
+    live.querySelector('span').textContent = S.streaming ? '执行中' : '待你确认'
+  }
+  const where = S.scope === 'workspace' ? '工作区' : '这部片子'
+  $('chatSub').textContent = st?.title ? `${st.title} · ${where}` : S.scope === 'workspace' ? '工作区对话' : '你的导演搭子'
+  renderComposer()
+}
+
+// ───────── 输入框:跟着内容长高、发送按钮状态、模型选择 ─────────
+/** 输入框跟着内容长高,到上限就自己滚动;没内容或没配模型时发送按钮是灰的 */
+function syncDraft() {
+  const box = $('draft')
+  if (!box) return
+  box.style.height = 'auto'
+  box.style.height = `${Math.min(box.scrollHeight, 168)}px`
+  const send = $('send')
+  if (send) send.disabled = !S.library?.llm || box.value.trim() === ''
+}
+
+/** 模型列表:接口列出来的 + 现在用的;读不到就只留现在用的,菜单里可以直接输入 */
+const models = { list: [], current: '', reason: '', loaded: false, loading: false, failed: false }
+
+async function loadModels(force = false) {
+  if (models.loading || (models.loaded && !models.failed && !force)) return
+  models.loading = true
+  try {
+    const data = await api('/api/models')
+    models.list = Array.isArray(data.models) ? data.models : []
+    models.current = data.current ?? ''
+    models.reason = data.reason ?? ''
+    models.failed = false
+  } catch (error) {
+    models.list = []
+    models.reason = /没有这个地址/.test(error.message) ? '这台工作台还没有模型列表接口:重启工作台后再试。' : `读不到模型列表:${error.message}`
+    models.failed = true
+  } finally {
+    models.loaded = true
+    models.loading = false
+    renderModelPicker()
+  }
+}
+
+function renderModelPicker() {
+  const pick = $('modelPick')
+  if (!pick) return
+  const ready = Boolean(S.library?.llm)
+  pick.hidden = !ready
+  if (!ready) return closeModelMenu()
+  const button = $('modelBtn')
+  $('modelName').textContent = models.current || '模型'
+  button.title = models.current ? `当前模型:${models.current}(点一下切换)` : '选择模型'
+  button.disabled = Boolean(S.streaming)
+  if (!models.loaded) void loadModels()
+  if (!$('modelMenu').hidden) renderModelList()
+}
+
+function renderModelList() {
+  const list = $('modelList')
+  const typed = $('modelFilter').value.trim()
+  const filter = typed.toLowerCase()
+  const all = models.list.length ? models.list : models.current ? [models.current] : []
+  const shown = filter ? all.filter((id) => id.toLowerCase().includes(filter)) : all
+  list.replaceChildren()
+  for (const id of shown) {
+    const item = document.createElement('button')
+    item.type = 'button'
+    item.className = `model-item${id === models.current ? ' on' : ''}`
+    item.setAttribute('role', 'option')
+    item.textContent = id
+    if (id === models.current) item.insertAdjacentHTML('beforeend', ic('i-check'))
+    item.onclick = () => void chooseModel(id)
+    list.append(item)
+  }
+  const lines = []
+  if (typed && !all.some((id) => id.toLowerCase() === filter)) lines.push(`回车用「${typed}」`)
+  // 只说一件事:接口自己给的原因优先;读不到列表时不再补一句"接口没有列出模型"
+  if (models.reason) lines.push(models.reason)
+  else if (!all.length) lines.push('还没有配置模型:先在「设置」里填接口地址、密钥与模型名。')
+  const note = $('modelNote')
+  note.textContent = lines.join(' · ')
+  note.hidden = lines.length === 0
+}
+
+function toggleModelMenu(open) {
+  const menu = $('modelMenu')
+  const next = open ?? menu.hidden
+  menu.hidden = !next
+  $('modelBtn').setAttribute('aria-expanded', String(next))
+  if (!next) return
+  const filter = $('modelFilter')
+  filter.value = ''
+  renderModelList()
+  void loadModels(true)
+  filter.focus()
+}
+
+function closeModelMenu() {
+  const menu = $('modelMenu')
+  if (!menu || menu.hidden) return
+  menu.hidden = true
+  $('modelBtn').setAttribute('aria-expanded', 'false')
+}
+
+async function chooseModel(model) {
+  const wanted = model.trim()
+  closeModelMenu()
+  if (!wanted || wanted === models.current) return
+  try {
+    const result = await api('/api/model', { model: wanted })
+    models.current = result.model ?? wanted
+    if (!models.list.includes(models.current)) models.list = [...models.list, models.current]
+    toast(`已切到 ${models.current}${result.persisted ? '' : '(只在这一启动内有效)'}`)
+    // 服务端把会话重建了:列表、状态与事件订阅都重来一遍
+    await refresh()
+    void attach()
+    renderAll()
+  } catch (error) {
+    toast(`没有换成:${error.message}`)
+  }
+}
+
+function renderComposer() {
+  const row = $('refRow')
+  row.replaceChildren()
+  if (S.targets.length > 0) {
+    const label = document.createElement('span')
+    label.className = 'ref-label'
+    label.innerHTML = `${ic('i-frame')}返修位置`
+    row.append(label)
+    for (const target of S.targets) {
+      const sub = targetSub(target)
+      const name = `${targetLabel(target)}${sub ? ` ${sub}` : ''}`
+      const chip = document.createElement('span')
+      chip.className = 'refchip'
+      // 点这一处本身:补写或改写它的意见
+      const edit = document.createElement('button')
+      edit.type = 'button'
+      edit.className = 'ref-edit'
+      edit.title = target.note ? `意见:${target.note}(点一下改写)` : '点一下补写这一处的意见'
+      edit.setAttribute('aria-label', `${target.note ? '改写' : '补写'}返修位置 ${name} 的意见`)
+      edit.innerHTML = `${ic(targetIcon(target))}<b>${esc(targetLabel(target))}</b>${sub ? `<small>${esc(sub)}</small>` : ''}${target.note ? `<em>${esc(target.note)}</em>` : ''}`
+      edit.onclick = () => askTargetNote(target)
+      // 悬停/聚焦:看这一处的画面和你写的意见
+      edit.onmouseenter = edit.onfocus = () => showTargetTip(edit, target)
+      edit.onmouseleave = edit.onblur = hideTargetTip
+      // 只有 × 才是移除:免得想补写意见时把这一处弄丢了
+      const x = document.createElement('button')
+      x.type = 'button'
+      x.className = 'ref-x'
+      x.title = '移除这个返修位置'
+      x.setAttribute('aria-label', `移除返修位置 ${name}`)
+      x.innerHTML = ic('i-x')
+      x.onclick = () => removeTarget(targetKey(target))
+      chip.append(edit, x)
+      row.append(chip)
+    }
+  }
+  const hasTargets = S.targets.length > 0
+  if ($('selinfo')) $('selinfo').textContent = hasTargets ? `已选 ${S.targets.length} 处返修位置 · 继续选或直接写意见` : S.markMode ? '返修态:拖选时间段 · 点镜头 · 拖框选画面局部 · 点「钉帧」' : '点「标记返修」后才能选要改的地方'
+  const ready = Boolean(S.library?.llm)
+  const st = scopeState()
+  let placeholder = st?.pending ? '回答它,或说说你的想法…' : S.scope === 'workspace' ? '说说这个工作区:做什么、给谁看…' : '说说你想怎么改…'
+  if (hasTargets) placeholder = '说说这几处要改成什么…'
+  $('draft').placeholder = ready ? placeholder : '没有配置模型,只能浏览'
+  $('send').hidden = S.streaming
+  $('stop').hidden = !S.streaming
+  // 撤销与重渲只属于片子;用不上就整行收起来,不在输入框上方留一颗灰按钮
+  const canUndo = !S.streaming && S.scope !== 'workspace' && Boolean(S.state && (S.state.draft || S.state.snapshots?.length))
+  const canRerender = !S.streaming && S.scope !== 'workspace' && allClips().length > 0
+  $('chipUndo').hidden = !canUndo
+  $('rerender').hidden = !canRerender
+  $('chatActs').hidden = !canUndo && !canRerender
+  if (!canUndo) closeUndoAsk()
+  renderCropMarks()
+  syncDraft()
+  renderModelPicker()
+}
+
+async function send(options = {}) {
+  const text = $('draft').value.trim()
+  if (!text) return toast(S.targets.length ? '先写一句修改意见,再发给 agent' : '先说说你想改什么')
+  if (S.streaming) return toast('这一轮还在进行;等它结束,或者先撤销')
+  if (!S.library?.llm) return toast('没有配置模型:点左下角「设置」把模型配好,保存后立刻生效')
+  // 草稿工作区:第一句话才真正建它(连按两下回车只建一次)
+  if (!S.workspace) {
+    if (S.sending) return
+    S.sending = true
+    try {
+      await ensureWorkspace()
+    } catch (error) {
+      S.sending = false
+      return toast(`没能建工作区:${error.message}`)
+    }
+    S.sending = false
+  }
+  const targets = S.targets.slice()
+  const message = messageWithTargets(text)
+  $('draft').value = ''
+  S.targets = []
+  S.live = [{ kind: 'user', text, targets }]
+  S.livePause = null
+  S.liveError = null
+  S.echo = true
+  renderComposer()
+  renderTimeline()
+  renderChat()
+  void run(scopeState()?.pending ? 'answer' : 'agent', { message, autopilot: autopilotOn(), ...(options.handoff === true ? { handoff: true } : {}) })
+}
+
+/** 托管开关:界面上勾了就整轮替用户答复(提问、候选选择、门禁) */
+function autopilotOn() {
+  return $('autopilot')?.checked === true
+}
+
+/** 开关跟着服务端记住的状态走:刷新页面、换片子、另一个标签页改了都能对上 */
+function syncAutopilot(state) {
+  const box = $('autopilot')
+  if (box && typeof state?.autopilot === 'boolean') box.checked = state.autopilot
+}
+
+// ───────── 事件订阅 ─────────
+/** 不再看这部片子的事件(换片子、回首页) */
+function unsubscribe() {
+  S.es?.close()
+  S.es = null
+  S.lastId = 0
+}
+
+/**
+ * 订阅这部片子的事件,连上(收到响应头)才算订阅建立;几秒连不上(中间有代理把请求吊着)就按没连上算,
+ * 连接对象留着,迟些连上了照样收事件。断线后浏览器会带着 Last-Event-ID 自己重连,服务端只补发漏掉的那一段;
+ * 这里重开订阅时也带上已收到的序号,免得这一轮重画一遍。
+ */
+function subscribe() {
+  S.es?.close()
+  return new Promise((done, reject) => {
+    const es = new EventSource(S.lastId ? `${scopePath('events')}?after=${S.lastId}` : scopePath('events'))
+    let opened = false
+    const timer = setTimeout(() => reject(new Error('事件流没有连上')), 5000)
+    es.onopen = () => {
+      opened = true
+      clearTimeout(timer)
+      done()
+    }
+    es.onerror = () => {
+      if (!opened) {
+        clearTimeout(timer)
+        reject(new Error('连不上事件流'))
+      } else if (S.streaming) void reconnect()
+    }
+    es.onmessage = (message) => {
+      S.lastId = Number(message.lastEventId) || S.lastId
+      handleEvent(JSON.parse(message.data))
+    }
+    S.es = es
+  })
+}
+
+/** 读一次状态:几秒没回音(中间有代理把请求吊着)就当没读到 */
+function probeState() {
+  return Promise.race([api(scopePath()), new Promise((_done, reject) => setTimeout(() => reject(new Error('状态接口没有回音')), 5000))])
+}
+
+/** 联系不上工作台:在对话栏里如实说一声,别让界面看起来一切正常 */
+function setOffline(offline) {
+  if (S.offline === offline) return
+  S.offline = offline
+  renderComposer()
+}
+
+/**
+ * 订阅断了。浏览器在重连的就等它;彻底断掉的(比如工作台重启过)重开订阅。
+ * 接着对一下这一轮还有没有下文:序号对不上、也不在进行,就是这一轮已经结束而收尾的事件补不回来了。
+ * 联系不上工作台时不急着收尾:它回来以后漏掉的事件按序号补发,这一轮接着看。
+ */
+async function reconnect() {
+  // 浏览器每重试一次就进来一回:同时只跑一轮检查
+  if (!S.streaming || S.checking) return
+  S.checking = true
+  try {
+    if (S.es?.readyState === EventSource.CLOSED) await subscribe()
+    const state = await probeState()
+    setOffline(false)
+    // 还在进行,或者收尾的事件还没送到(重连时会补发):接着等
+    if (state.busy || state.seq > S.lastId) return
+    await finishRound()
+    toast('连接断过,这一轮按落盘的状态收尾')
+  } catch {
+    setOffline(true)
+    setTimeout(() => void reconnect(), 2000)
+  } finally {
+    S.checking = false
+  }
+}
+
+/** 打开一部片子:订阅它的事件;刷新页面时一轮还在进行,就从这一轮的开头跟着看 */
+async function attach() {
+  // 草稿工作区还没落盘:没有事件可订阅
+  if (!S.workspace) return
+  // 这一轮不是用户在这个页面发起的:别把它的结果(比如新开的片子)当成自己的
+  S.ownRound = false
+  const st = scopeState()
+  if (st?.busy && !S.streaming) {
+    S.streaming = true
+    S.roundStart ??= Date.now()
+    renderChat()
+    renderSidebar()
+  }
+  try {
+    await subscribe()
+    await reconnect()
+  } catch (error) {
+    toast(error.message)
+  }
+}
+
+/** 一轮结束:草稿在这一刻合并(或留着),状态接口读到的才是现在的样子 */
+async function finishRound() {
+  if (!S.streaming) return
+  S.streaming = false
+  S.livePause = null
+  S.echo = false
+  await refresh()
+  S.live = []
+  S.inflight = null
+  S.roundStart = null
+  S.liveError = null
+  renderAll()
+}
+
+/** 收尾之后的提示:叫停的说清楚改动在哪,出错的把错因亮出来;新开的片子只留一句,不跳过去 */
+async function endRound(event) {
+  // 正常收尾才把「开工」递过去;出错或中途提问时先停在原地,别抢着往下走
+  S.pendingFilmKickoff = Boolean(S.pendingFilm) && event.type === 'done' && event.status !== 'aborted'
+  await finishRound()
+  if (event.type === 'done' && event.status === 'aborted') toast('已停下:做完的改动留在草稿里,没有合并进片子')
+  else if (event.type === 'error') toast(`这一轮出错了:${event.message}`)
+  else if (S.pendingFilm && S.ownRound && !S.home) toast(`《${filmLabel(S.pendingFilm)}》已开好:这段对话还在这里,进去做就点对话里的「去…」`)
+}
+
+/** 第一句话定下的名字:片名(与工作区名)立刻跟上,不用等这一轮结束 */
+function applyTitle(event) {
+  if (S.state) S.state.title = event.title
+  const entry = S.library?.workspaces.find((item) => item.name === S.workspace)
+  const film = entry?.films.find((item) => item.name === S.film)
+  if (film) film.title = event.title
+  if (event.workspaceTitle) {
+    if (entry) entry.title = event.workspaceTitle
+    if (S.state?.workspace) S.state.workspace.title = event.workspaceTitle
+    if (S.wstate) S.wstate.title = event.workspaceTitle
+  }
+  renderTop()
+  renderSidebar()
+  // 对话栏标题也带片名:不跟着刷会一直停在旧名字上
+  renderChat()
+}
+
+function handleEvent(event) {
+  // 每轮收尾前的用量:不占对话,也不算一轮的开始;这一行跟着对话走,由状态接口按轮带回来
+  if (event.type === 'usage') return
+  // 空闲时收到事件:别的标签页开了一轮,从这一条开始跟着看(收尾事件不在任何一轮里,不用管)
+  if (!S.streaming) {
+    if (event.type === 'done' || event.type === 'error' || event.type === 'title') {
+      if (event.type === 'title') applyTitle(event)
+      return
+    }
+    S.streaming = true
+    S.live = []
+    S.inflight = null
+    S.roundStart = Date.now()
+    S.livePause = null
+    S.liveError = null
+    S.echo = false
+    // 别处开的一轮:侧栏这一部也立刻改成「进行中」
+    renderSidebar()
+  }
+  // 在途的一步:开工时记下,任何别的结果回来(模型回话、工具结果、挂起、收尾)就清掉
+  if (event.type === 'thinking') S.inflight = { kind: 'model', at: Date.now() }
+  else if (event.type === 'tool_start') S.inflight = { kind: 'tool', name: event.name, at: Date.now() }
+  else S.inflight = null
+  if (event.type === 'user') {
+    if (S.echo) S.echo = false
+    else S.live.push({ kind: 'user', text: event.text })
+  } else if (event.type === 'assistant') {
+    const last = S.live[S.live.length - 1]
+    if (last?.kind === 'agent') last.text += event.text
+    else S.live.push({ kind: 'agent', text: event.text, tools: [] })
+  } else if (event.type === 'tool') {
+    const last = S.live[S.live.length - 1]
+    if (last?.kind === 'agent') {
+      last.tools = last.tools ?? []
+      last.tools.push({ name: event.name, args: event.args, ok: event.ok, note: event.note ?? null, images: event.images ?? [] })
+    }
+    // 工具事件带着按实物算的进度:这一步做完没做完,不用等轮次结束
+    if (event.progress) S.progress = event.progress
+  } else if (event.type === 'pause') {
+    S.livePause = event.pause
+    // 新的一问:上一张卡上勾的东西不算数
+    askPicked.clear()
+  } else if (event.type === 'auto') {
+    // 托管替用户答复:对话里明示,免得事后看不出这个决定不是自己做的
+    const stage = event.pause?.stage
+    const label = event.pause?.kind === 'approval' ? `自动批准 · ${STAGE[stage] ?? stage ?? '确认'}` : event.pause?.kind === 'options' ? `自动选${event.pause.subject === 'style' ? '风格' : '方案'}` : '自动答复'
+    S.live.push({ kind: 'auto', text: event.text, label })
+  } else if (event.type === 'film') S.pendingFilm = event.film
+  else if (event.type === 'title') applyTitle(event)
+  else if (event.type === 'done') {
+    // 收尾的文字(交付说明,或不合规的提醒)接在最后一段话后面
+    const last = S.live[S.live.length - 1]
+    if (event.text) {
+      if (last?.kind === 'agent') last.text += `${last.text ? '\n\n' : ''}${event.text}`
+      else S.live.push({ kind: 'agent', text: event.text, tools: [] })
+    }
+  } else if (event.type === 'error') S.liveError = event.message
+  updateMake()
+  // 进度面板只在真的动手后才出现:这一轮第一次产出东西时补上,之后交给 updateMake 增量更新;
+  // 起手页同时让开,别让例子盖在进度下面
+  if (event.type === 'tool' && $('overlay').hidden && productionStarted()) {
+    renderOverlay()
+    renderStart()
+  }
+  if (event.type === 'pause') {
+    // 确认卡浮到画面上;给的是候选方案时,主区整块换成版本页
+    renderOverlay()
+    if (event.pause?.plans?.length && S.scope === 'film' && !S.home) updateScreen()
+  }
+  renderChat()
+  if (event.type === 'pause' || event.type === 'done' || event.type === 'error') void endRound(event)
+}
+
+/** 一轮对话:先订阅事件,再开工;进展一条条来,断线重连也不丢 */
+async function run(action, body) {
+  S.streaming = true
+  S.ownRound = true
+  S.roundStart = Date.now()
+  S.offline = false
+  // 又开始了一轮:上一轮那张「新片子开好了」先收起,这一轮真开了片会重新给
+  S.pendingFilm = null
+  S.pendingFilmKickoff = false
+  // 新的一轮从落盘的进度出发,这一轮的工具事件再一路刷新
+  S.progress = S.state?.progress ?? null
+  renderChat()
+  renderStart()
+  renderOverlay()
+  // 列表里这一部立刻改回「进行中」:上一问的「待你确认」不能挂到这一轮上
+  renderSidebar()
+  const messages = $('msgs')
+  messages.scrollTop = messages.scrollHeight
+  try {
+    await subscribe()
+    await api(scopePath(action), body)
+  } catch (error) {
+    // 没能开工(或者开工后连接就断了):这一轮的进展走事件,这里只收拾界面
+    toast(`这一轮没有开始:${error.message}`)
+    S.live = []
+    S.liveError = null
+    await finishRound()
+    renderChat()
+  }
+}
+
+const stopRound = async () => {
+  try {
+    await api(scopePath('stop'), {})
+    toast('正在停下:做完的改动会留在草稿里')
+  } catch (error) {
+    toast(error.message)
+  }
+}
+$('stop').onclick = stopRound
+
+const answer = (text, choice) => {
+  if (S.streaming) return toast('这一轮还在进行')
+  S.live = [{ kind: 'user', text }]
+  S.echo = true
+  renderChat()
+  void run('answer', { message: text, autopilot: autopilotOn(), ...(choice ? { choice } : {}) })
+}
+document.addEventListener('click', (event) => {
+  // 进度卡收起 / 展开:收起后只留角上的一圈进度
+  if (event.target.closest('[data-make-toggle]')) {
+    S.makeCollapsed = !S.makeCollapsed
+    renderOverlay()
+    return
+  }
+  // 进度卡上的「停下」与输入框上的「停下」是同一个动作
+  if (event.target.closest('[data-stop]')) return void stopRound()
+  // 方案版本:主区顶部与对话栏里的方案卡都能切
+  const plan = event.target.closest('[data-plan]')
+  if (plan) return pickPlan(Number(plan.dataset.plan))
+  // 候选可以多选:点一下只是勾上/取消,两处卡片同步
+  const pick = event.target.closest('[data-pick]')
+  if (pick) {
+    const value = pick.dataset.pick
+    if (askPicked.has(value)) askPicked.delete(value)
+    else askPicked.add(value)
+    for (const node of document.querySelectorAll('[data-pick]')) {
+      if (node.dataset.pick !== value) continue
+      node.classList.toggle('on', askPicked.has(value))
+      node.setAttribute('aria-pressed', String(askPicked.has(value)))
+    }
+    for (const node of document.querySelectorAll('[data-confirm]')) node.textContent = `确认${askPicked.size ? `(${askPicked.size})` : ''}`
+    return
+  }
+  const confirm = event.target.closest('[data-confirm]')
+  if (confirm && !confirm.closest('.answered')) {
+    if (askPicked.size === 0) return toast('先勾选要选的,再点确认')
+    for (const card of document.querySelectorAll('.qcard')) card.classList.add('answered')
+    const text = [...askPicked].join('；')
+    askPicked.clear()
+    return answer(text)
+  }
+  // 新片卡片:人点了才进去;交接的第一句话随这次点击发过去(正常收尾的那一轮才发)
+  const enter = event.target.closest('[data-open-film]')
+  if (enter) {
+    const name = enter.dataset.openFilm
+    const kickoff = S.pendingFilmKickoff
+    S.pendingFilm = null
+    S.pendingFilmKickoff = false
+    return void open(S.workspace, name, { kickoff }).catch((error) => toast(error.message))
+  }
+  // 确认卡:画面浮层与对话栏里各有一份,点了哪份都算答复;同一轮只答一次
+  const button = event.target.closest('[data-answer], [data-type]')
+  if (button && !button.closest('.answered')) {
+    for (const card of document.querySelectorAll('.qcard')) card.classList.add('answered')
+    askPicked.clear()
+    if (button.dataset.answer !== undefined) answer(button.dataset.answer, button.dataset.choice)
+    else {
+      $('draft').value = button.dataset.type ? `${button.dataset.type}:` : ''
+      $('draft').focus()
+    }
+  }
+  const more = event.target.closest('.tmore')
+  if (more) {
+    more.remove()
+    for (const line of more.parentElement.querySelectorAll('.tline.extra')) line.hidden = false
+  }
+  const image = event.target.closest('.thumbs img')
+  if (image) lightbox(image.src)
+})
+$('send').onclick = send
+for (const chip of document.querySelectorAll('.chip[data-say]')) chip.onclick = () => (($('draft').value = chip.dataset.say), send())
+
+const closeUndoAsk = () => {
+  $('undoAsk').hidden = true
+  $('undoAsk').replaceChildren()
+}
+
+$('chipUndo').onclick = () => {
+  // 一轮进行中不让撤销:草稿丢掉后,agent 后面的写入会直接落进片子
+  if (!S.state || S.streaming) return toast(S.streaming ? '这一轮还在进行,等它结束再撤销' : '先选一部片子')
+  if (!$('undoAsk').hidden) return closeUndoAsk()
+  const draft = S.state.draft
+  const label = draft ? `返修「${draft.label}」` : `「${S.state.snapshots?.at(-1)?.label ?? '上一轮'}」`
+  $('undoAsk').innerHTML = `${ic('i-undo')}<span>${draft ? `丢掉返修 ${esc(label)} 的草稿?没合并的改动会消失。` : `撤销 ${esc(label)} 这一轮?`}</span><button class="btn btn-dark" id="undoYes">${draft ? '丢掉草稿' : '确认撤销'}</button><button class="foot-btn" id="undoNo">取消</button>`
+  $('undoAsk').hidden = false
+  $('undoYes').onclick = async () => {
+    closeUndoAsk()
+    try {
+      S.state = (await api(statePath('undo'), {})).state
+      S.targets = []
+      // 撤销改了这一部在列表里的成片/时态:侧栏也要一起重读
+      try {
+        await loadLibrary()
+      } catch {
+        // 撤销已经成功,列表刷新失败不改变结果
+      }
+      renderAll()
+      toast('已撤销')
+    } catch (error) {
+      toast(error.message)
+    }
+  }
+  $('undoNo').onclick = closeUndoAsk
+  $('undoYes').focus()
+}
+
+$('rerender').onclick = async () => {
+  const button = $('rerender')
+  button.disabled = true
+  button.querySelector('span').textContent = '渲染中…'
+  try {
+    const result = await api(statePath('render'), {})
+    S.state = result.state
+    renderAll()
+    // 出片时自动把响度调到目标;提了增益就告诉用户(体检里的响度因此达标)
+    const loudness = result.loudness?.applied ? ` · 响度 ${result.loudness.before.toFixed(1)} → ${result.loudness.after.toFixed(1)} LUFS` : ''
+    const findings = (result.report?.findings ?? []).filter((finding) => finding.level !== 'info')
+    toast(`已重渲:${result.mode === 'segments' ? `分 ${result.segments} 段,复用 ${result.reused}、重渲 ${result.rendered}` : '整片'}${loudness}${findings.length ? `\n${findings.map((finding) => `[${finding.level}] ${finding.message}`).join('\n')}` : ''}`)
+  } catch (error) {
+    toast(error.message)
+  } finally {
+    button.disabled = false
+    button.querySelector('span').textContent = '重新渲染'
+    renderComposer()
+  }
+}
+
+// ───────── 启动 ─────────
+;(async () => {
+  initScreen()
+  initStart()
+  initHome()
+  initWorkspace()
+  initOverview()
+  const saved = JSON.parse(localStorage.getItem('motionshot.selection') || 'null') ?? {}
+  // 有上次的落点:先摆一个「正在打开」,别让空舞台先画出来(看着像播放器闪一下)
+  if (saved.workspace) {
+    $('stageLoadingText').textContent = saved.film ? '正在打开片子…' : '正在打开工作区…'
+    $('stageLoading').hidden = false
+  }
+  try {
+    await loadLibrary()
+  } catch (error) {
+    toast(`连不上工作台:${error.message}`)
+    renderAll()
+    return
+  }
+  // 案例在服务端(带示例片与封面);读不到就退回内置灵感
+  await loadCases()
+  // 有上次打开的工作区就接着做:记得是哪部片子就回到那部,否则落在工作区页
+  const target = S.library.workspaces.find((workspace) => workspace.name === saved.workspace)
+  if (target) {
+    const film = target.films.some((item) => item.name === saved.film) ? saved.film : null
+    await (film ? open(target.name, film) : openWorkspace(target.name)).catch((error) => toast(error.message))
+  } else {
+    S.home = true
+    renderAll()
+  }
+})()
+
+

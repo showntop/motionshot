@@ -1,0 +1,10 @@
+{
+  // 全仓类型检查入口(pnpm typecheck)
+  "extends": "./tsconfig.base.json",
+  "include": [
+    "packages/*/src/**/*.ts",
+    "bench/**/*.ts",
+    "examples/**/*.ts",
+    "vitest.config.ts"
+  ]
+}

@@ -1,0 +1,31 @@
+{
+  "name": "@motionshot/studio",
+  "version": "0.2.0",
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "files": [
+    "src",
+    "!src/**/*.test.ts",
+    "web"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/showntop/motionshot.git",
+    "directory": "packages/studio"
+  },
+  "bugs": {
+    "url": "https://github.com/showntop/motionshot/issues"
+  },
+  "homepage": "https://github.com/showntop/motionshot#readme",
+  "dependencies": {
+    "@motionshot/agent": "workspace:*",
+    "@motionshot/capabilities": "workspace:*",
+    "@motionshot/protocol": "workspace:*",
+    "@motionshot/render": "workspace:*",
+    "@motionshot/review": "workspace:*",
+    "@motionshot/guides": "workspace:*"
+  }
+}

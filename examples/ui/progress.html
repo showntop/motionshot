@@ -1,0 +1,353 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>A+C 方案 demo · 制作中的舞台</title>
+<link rel="stylesheet" href="../../packages/studio/web/styles.css">
+<style>
+/* ─────────────────────────────────────────────────────────────
+   这份是 demo 专用样式,不参与工作台构建,也不会被工作台的静态服务发布出去。
+   目的:只把「A 分镜纸 + C 完整时间线」摆进真实的三栏壳子里,
+   好判断它跟现有风格是不是一套。确认后再并进 packages/studio/web 的 styles.css / app.js。
+   直接用浏览器打开这个文件看(样式表走相对路径指向工作台那份真实的 styles.css)。
+   ───────────────────────────────────────────────────────────── */
+
+/* 顶部开关 */
+.demo-bar { position: fixed; right: 14px; bottom: 14px; z-index: 200; display: flex; align-items: center; gap: 6px; padding: 6px; border-radius: 12px; background: color-mix(in srgb, var(--card) 92%, transparent); border: 1px solid var(--line-2); box-shadow: var(--shadow-pop); backdrop-filter: blur(14px); }
+.demo-bar b { padding: 0 4px; font-size: 11px; font-weight: 600; letter-spacing: .08em; color: var(--muted); }
+.demo-bar button { padding: 5px 11px; border-radius: 8px; font: inherit; font-size: 12px; color: var(--ink-2); background: transparent; border: 1px solid transparent; cursor: pointer; }
+.demo-bar button:hover { background: var(--card-2); color: var(--ink); }
+.demo-bar button.on { background: var(--accent-soft); border-color: var(--accent-line); color: var(--accent-ink); font-weight: 600; }
+
+/* 两个方案只显示一个 */
+body.mode-before #stageAfter, body.mode-before #stagePlayer,
+body.mode-after #stageBefore, body.mode-after #stagePlayer,
+body.mode-player #stageBefore, body.mode-player #stageAfter { display: none; }
+
+/* ── A:制作中把舞台变成一张等填的分镜纸 ── */
+/* 进度卡永远浮在舞台上:有画面时浮在画面之上,空片时浮在分镜纸之上,都不参与布局。
+   分镜纸只按卡片的实际高度让出底部(--dock-h 由脚本量出来),不改变卡片的定位方式。 */
+.start.canvas { overflow: hidden; }
+/* 空片时原规则会把浮层垂直居中(top:50% + translateY):这里改回贴底,卡片才是「浮在纸上」 */
+.stage:has(> .start.canvas) > .overlay.is-make:not(.is-mini) { top: auto; bottom: 12px; transform: none; }
+.start.canvas { display: flex; flex-direction: column; }
+.start.canvas .start-wrap { flex: 1 1 auto; max-width: 1120px; padding: 16px 20px 18px; gap: 0; }
+.start.canvas .start-head { display: none; }
+.start.canvas .start-body { flex: 1 1 auto; min-height: 0; }
+
+.cv { display: flex; flex-direction: column; gap: 12px; height: 100%; min-height: 0; padding-bottom: calc(var(--dock-h, 0px) + 12px); }
+.cv-head { flex: none; display: flex; align-items: center; gap: 10px; }
+.cv-kicker { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: var(--r-pill); background: var(--accent-soft); color: var(--accent-ink); font-size: 11px; font-weight: 600; letter-spacing: .1em; }
+.cv-kicker .ic { width: 13px; height: 13px; }
+.cv-note { margin-left: auto; font-size: 11.5px; color: var(--muted); }
+.cv-meta { flex: none; display: flex; align-items: baseline; gap: 10px; min-width: 0; padding: 0 2px; }
+.cv-title { font-family: var(--serif); font-size: 16px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cv-dim { flex: none; font-size: 11.5px; color: var(--muted); }
+.cv-count { margin-left: auto; }
+.cv-wall { flex: 1 1 auto; min-height: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); grid-auto-rows: minmax(96px, 1fr); gap: 10px; overflow: auto; overscroll-behavior: contain; }
+.cv-slot { position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; min-height: 0; margin: 0; padding: 8px; border-radius: 10px; overflow: hidden; background: var(--card); border: 1px dashed var(--line-2); color: var(--muted); }
+/* 深色下 panel 与 card 太接近,分镜格会糊成一片:用 card-2 抬起一档 */
+[data-theme="dark"] .cv-slot { background: var(--card-2); }
+.cv-slot.filled { border-style: solid; border-color: var(--line); }
+.cv-slot img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.cv-slot-ic { display: grid; place-items: center; }
+.cv-slot-ic .ic { width: 17px; height: 17px; }
+.cv-slot-hint { font-size: 10.5px; color: var(--muted); }
+.cv-slot.blank .cv-slot-ic { opacity: .8; }
+/* 空态只留一个淡淡的相机:序号与「待出关键帧」等镜头表定下来再露出来 */
+.cv-slot.blank .cv-num, .cv-slot.blank .cv-slot-hint { display: none; }
+.cv-slot.blank .cv-slot-hint { color: var(--faint); }
+.cv-num { position: absolute; left: 8px; top: 6px; font-family: var(--mono); font-size: 10.5px; font-weight: 600; color: var(--muted); }
+.cv-slot figcaption { position: absolute; left: 0; right: 0; bottom: 0; display: flex; align-items: baseline; gap: 6px; padding: 14px 9px 6px; font-size: 10.5px; color: #f0ece4; background: linear-gradient(180deg, transparent, rgb(0 0 0 / 58%)); }
+.cv-slot figcaption b { font-family: var(--mono); font-weight: 600; }
+@media (max-width: 980px) { .cv-wall { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
+/* ── C:最近在做改成可滚的完整时间线 ── */
+/* 有画面时画面是主角:日志只留最近两三条,别把播放器挡掉小半张 */
+.stage:has(> .screen:not([hidden])) .make-lines { max-height: 64px; }
+body.mode-after .make-lines, body.mode-player .make-lines { max-height: 96px; overflow: auto; overscroll-behavior: contain; -webkit-mask-image: linear-gradient(180deg, #000 calc(100% - 14px), transparent); mask-image: linear-gradient(180deg, #000 calc(100% - 14px), transparent); }
+/* 窗口矮的时候别让卡片把分镜纸挤没:先收日志,再收起产物计数。完整过程右栏对话里还有一份 */
+@media (max-height: 720px) {
+  body.mode-after .make-lines, body.mode-player .make-lines, .stage:has(> .screen:not([hidden])) .make-lines { max-height: 44px; }
+  #stageAfter .make-stats, #stagePlayer .make-stats { display: none; }
+}
+@media (max-height: 640px) {
+  #stageAfter .make-log, #stagePlayer .make-log { display: none; }
+}
+
+/* 有画面场景:深色画面铺满,模拟播放器 */
+#stagePlayer .screen { display: grid; place-items: center; }
+.fake-frame { display: flex; flex-direction: column; align-items: center; gap: 6px; color: rgb(255 255 255 / 40%); font-size: 13px; }
+.fake-frame small { font-size: 11.5px; color: rgb(255 255 255 / 24%); }
+
+/* demo 里补的文字,只为让右栏看着像那一轮真实对话 */
+.chat .m-agent .md { font-size: 12.5px; line-height: 1.7; color: var(--ink-2); }
+.chat .m-agent .md p + p { margin-top: 6px; }
+</style>
+</head>
+<body class="mode-after">
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-clap" viewBox="0 0 24 24"><path d="M4 10v8.5A1.5 1.5 0 0 0 5.5 20h13a1.5 1.5 0 0 0 1.5-1.5V10z" fill="#f29b3c" stroke="none"/><path d="M3.2 7.6 18.6 4l.8 3.8L4 11.4z" fill="#f29b3c" stroke="none"/><path d="m9.2 5.9 2.4 4.3M14.2 4.9l2.4 4.3" stroke="#17181b" stroke-width="1.6"/></symbol>
+  <symbol id="i-home" viewBox="0 0 24 24"><path d="M4 11.5 12 5l8 6.5V19a1 1 0 0 1-1 1h-4.5v-5.5h-5V20H5a1 1 0 0 1-1-1z"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3.5 7.5A1.5 1.5 0 0 1 5 6h4l2 2.5h8a1.5 1.5 0 0 1 1.5 1.5v7A1.5 1.5 0 0 1 19 18.5H5A1.5 1.5 0 0 1 3.5 17z"/></symbol>
+  <symbol id="i-box" viewBox="0 0 24 24"><path d="m12 3.5 8 4.3v8.4l-8 4.3-8-4.3V7.8zM4 7.8l8 4.3 8-4.3M12 12.1v8.4"/></symbol>
+  <symbol id="i-book" viewBox="0 0 24 24"><path d="M4 5.5A1.5 1.5 0 0 1 5.5 4H11v16H5.5A1.5 1.5 0 0 1 4 18.5zM20 5.5A1.5 1.5 0 0 0 18.5 4H13v16h5.5a1.5 1.5 0 0 0 1.5-1.5z"/></symbol>
+  <symbol id="i-gear" viewBox="0 0 24 24"><path d="M4 7h8M16 7h4M4 17h4M12 17h8"/><circle cx="14" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></symbol>
+  <symbol id="i-panel" viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="14" rx="2.5"/><path d="M14.5 5v14"/></symbol>
+  <symbol id="i-down" viewBox="0 0 24 24"><path d="m7 10 5 5 5-5"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5.5v13M5.5 12h13"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="m5.5 12.5 4 4 9-9"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5.5v13l10-6.5z"/></symbol>
+  <symbol id="i-image" viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="14" rx="2.5"/><circle cx="9" cy="10" r="1.3"/><path d="m5 17 4.5-4.5 3 3L16 12l4 4.5"/></symbol>
+  <symbol id="i-cam" viewBox="0 0 24 24"><rect x="3.5" y="7" width="17" height="12" rx="2.5"/><circle cx="12" cy="13" r="3.2"/><path d="M8.5 7l1.3-2h4.4l1.3 2"/></symbol>
+  <symbol id="i-up" viewBox="0 0 24 24"><path d="M12 19V6M6.5 11.5 12 6l5.5 5.5"/></symbol>
+  <symbol id="i-film" viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="14" rx="2"/><path d="M8 5v14M16 5v14M3.5 9.5H8M3.5 14.5H8M16 9.5h4.5M16 14.5h4.5"/></symbol>
+  <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="4" width="6" height="10.5" rx="3"/><path d="M6 11.5a6 6 0 0 0 12 0M12 17.5V20"/></symbol>
+  <symbol id="i-note" viewBox="0 0 24 24"><path d="M9 18V6.5l9-2v11.5M9 18a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0zM18 16a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0z"/></symbol>
+  <symbol id="i-more" viewBox="0 0 24 24"><circle cx="6" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="18" cy="12" r="1.4" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 3v2.2M12 18.8V21M3 12h2.2M18.8 12H21M5.6 5.6l1.6 1.6M16.8 16.8l1.6 1.6M18.4 5.6l-1.6 1.6M7.2 16.8l-1.6 1.6"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/></symbol>
+  <symbol id="i-chat" viewBox="0 0 24 24"><path d="M4.5 6.5A1.5 1.5 0 0 1 6 5h12a1.5 1.5 0 0 1 1.5 1.5v8A1.5 1.5 0 0 1 18 16h-8.5L5 19.5z"/></symbol>
+  <symbol id="mascot" viewBox="0 0 40 40"><path d="M6 15.5 30 9.5l2.3 8.2-24 6z" fill="#f29b3c" stroke="none"/><path d="m12.5 13.9 3.6 7.8M20.4 12l3.6 7.8" stroke="#17181b" stroke-width="1.6"/><rect x="5" y="22" width="28" height="12.5" rx="4" fill="#ece7df" stroke="none"/><circle cx="14" cy="28" r="1.6" fill="#17181b" stroke="none"/><circle cx="24" cy="28" r="1.6" fill="#17181b" stroke="none"/><path d="M15.5 32c1.6 1.3 4.4 1.3 6 0" fill="none" stroke="#17181b" stroke-width="1.4" stroke-linecap="round"/></symbol>
+</svg>
+
+<div class="app">
+  <aside class="sidebar">
+    <div class="brand">
+      <button class="brand-home"><span class="logo"><svg><use href="#i-clap"/></svg></span><b>Motionshot</b></button>
+      <button class="sb-toggle" aria-label="收起侧栏"><svg class="ic"><use href="#i-panel"/></svg></button>
+    </div>
+    <button class="sb-home"><svg class="ic"><use href="#i-home"/></svg><span>首页</span></button>
+    <div class="sb-body">
+      <div class="sb-label"><span>工作区</span><button aria-label="新建工作区"><svg class="ic ic-sm"><use href="#i-plus"/></svg></button></div>
+      <nav class="wslist">
+        <button class="wsitem"><span class="wsthumb ph"><svg class="ic"><use href="#i-folder"/></svg></span><span class="wscopy"><b>默认工作区</b><small>6 部片子</small></span></button>
+        <button class="wsitem"><span class="wsthumb ph"><svg class="ic"><use href="#i-folder"/></svg></span><span class="wscopy"><b>lemo-check</b><small>1 部片子</small></span></button>
+        <button class="wsitem"><span class="wsthumb ph"><svg class="ic"><use href="#i-folder"/></svg></span><span class="wscopy"><b>代码即世界</b><small>4 部片子</small></span></button>
+        <button class="wsitem active"><span class="wsthumb ph"><svg class="ic"><use href="#i-folder"/></svg></span><span class="wscopy"><b>Motion Labs 实验田地</b><small>1 部片子</small></span></button>
+        <button class="wsfilm active"><i class="busy"></i><span>41 个 sorry:AI 数学暗战</span><small>进行中</small></button>
+        <button class="wsfilm add"><svg class="ic ic-sm"><use href="#i-plus"/></svg><span>加一部片子</span></button>
+      </nav>
+    </div>
+    <nav class="sb-nav">
+      <button class="snav"><svg class="ic"><use href="#i-box"/></svg><span>素材</span></button>
+      <button class="snav"><svg class="ic"><use href="#i-book"/></svg><span>指南</span></button>
+      <button class="snav"><svg class="ic"><use href="#i-gear"/></svg><span>设置</span></button>
+    </nav>
+    <div class="sb-user"><span class="avatar">我</span><span class="muted">模型已连接</span></div>
+  </aside>
+
+  <header class="topbar">
+    <div class="ws-head">
+      <b>Motion Labs 实验田地</b>
+      <span class="ws-sep"></span>
+      <b>41 个 sorry:AI 数学暗战</b>
+      <small>41 个 sorry:AI 数学暗战 · 这部片子</small>
+    </div>
+    <button class="tbtn" aria-label="更多"><svg class="ic"><use href="#i-more"/></svg></button>
+    <div class="top-right">
+      <span class="savepill"><i></i><span>已落盘 23:58</span></span>
+      <button class="tbtn" aria-label="切换主题" onclick="toggleTheme()"><svg class="ic"><use href="#i-sun"/></svg></button>
+      <button class="tbtn" aria-label="对话栏"><svg class="ic"><use href="#i-panel"/></svg></button>
+    </div>
+  </header>
+
+  <main class="center">
+
+    <!-- ── 改前:舞台是一片底色,进度卡居中飘着 ── -->
+    <section class="stage" id="stageBefore">
+      <section class="start away">
+        <div class="start-wrap">
+          <header class="start-head"><h1>从一个例子开始</h1></header>
+          <div class="start-body"></div>
+        </div>
+      </section>
+      <div class="overlay is-make">
+        <div class="make">
+          <div class="make-top">
+            <span class="make-orb"><svg class="ic"><use href="#i-clap"/></svg><i class="make-ring"></i></span>
+            <div class="make-title"><b>agent 正在制作</b><small>已运行 <span class="mono">01:56</span><span> · 已做 3 件事</span></small></div>
+            <span class="make-bars"><i></i><i></i><i></i><i></i><i></i></span>
+            <button class="make-toggle" aria-label="收起"><svg class="ic"><use href="#i-down"/></svg></button>
+            <button class="btn btn-compact make-stop">停下</button>
+          </div>
+          <ol class="make-rail">
+            <li class="mk-step active"><span class="mk-node"><i></i></span><span class="mk-label">定方案</span></li>
+            <li class="mk-step todo"><span class="mk-node">2</span><span class="mk-label">试画面</span></li>
+            <li class="mk-step todo"><span class="mk-node">3</span><span class="mk-label">做镜头</span></li>
+            <li class="mk-step todo"><span class="mk-node">4</span><span class="mk-label">排剪辑</span></li>
+            <li class="mk-step todo"><span class="mk-node">5</span><span class="mk-label">出成片</span></li>
+          </ol>
+          <div class="make-track"><i style="width:0%"></i></div>
+          <div class="make-log">
+            <span class="make-label">最近在做</span>
+            <div class="make-lines">
+              <div class="mk-line"><svg class="ic ic-sm"><use href="#i-check"/></svg><span>定了片名 <code>41 个 sorry：AI 数学暗战</code></span></div>
+              <div class="mk-line"><svg class="ic ic-sm"><use href="#i-check"/></svg><span>list_voices</span></div>
+              <div class="mk-line"><svg class="ic ic-sm"><use href="#i-check"/></svg><span>list_voices</span></div>
+              <div class="mk-line mk-live"><span class="mk-dots"><i></i><i></i><i></i></span><span>先写清风格、叙事与镜头表</span></div>
+            </div>
+          </div>
+          <div class="make-stats"><span class="mk-empty">还没动手,先把方案想清楚</span></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ── 改后:舞台是一张等填的分镜纸,进度卡落到纸下面 ── -->
+    <section class="stage" id="stageAfter">
+      <section class="start canvas">
+        <div class="start-wrap">
+          <header class="start-head"><h1>从一个例子开始</h1></header>
+          <div class="start-body">
+            <div class="cv">
+              <div class="cv-head">
+                <span class="cv-kicker"><svg class="ic ic-sm"><use href="#i-clap"/></svg>正在定方案</span>
+                <span class="cv-note">镜头表定下后,每一格会填上关键帧</span>
+              </div>
+              <div class="cv-meta">
+                <b class="cv-title">41 个 sorry:AI 数学暗战</b>
+              </div>
+              <div class="cv-wall">
+                <figure class="cv-slot blank"><b class="cv-num">01</b><span class="cv-slot-ic"><svg class="ic"><use href="#i-cam"/></svg></span><span class="cv-slot-hint">待出关键帧</span></figure>
+                <figure class="cv-slot blank"><b class="cv-num">02</b><span class="cv-slot-ic"><svg class="ic"><use href="#i-cam"/></svg></span><span class="cv-slot-hint">待出关键帧</span></figure>
+                <figure class="cv-slot blank"><b class="cv-num">03</b><span class="cv-slot-ic"><svg class="ic"><use href="#i-cam"/></svg></span><span class="cv-slot-hint">待出关键帧</span></figure>
+                <figure class="cv-slot blank"><b class="cv-num">04</b><span class="cv-slot-ic"><svg class="ic"><use href="#i-cam"/></svg></span><span class="cv-slot-hint">待出关键帧</span></figure>
+                <figure class="cv-slot blank"><b class="cv-num">05</b><span class="cv-slot-ic"><svg class="ic"><use href="#i-cam"/></svg></span><span class="cv-slot-hint">待出关键帧</span></figure>
+                <figure class="cv-slot blank"><b class="cv-num">06</b><span class="cv-slot-ic"><svg class="ic"><use href="#i-cam"/></svg></span><span class="cv-slot-hint">待出关键帧</span></figure>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+      <div class="overlay is-make">
+        <div class="make">
+          <div class="make-top">
+            <span class="make-orb"><svg class="ic"><use href="#i-clap"/></svg><i class="make-ring"></i></span>
+            <div class="make-title"><b>agent 正在制作</b><small>已运行 <span class="mono">01:56</span><span> · 已做 5 件事</span></small></div>
+            <span class="make-bars"><i></i><i></i><i></i><i></i><i></i></span>
+            <button class="make-toggle" aria-label="收起"><svg class="ic"><use href="#i-down"/></svg></button>
+            <button class="btn btn-compact make-stop">停下</button>
+          </div>
+          <ol class="make-rail">
+            <li class="mk-step active"><span class="mk-node"><i></i></span><span class="mk-label">定方案</span></li>
+            <li class="mk-step todo"><span class="mk-node">2</span><span class="mk-label">试画面</span></li>
+            <li class="mk-step todo"><span class="mk-node">3</span><span class="mk-label">做镜头</span></li>
+            <li class="mk-step todo"><span class="mk-node">4</span><span class="mk-label">排剪辑</span></li>
+            <li class="mk-step todo"><span class="mk-node">5</span><span class="mk-label">出成片</span></li>
+          </ol>
+          <div class="make-track"><i style="width:0%"></i></div>
+          <div class="make-log">
+            <span class="make-label">最近在做</span>
+            <div class="make-lines">
+              <div class="mk-line mk-live"><span class="mk-dots"><i></i><i></i><i></i></span><span>先写清风格、叙事与镜头表</span></div>
+              <div class="mk-line new"><svg class="ic ic-sm"><use href="#i-check"/></svg><span>看了 edge 的音色</span></div>
+              <div class="mk-line"><svg class="ic ic-sm"><use href="#i-check"/></svg><span>看了可用的音色</span></div>
+              <div class="mk-line"><svg class="ic ic-sm"><use href="#i-check"/></svg><span>定了片名 <code>41 个 sorry：AI 数学暗战</code></span></div>
+              <div class="mk-line"><svg class="ic ic-sm"><use href="#i-check"/></svg><span>记下了这一部的需求</span></div>
+              <div class="mk-line"><svg class="ic ic-sm"><use href="#i-check"/></svg><span>开了一部新片子</span></div>
+            </div>
+          </div>
+          <div class="make-stats"><span class="mk-empty">方案还没落地 · 等 treatment</span></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ── 有产物:画面铺满舞台,进度卡浮在画面之上(和改前一样,不占布局) ── -->
+    <section class="stage" id="stagePlayer">
+      <div class="screen">
+        <div class="fake-frame">
+          <span>成片画面</span>
+          <small>播放器在这里;进度卡浮在它上面,不把画面挤成几块</small>
+        </div>
+      </div>
+    </section>
+
+  </main>
+
+  <aside class="chat">
+    <div class="chat-head">
+      <svg class="mascot"><use href="#mascot"/></svg>
+      <div class="chat-title"><b>协作助手</b><small>41 个 sorry:AI 数学暗战 · 这部片子</small></div>
+      <span class="live"><i></i><span>执行中</span></span>
+    </div>
+    <div class="msgs">
+      <div class="m-user"><div>tech → 收尾 calm,关键反转加 glitch、impact、tick、whoosh 点缀。<br>受众:关心 AI 前沿突破与科研/工程趋势的开发者与科技观众。<br>请先直接写好 treatment.md 并出几张代表不同视觉幕的关键帧给我看:确认分镜后先渲 15 秒最终的样片给我验收动效质感,过关再渲整片。</div></div>
+      <div class="m-agent">
+        <div class="av"><svg class="ic"><use href="#i-chat"/></svg></div>
+        <div class="md">
+          <p>我先看一下工作区现状和可用参考,然后直接开工。工作区信息齐全,我直接开工。先读方法与风格指南。工作区信息齐全,需求也非常明确。先把片名和需求落到本片,同时查一下可用音色。用户要求沉稳男声且逐词锚定,我查一下 edge 供应商是否有自带逐词时间的男声。</p>
+          <p>正在继续下一步</p>
+        </div>
+      </div>
+    </div>
+    <div class="composer-wrap">
+      <div class="composer">
+        <textarea rows="2" placeholder="说说你想怎么改…"></textarea>
+        <button class="send" aria-label="发送"><svg class="ic"><use href="#i-up"/></svg></button>
+      </div>
+      <div class="composer-meta">
+        <span>Enter 发送 · Shift + Enter 换行</span>
+        <label class="autopilot"><input type="checkbox"><span>托管:替我答复,不用停下来问我</span></label>
+      </div>
+    </div>
+  </aside>
+</div>
+
+<div class="demo-bar">
+  <b>方案</b>
+  <button data-mode="before" onclick="setMode('before')">改前</button>
+  <button data-mode="after" class="on" onclick="setMode('after')">A+C 改后</button>
+  <button data-mode="player" onclick="setMode('player')">有画面</button>
+  <button data-stage="blank" class="on" onclick="setStage('blank')">空态</button>
+  <button data-stage="shots" onclick="setStage('shots')">有镜头表</button>
+  <button onclick="toggleTheme()" title="切深浅色">深浅</button>
+</div>
+
+<script>
+'use strict'
+function setMode(mode) {
+  document.body.className = `mode-${mode}`
+  document.querySelectorAll('.demo-bar [data-mode]').forEach((node) => node.classList.toggle('on', node.dataset.mode === mode))
+}
+function toggleTheme() {
+  const root = document.documentElement
+  root.dataset.theme = root.dataset.theme === 'light' ? 'dark' : 'light'
+}
+function setStage(kind) {
+  const shots = kind === 'shots'
+  document.querySelectorAll('.demo-bar [data-stage]').forEach((node) => node.classList.toggle('on', node.dataset.stage === kind))
+  document.querySelectorAll('#stageAfter .cv-slot').forEach((node) => node.classList.toggle('blank', !shots))
+  const note = document.querySelector('#stageAfter .cv-note')
+  if (note) note.textContent = shots ? '0/6 张关键帧已出' : '镜头表定下后,每一格会填上关键帧'
+  const meta = document.querySelector('#stageAfter .cv-meta')
+  if (meta && shots) {
+  }
+}
+// 把分镜纸那张卡复制一份到「有画面」场景上:两边用的是同一份进度卡
+{
+  const dock = document.querySelector('#stageAfter .overlay')
+  const player = document.getElementById('stagePlayer')
+  if (dock && player) player.append(dock.cloneNode(true))
+}
+
+/** 量出进度卡的实际高度,写进它所在舞台的 --dock-h:分镜纸据此让开底部,卡片本身仍浮着 */
+function syncDock() {
+  document.querySelectorAll('.stage > .overlay.is-make').forEach((dock) => {
+    const stage = dock.parentElement
+    if (!stage) return
+    stage.style.setProperty('--dock-h', `${Math.round(dock.getBoundingClientRect().height)}px`)
+  })
+}
+const dockObserver = new ResizeObserver(syncDock)
+document.querySelectorAll('.stage > .overlay.is-make').forEach((node) => dockObserver.observe(node))
+window.addEventListener('resize', syncDock)
+syncDock()
+
+document.addEventListener('keydown', (event) => {
+  if (event.key === '1') setMode('before')
+  if (event.key === '2') setMode('after')
+})
+</script>
+</body>
+</html>

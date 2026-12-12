@@ -1,0 +1,12 @@
+{
+  "id": "s60-history",
+  "title": "历史一分钟",
+  "description": "讲盐为什么曾经比金子贵",
+  "intent": "历史栏目的一条",
+  "goals": ["有钩子", "结尾有落版"],
+  "audience": "喜欢历史故事的普通观众",
+  "platform": "横屏 16:9",
+  "style": "版画",
+  "say": "做一支 60 秒横屏历史短片,讲「盐为什么曾经比金子贵」:用版画质感,有旁白和字幕,结尾一句总结。",
+  "expect": { "seconds": 60, "orientation": "landscape", "voice": true, "music": true }
+}

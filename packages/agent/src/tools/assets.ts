@@ -1,0 +1,365 @@
+// @motionshot/agent — 素材类工具:旁白、图片、配乐、音效。素材一律由工具写进 assets/。
+import { existsSync } from 'node:fs'
+import { selectTts, textSimilarity, type AudioRender, type AudioRequest } from '@motionshot/capabilities'
+import { readFilmMeta, writeFileInProject, writeFilmMeta } from '@motionshot/protocol'
+import { MUSIC_MAX_SECONDS, MUSIC_MOODS, SFX_KINDS, SFX_SECONDS, INSTRUMENTS as MUSIC_INSTRUMENTS, isMusicMood, isSfxKind } from '@motionshot/render'
+import { probe } from '@motionshot/review'
+import { shortHash, type FilmWorkspace } from '../film-workspace.js'
+import { rememberVoice } from '../context.js'
+import { done, fail, num, schema, stamp, str, text, tryRead, type ToolDefinition } from './shared.js'
+
+/** 配乐速度的合理范围:太慢一小节拖过整段,太快音符糊成一片 */
+const MUSIC_BPM_MIN = 30
+const MUSIC_BPM_MAX = 240
+
+/** 配乐的生成记录:check_cues 靠它核对时间线声明的速度,不用从音频里猜 */
+export interface MusicRecord {
+  mood: string
+  seconds: number
+  provider: string
+  bpm?: number
+  key?: string
+  /** 摇摆量 0–1:弱拍八分音符被推迟,正拍不动;check_cues 靠它解释弱拍上的切点 */
+  swing?: number
+  at: string
+}
+
+const MUSIC_STATE = 'music.json'
+
+export function rememberMusic(workspace: FilmWorkspace, ref: string, record: Omit<MusicRecord, 'at'>): void {
+  const all = workspace.readJson<Record<string, MusicRecord>>(MUSIC_STATE, {})
+  all[ref] = { ...record, at: new Date().toISOString() }
+  workspace.writeJson(MUSIC_STATE, all)
+}
+
+export function musicRecordOf(workspace: FilmWorkspace, ref: string): MusicRecord | null {
+  return workspace.readJson<Record<string, MusicRecord>>(MUSIC_STATE, {})[ref] ?? null
+}
+
+/**
+ * 片子的画幅:素材检索与图片生成都按它要横图或竖图,别把竖图塞进横屏片子。
+ * 剪辑单还没写时按默认舞台 16:9(ensureFilm 建的就是 1920×1080)。
+ */
+function filmAspect(workspace: FilmWorkspace): '9:16' | '16:9' {
+  const film = tryRead(workspace)?.project.film
+  return film && film.height > film.width ? '9:16' : '16:9'
+}
+
+/**
+ * 语音回查的语种:没指定时按文案判断——汉字占多数才固定 zh,否则不传,让接口自己听。
+ * 早先写死 zh,英文与多语言片的回查会把英文听成中文,相似度过不了 0.85,整句被判不一致。
+ */
+export function sttLanguageOf(text: string): string | undefined {
+  const letters = text.match(/\p{L}/gu) ?? []
+  if (letters.length === 0) return undefined
+  const han = letters.filter((char) => /\p{Script=Han}/u.test(char)).length
+  return han / letters.length >= 0.2 ? 'zh' : undefined
+}
+
+export const assetTools: ToolDefinition[] = [
+  {
+    name: 'generate_voice',
+    description:
+      '按一句文案合成旁白,返回真实时长与逐词时间:words 是每个词的 { text, start, end }(在这段音频里的秒),同样的时间也写进同名 .vtt。画面节点要按这些词时间取,不要自己估。同样的话、音色与供应商会命中缓存。全片用同一个音色:第一句给了 provider / voice 就记下来,之后的句子不用再给。可用音色先用 list_voices 查,不要自己编 ID。旁白不可用时如实返回,继续做默片,不要向用户索要密钥。',
+    parameters: schema({
+      text: str('这一镜要说的话'),
+      provider: str('旁白供应商,可空;只能在片子第一句换,之后沿用'),
+      voice: str('音色 ID,可空;只能在片子第一句换,之后沿用'),
+      speed: num('语速 0.5-2'),
+      language: str('语音回查的语种(如 zh / en),可空;第一句给了就沿用,缺省按文案判断'),
+    }, ['text']),
+    async run(args, ctx) {
+      const registry = ctx.capabilities.tts
+      const meta = readFilmMeta(ctx.workspace.home)
+      const askedProvider = typeof args.provider === 'string' ? args.provider.trim().toLowerCase() : ''
+      const provider = askedProvider || meta.voiceProvider || registry.default
+      const tts = selectTts(registry, provider)
+      if (!tts.available) return fail(`旁白不可用(${provider}):${tts.reason}(继续做默片)`)
+      const speech = text(args, 'text')
+      // 音色全片一致:换了供应商就不能沿用上一家的音色 ID
+      const asked = typeof args.voice === 'string' ? args.voice.trim() : ''
+      const stored = meta.voiceProvider && meta.voiceProvider !== provider ? undefined : meta.voice
+      const voice = asked || stored
+      const speed = typeof args.speed === 'number' ? args.speed : 1
+      const askedLanguage = typeof args.language === 'string' ? args.language.trim().toLowerCase() : ''
+      const language = askedLanguage || meta.voiceLanguage || sttLanguageOf(speech)
+      const out = await tts.synthesize({ text: speech, ...(voice ? { voice } : {}), speed })
+      // 供应商的默认音色也要落进片子:否则工作区默认音色一变,同一部片子的前后句就不是同一个声音了
+      const spoken = out.voice ?? voice
+      if (provider !== meta.voiceProvider || (spoken && spoken !== meta.voice) || (askedLanguage && askedLanguage !== meta.voiceLanguage)) {
+        const next = { ...meta, voiceProvider: provider }
+        if (spoken) next.voice = spoken
+        else delete next.voice
+        if (askedLanguage) next.voiceLanguage = askedLanguage
+        writeFilmMeta(ctx.workspace.home, next)
+      }
+      const key = shortHash('voice', tts.provider, spoken ?? '', String(speed), speech)
+      const { ref, created } = ctx.workspace.writeAsset(out.bytes, 'mp3', key)
+      const vtt = ref.replace(/\.mp3$/, '.vtt')
+      const vttPath = ctx.workspace.path(vtt)
+      const duration = (await probe(ctx.workspace.path(ref))).duration
+      // 语音回查:核对文案;TTS 没给词时间(OpenAI 兼容的语音接口就不给)时,用回查听到的词时间兜底
+      let check: Record<string, unknown> | null = null
+      let heardWords: Array<{ text: string; start: number; end: number }> = []
+      const needWords = !out.words?.length && !existsSync(vttPath)
+      if ((created || needWords) && ctx.capabilities.stt?.available) {
+        const heard = await ctx.capabilities.stt.transcribe(out, language)
+        check = { ratio: Math.round(textSimilarity(speech, heard.text) * 1000) / 1000, heard: heard.text }
+        if ((check.ratio as number) < 0.85) {
+          // 回查不一致:不采用这份音频的结果,让 agent 改文案或重试
+          return { result: { ok: false, error: `语音回查不一致(${check.ratio}):听到的是「${heard.text}」`, ref, duration, check }, images: [] }
+        }
+        heardWords = heard.words ?? []
+      }
+      const words = out.words?.length ? out.words : heardWords
+      if (words.length > 0 && (created || !existsSync(vttPath))) {
+        const lines = ['WEBVTT', '', ...words.map((word) => `${stamp(word.start)} --> ${stamp(word.end)}\n${word.text}\n`)]
+        writeFileInProject(ctx.workspace.dir, vtt, lines.join('\n'))
+      }
+      // 事实落盘:上下文被折叠后靠这份索引知道"这段旁白已经生成过、时长多少",不会整段重做
+      rememberVoice(ctx.workspace, { ref, text: speech, duration: Math.round(duration * 1000) / 1000, ...(spoken ? { voice: spoken } : {}), provider })
+      return done({
+        ref,
+        duration: Math.round(duration * 1000) / 1000,
+        words: words.map((word) => ({ text: word.text, start: Math.round(word.start * 1000) / 1000, end: Math.round(word.end * 1000) / 1000 })),
+        vtt: words.length > 0 ? vtt : null,
+        cached: !created,
+        provider,
+        voice: spoken ?? null,
+        ...(check ? { check } : {}),
+      })
+    },
+  },
+  {
+    name: 'get_media',
+    description:
+      '取一份素材进 assets/:kind=image 时 query 用素材检索(带许可)、prompt 用图片生成;kind=video 时只能用 query 检索实拍视频,传 prompt 会明确报错(视频没有生成能力)。按片子的画幅找横屏或竖屏。返回片子内路径、尺寸与许可;视频还回素材时长(秒),在剪辑单里写成 kind="video" 的片段,只用其中一段就在 start / end 里写取用区间,不要超过素材时长。能力不可用时返回明确原因,继续用代码画面,不要卡住。',
+    parameters: schema({
+      kind: str('image / video', { enum: ['image', 'video'] }),
+      query: str('素材检索词'),
+      prompt: str('图片生成的提示词;只 kind=image 能用'),
+    }, ['kind']),
+    async run(args, ctx) {
+      const { capabilities, workspace } = ctx
+      const kind = args.kind === 'video' ? 'video' : 'image'
+      const query = typeof args.query === 'string' ? args.query : ''
+      const prompt = typeof args.prompt === 'string' ? args.prompt : ''
+      // 视频没有生成能力:静默忽略 prompt 会让模型以为拿到的是生成的视频
+      if (kind === 'video' && prompt) return fail('get_media(kind=video) 只能检索实拍视频,没有生成能力:去掉 prompt,或改用 kind=image 生成图片')
+      try {
+        if (query) {
+          const stock = capabilities.stock
+          if (!stock.available) return fail(`素材检索不可用:${stock.reason}`)
+          const [candidate] = await stock.search(query, { kind, count: 1, aspect: filmAspect(workspace) })
+          if (!candidate) return fail(`素材检索没有结果:${query}`)
+          const media = await stock.fetch(candidate)
+          const ext = kind === 'video' ? (media.mime.includes('webm') ? 'webm' : 'mp4') : media.mime.includes('jpeg') ? 'jpg' : 'png'
+          // 缓存键带 kind:图和视频在 Pexels 各有自己的 id,不带 kind 会把同一串数字串成同一条素材
+          const { ref } = workspace.writeAsset(media.bytes, ext, kind === 'video' ? shortHash('stock', 'video', candidate.id) : shortHash('stock', candidate.id))
+          workspace.addCredit({ file: ref, source: 'pexels', license: candidate.license, author: candidate.author, url: candidate.pageUrl })
+          return done({
+            ref,
+            width: candidate.width,
+            height: candidate.height,
+            ...(kind === 'video' ? { duration: candidate.duration ?? null } : {}),
+            license: candidate.license,
+            author: candidate.author,
+            pageUrl: candidate.pageUrl,
+          })
+        }
+        if (prompt) {
+          const image = capabilities.image
+          if (!image.available) return fail(`图片生成不可用:${image.reason}`)
+          const media = await image.generate(prompt, { aspect: filmAspect(workspace) })
+          const { ref } = workspace.writeAsset(media.bytes, 'png')
+          workspace.addCredit({ file: ref, source: 'image-generation', license: 'generated' })
+          return done({ ref, license: 'generated' })
+        }
+      } catch (error) {
+        return fail(error)
+      }
+      return fail(kind === 'video' ? 'get_media(kind=video) 需要 query(素材检索)' : '要么给 query(素材检索),要么给 prompt(图片生成)')
+    },
+  },
+  {
+    name: 'make_music',
+    description: `渲染一段背景音乐。mood:${MUSIC_MOODS.map((mood) => mood.id).join(' / ')}。provider 不填就走自动来源(本地采样或代码合成);外部与付费来源必须点名,可用来源看 get_workspace 的 capabilities.audio.providers(每项带 kinds / cost / available)。prompt 给生成式服务用,本地乐谱忽略。sections 给段落能量(0–1),配乐会在高点推上去、收尾收回来。bpm 决定速度:画面要卡拍时先定 bpm,时间线的拍点按它排,再用 check_cues 核对(它会实测音频里的速度)。parts 定制编制(不填按情绪的缺省编制)。swing 是摇摆量:只推迟弱拍八分音符,正拍不动,卡拍不受影响。humanize 是人性化强度,缺省 0.5;要完全机械就传 0。notes 直接写乐谱(给了就不再生成音符,时间用秒)。一段最多 ${MUSIC_MAX_SECONDS} 秒:长片按章生成,每章一段;超过 2 分钟自动压成 flac。`,
+    parameters: schema(
+      {
+        mood: str('情绪', { enum: MUSIC_MOODS.map((mood) => mood.id) }),
+        seconds: num('时长(秒)'),
+        bpm: num(`速度(每分钟拍数),可空;缺省按情绪的固定速度(${MUSIC_MOODS.map((mood) => `${mood.id} ${mood.bpm}`).join('、')})。要卡拍就显式给,范围 ${MUSIC_BPM_MIN}–${MUSIC_BPM_MAX}`),
+        provider: str('音频来源 ID,可空;可用值见 get_workspace 的 capabilities.audio.providers'),
+        prompt: str('给生成式服务的提示词,可空;本地来源忽略'),
+        sections: { type: 'array', items: { type: 'object' }, description: '段落 [{ at, energy }],energy 0–1;缺省:轻起、推上、高点、收尾' },
+        parts: { type: 'array', items: { type: 'string' }, description: `编制:只让这些声部发声,可空;可用:${MUSIC_INSTRUMENTS.join(' / ')}` },
+        swing: num('摇摆量 0–1,可空;0 是平直的八分音符,1 把弱拍推到三连音位置;正拍不动,卡拍不受影响'),
+        humanize: num('人性化强度 0–1,可空;缺省 0.5(起音、力度、时值随机浮动),0 是完全机械'),
+        notes: { type: 'array', items: { type: 'object' }, description: `直接写乐谱,可空;给了就不再生成音符。每个音符 { t(起音秒), dur(时值秒), pitch(MIDI 0–127,60 是中央 C), vel?(力度 0–1), pan?(-1 到 1), instrument };instrument 只能是:${MUSIC_INSTRUMENTS.join(' / ')}。要按拍写就先换算成秒(60 / bpm × 拍数)` },
+        seed: num('随机种子:换一个种子就是另一版编曲'),
+      },
+      ['mood', 'seconds'],
+    ),
+    async run(args, ctx) {
+      const audio = ctx.capabilities.audio
+      if (!audio.available) return fail(`配乐不可用:${audio.reason ?? '没有可用来源'}(继续用代码画面出片,不要向用户要密钥)`)
+      const mood = text(args, 'mood')
+      const seconds = Number(args.seconds)
+      if (!isMusicMood(mood)) return fail(`mood 只能是:${MUSIC_MOODS.map((item) => item.id).join(' / ')}`)
+      if (!(seconds > 0)) return fail('seconds 必须大于 0')
+      if (seconds > MUSIC_MAX_SECONDS) return fail(`一段配乐最多 ${MUSIC_MAX_SECONDS} 秒:长片按章生成,每章一段`)
+      // 速度显式给才生效:给了就校验范围,不给就用情绪的固定速度
+      const bpm = args.bpm === undefined || args.bpm === null ? null : Number(args.bpm)
+      if (bpm !== null && !(Number.isFinite(bpm) && bpm >= MUSIC_BPM_MIN && bpm <= MUSIC_BPM_MAX)) {
+        return fail(`bpm 要在 ${MUSIC_BPM_MIN}–${MUSIC_BPM_MAX} 之间(每分钟拍数)`)
+      }
+      const parts = Array.isArray(args.parts) ? (args.parts as unknown[]).filter((part): part is string => typeof part === 'string') : []
+      const wrongParts = parts.filter((part) => !(MUSIC_INSTRUMENTS as string[]).includes(part))
+      if (wrongParts.length > 0) return fail(`parts 里的声部不存在:${wrongParts.join(' / ')}(可用:${MUSIC_INSTRUMENTS.join(' / ')})`)
+      const swing = args.swing === undefined || args.swing === null ? null : Number(args.swing)
+      if (swing !== null && !(Number.isFinite(swing) && swing >= 0 && swing <= 1)) return fail('swing 要在 0–1 之间')
+      const humanize = args.humanize === undefined || args.humanize === null ? null : Number(args.humanize)
+      if (humanize !== null && !(Number.isFinite(humanize) && humanize >= 0 && humanize <= 1)) return fail('humanize 要在 0–1 之间')
+      const sections = Array.isArray(args.sections)
+        ? (args.sections as unknown[])
+            .map((raw) => ({ at: Number((raw as { at?: unknown })?.at), energy: Number((raw as { energy?: unknown })?.energy) }))
+            .filter((section) => Number.isFinite(section.at) && Number.isFinite(section.energy))
+        : []
+      const request: AudioRequest = {
+        kind: 'music',
+        mood,
+        seconds,
+        ...(bpm !== null ? { bpm } : {}),
+        ...(typeof args.prompt === 'string' && args.prompt.trim() ? { prompt: args.prompt.trim() } : {}),
+        ...(sections.length > 0 ? { sections } : {}),
+        ...(parts.length > 0 ? { parts } : {}),
+        ...(swing !== null ? { swing } : {}),
+        ...(humanize !== null ? { humanize } : {}),
+        ...(Array.isArray(args.notes) ? { notes: args.notes as unknown[] } : {}),
+        ...(typeof args.seed === 'number' ? { seed: args.seed } : {}),
+      }
+      const provider = typeof args.provider === 'string' ? args.provider.trim() : ''
+      let rendered: AudioRender
+      try {
+        rendered = await audio.generate(request, provider || undefined)
+      } catch (error) {
+        return fail(error)
+      }
+      const key = shortHash('music', JSON.stringify(request), rendered.provider)
+      const { ref } = ctx.workspace.writeAsset(rendered.bytes, rendered.ext, key)
+      for (const credit of rendered.credits) ctx.workspace.addCredit({ file: ref, source: credit.source, license: credit.license, ...(credit.url ? { url: credit.url } : {}) })
+      // 记下这段配乐实际的速度:check_cues 用它核对时间线的拍点
+      rememberMusic(ctx.workspace, ref, {
+        mood,
+        seconds,
+        provider: rendered.provider,
+        ...(rendered.meta?.bpm !== undefined ? { bpm: rendered.meta.bpm } : {}),
+        ...(rendered.meta?.key ? { key: rendered.meta.key } : {}),
+        ...(rendered.meta?.swing ? { swing: rendered.meta.swing } : {}),
+      })
+      return done({
+        ref,
+        provider: rendered.provider,
+        ...(rendered.meta?.bpm !== undefined ? { bpm: rendered.meta.bpm } : {}),
+        ...(rendered.meta?.key ? { key: rendered.meta.key } : {}),
+        ...(rendered.meta?.sections ? { sections: rendered.meta.sections } : {}),
+        ...(rendered.meta?.notes !== undefined ? { notes: rendered.meta.notes } : {}),
+        ...(rendered.meta?.parts ? { parts: rendered.meta.parts } : {}),
+        ...(rendered.meta?.swing ? { swing: rendered.meta.swing } : {}),
+        ...(rendered.meta?.synthesized?.length ? { synthesized: rendered.meta.synthesized, note: `采样包里没有 ${rendered.meta.synthesized.join(' / ')},这些声部是代码合成的` } : {}),
+        ...(rendered.fallback ? { fallback: rendered.fallback } : {}),
+      })
+    },
+  },
+  {
+    name: 'make_sfx',
+    description: `做一个音效。kind:${SFX_KINDS.join(' / ')}(代码合成用);provider 不填默认代码合成,换外部来源时给 prompt(可用来源看 get_workspace 的 capabilities.audio.providers)。seed 换一个就是同一类的另一个声音。`,
+    parameters: schema({
+      kind: str('音效种类(代码合成用)', { enum: SFX_KINDS }),
+      prompt: str('给外部来源的声音描述,如 "rain on a tin roof";代码合成忽略'),
+      provider: str('音频来源 ID,可空;缺省 synth'),
+      seed: num('随机种子,可空'),
+    }),
+    async run(args, ctx) {
+      const audio = ctx.capabilities.audio
+      if (!audio.available) return fail(`音效不可用:${audio.reason ?? '没有可用来源'}(继续用代码画面出片)`)
+      const kind = typeof args.kind === 'string' ? args.kind : ''
+      const prompt = typeof args.prompt === 'string' ? args.prompt.trim() : ''
+      if (kind && !isSfxKind(kind)) return fail(`kind 只能是:${SFX_KINDS.join(' / ')}`)
+      if (!kind && !prompt) return fail('给 kind(代码合成)或 prompt(外部来源)')
+      const provider = typeof args.provider === 'string' ? args.provider.trim() : ''
+      const seed = typeof args.seed === 'number' ? args.seed : 0
+      let rendered: AudioRender
+      try {
+        rendered = await audio.generate({
+          kind: 'sfx',
+          ...(kind ? { variant: kind } : {}),
+          ...(prompt ? { prompt } : {}),
+          seed,
+        }, provider || undefined)
+      } catch (error) {
+        return fail(error)
+      }
+      const key = shortHash('sfx', kind || prompt, String(seed), rendered.provider)
+      const { ref } = ctx.workspace.writeAsset(rendered.bytes, rendered.ext, key)
+      for (const credit of rendered.credits) ctx.workspace.addCredit({ file: ref, source: credit.source, license: credit.license, ...(credit.url ? { url: credit.url } : {}) })
+      const seconds = rendered.seconds ?? (kind && isSfxKind(kind) ? SFX_SECONDS[kind] : undefined)
+      return done({
+        ref,
+        ...(seconds !== undefined ? { seconds } : {}),
+        ...(rendered.fallback ? { fallback: rendered.fallback } : {}),
+      })
+    },
+  },
+  {
+    name: 'find_audio',
+    readOnly: true,
+    description:
+      '检索现成的音乐/音效(Freesound、Jamendo 等):返回时长、标签、许可与试听地址。选定后用 use_audio 按 id 取回。生成式来源不在这里,直接用 make_music / make_sfx。',
+    parameters: schema({
+      query: str('关键词:情绪、乐器、场景,如 "rain ambience"、"lofi piano"'),
+      kind: str('music / sfx,缺省 sfx', { enum: ['music', 'sfx'] }),
+      provider: str('来源 ID,可空;可用值见 get_workspace 的 capabilities.audio.providers'),
+      limit: num('最多几条,缺省 8'),
+    }, ['query']),
+    async run(args, ctx) {
+      const audio = ctx.capabilities.audio
+      const kind = args.kind === 'music' ? 'music' : 'sfx'
+      if (audio.list(kind, 'search').filter((source) => source.available).length === 0) {
+        return fail(`没有可用的${kind === 'music' ? '音乐' : '音效'}检索来源(配 MOTIONSHOT_FREESOUND_KEY 或 MOTIONSHOT_JAMENDO_KEY)`)
+      }
+      const query = text(args, 'query')
+      const provider = typeof args.provider === 'string' ? args.provider.trim() : ''
+      let candidates
+      try {
+        candidates = await audio.search({ kind, query, ...(typeof args.limit === 'number' ? { limit: args.limit } : {}) }, provider || undefined)
+      } catch (error) {
+        return fail(error)
+      }
+      return done({ kind, source: candidates[0]?.source ?? provider, candidates })
+    },
+  },
+  {
+    name: 'use_audio',
+    description: '按 find_audio 的候选 id 取回音频并写进 assets/;provider 用候选里的 source。',
+    parameters: schema({
+      provider: str('来源 ID(find_audio 结果里的 source)'),
+      id: str('候选 id'),
+    }, ['provider', 'id']),
+    async run(args, ctx) {
+      const audio = ctx.capabilities.audio
+      const provider = text(args, 'provider').trim()
+      const id = text(args, 'id').trim()
+      let rendered: AudioRender
+      try {
+        rendered = await audio.fetch(id, provider)
+      } catch (error) {
+        return fail(error)
+      }
+      const key = shortHash('audio', provider, id, rendered.provider)
+      const { ref } = ctx.workspace.writeAsset(rendered.bytes, rendered.ext, key)
+      for (const credit of rendered.credits) ctx.workspace.addCredit({ file: ref, source: credit.source, license: credit.license, ...(credit.url ? { url: credit.url } : {}) })
+      return done({ ref, provider: rendered.provider, ...(rendered.seconds !== undefined ? { seconds: rendered.seconds } : {}) })
+    },
+  },
+]

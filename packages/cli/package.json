@@ -1,0 +1,47 @@
+{
+  "name": "motionshot",
+  "version": "0.2.0",
+  "description": "Motionshot: open-source AI agent for motion video. One sentence becomes a motion graphics film. Each shot is code, the edit is a file, and your edits stay.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "bin": {
+    "motionshot": "bin/motionshot.js"
+  },
+  "files": [
+    "bin",
+    "src",
+    "!src/**/*.test.ts"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/showntop/motionshot.git",
+    "directory": "packages/cli"
+  },
+  "bugs": {
+    "url": "https://github.com/showntop/motionshot/issues"
+  },
+  "homepage": "https://github.com/showntop/motionshot#readme",
+  "dependencies": {
+    "@motionshot/agent": "workspace:*",
+    "@motionshot/capabilities": "workspace:*",
+    "@motionshot/guides": "workspace:*",
+    "@motionshot/protocol": "workspace:*",
+    "@motionshot/render": "workspace:*",
+    "@motionshot/review": "workspace:*",
+    "@motionshot/studio": "workspace:*",
+    "tsx": "^4.23.15"
+  },
+  "keywords": [
+    "motionshot",
+    "motion-video",
+    "motion-graphics",
+    "ai-agent",
+    "video",
+    "text-to-video",
+    "code-driven-video",
+    "openfilm"
+  ]
+}

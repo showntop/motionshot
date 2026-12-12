@@ -1,0 +1,28 @@
+{
+  "name": "@motionshot/render",
+  "version": "0.2.0",
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "files": [
+    "src",
+    "!src/**/*.test.ts",
+    "audio-library"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/showntop/motionshot.git",
+    "directory": "packages/render"
+  },
+  "bugs": {
+    "url": "https://github.com/showntop/motionshot/issues"
+  },
+  "homepage": "https://github.com/showntop/motionshot#readme",
+  "dependencies": {
+    "@motionshot/protocol": "workspace:*",
+    "openfilm": "0.5.5",
+    "@motionshot/review": "workspace:*"
+  }
+}

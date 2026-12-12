@@ -1,0 +1,40 @@
+# 依赖与构建产物
+node_modules/
+dist/
+out/
+*.tsbuildinfo
+
+# 环境变量(真实密钥不入库;模板见 .env.example)
+.env
+.env.*
+!.env.example
+
+# 参考项目:仅本地阅读,禁止入库(含 AGPL 与受限许可代码)
+references/
+
+# Agent 过程文件
+.superpowers/
+
+# 内容寻址产物(页面/片段/成片)、本地项目与测试产物
+.motionshot/
+# OpenFilm 渲染器的运行时状态(项目 id、缓存)
+.openfilm/
+films/
+# 本地测试素材(参考片、样片等大文件)
+data/
+test-results/
+playwright-report/
+# 测试集跑出来的片子(结果摘要留在 bench/results/)
+bench/runs/
+
+# 示例运行时生成的旁白/配乐/音效
+examples/assets/
+
+# 系统文件
+.DS_Store
+
+# 编辑器的本地运行时状态(Cursor 的 hooks 状态),与产品无关
+.cursor/
+
+# 编辑器与 agent 的个人本地配置
+.claude/settings.local.json

@@ -1,0 +1,11 @@
+// @motionshot/capabilities — 音频来源:注册表、提示词翻译与各家的适配器。
+export { createAudioRegistry } from './registry.js'
+export { audioPrompt } from './prompt.js'
+export { createRemoteAudioSources, type AudioEnv } from './remote.js'
+export { elevenLabsMusicSource, elevenLabsSfxSource } from './elevenlabs.js'
+export { stabilitySource } from './stability.js'
+export { sunoSource } from './suno.js'
+export { falSource } from './fal.js'
+export { replicateSource } from './replicate.js'
+export { freesoundSource } from './freesound.js'
+export { jamendoSource } from './jamendo.js'

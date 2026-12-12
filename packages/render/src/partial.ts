@@ -1,0 +1,287 @@
+// @motionshot/render — 逐镜重渲。成片按"干净切点"切成镜头段,每段单独渲染并按内容缓存;
+// 哪一段的内容变了只重渲那一段,其余直接拼接。OpenFilm 的区间渲染与整片渲染逐帧一致
+// (实验:PSNR ≥ 49dB,音频 ≥ 165dB),所以拼接是无损的。
+import { spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { cpus } from 'node:os'
+import { join, relative, resolve, sep } from 'node:path'
+import { ffmpegPath, normalizeLoudness, type LoudnessFix } from '@motionshot/review'
+import { filmDuration, parseFilm, type Clip, type FilmDoc } from '@motionshot/protocol'
+import { defaultOut, renderFilm, type RenderOptions, type RenderResult } from './render.js'
+
+/** 段的算法变了就换键 */
+const SEGMENT_VERSION = 2
+/** 缺省帧率:Motionshot 不传 fps 时的渲染帧率,切点对齐到帧 */
+const DEFAULT_FPS = 30
+/** 片长不到这个秒数不切段(短片的分段启动开销大于收益) */
+const DEFAULT_MIN_SECONDS = 20
+
+export interface SegmentRange {
+  start: number
+  end: number
+}
+
+/** 片段在成片时间轴上的秒数;素材时长未知时为 null */
+function clipSpan(clip: Clip): { at: number; until: number } | null {
+  if (clip.end === null || clip.start === null) return null
+  const speed = clip.speed ?? 1
+  if (speed <= 0) return null
+  return { at: clip.at, until: clip.at + (clip.end - clip.start) / speed }
+}
+
+/**
+ * 切点:某个画面片段的起点,且那一刻没有别的画面片段还在播(有重叠的段,比如交叉淡化,连成一段)。
+ * 切点对齐到帧边界并向前取整:每一段的帧与整片渲染同位置的帧完全一样。只有一段 = 整片渲染。
+ */
+export function planSegments(film: FilmDoc, fps = DEFAULT_FPS): SegmentRange[] {
+  const total = filmDuration(film)
+  if (total === null || total <= 0) return [{ start: 0, end: 0 }]
+  const visual = film.tracks
+    .flatMap((track) => track.clips)
+    .filter((clip) => clip.kind !== 'audio')
+    .map((clip) => ({ clip, span: clipSpan(clip) }))
+  const epsilon = 0.001
+  const clean = visual
+    .filter(({ clip }) => clip.at > epsilon && clip.at < total - epsilon)
+    .filter(({ clip }) => !visual.some(({ clip: other, span }) => other !== clip && span !== null && span.at < clip.at - epsilon && span.until > clip.at + epsilon))
+    // 向前对齐到帧:这一段从切点那一帧开始,那一帧画的正是上一镜的最后一帧,和整片渲染一致
+    .map(({ clip }) => Math.floor(clip.at * fps + 1e-6) / fps)
+  const bounds = [...new Set([0, ...clean])].sort((a, b) => a - b)
+  return bounds.map((start, index) => ({ start, end: bounds[index + 1] ?? total }))
+}
+
+/**
+ * 把太短的段并起来:每段都要另起浏览器,固定开销约十几秒;长片按镜头切会切出上百段,
+ * 开销比画面本身还贵。minSeconds 为 0 时不并(短片要的是"改一镜只重渲一镜"的粒度)。
+ */
+export function mergeSegments(segments: SegmentRange[], minSeconds: number): SegmentRange[] {
+  if (!(minSeconds > 0) || segments.length < 2) return segments
+  const merged: SegmentRange[] = []
+  for (const segment of segments) {
+    const last = merged.at(-1)
+    // 这一段还没攒够长就继续并;攒够了就另起一段
+    if (last && last.end - last.start < minSeconds) last.end = segment.end
+    else merged.push({ ...segment })
+  }
+  return merged
+}
+
+/** 页面可能加载、但不是片段素材的文件:脚本样式与字体图片都算,换图换字体必须重渲这一段 */
+const SOURCE_EXTENSIONS = /\.(js|mjs|css|json|vtt|srt|png|jpe?g|webp|svg|gif|woff2?|ttf|otf)$/
+
+function walk(folder: string, root: string, out: string[]): string[] {
+  let names: string[]
+  try {
+    names = readdirSync(folder)
+  } catch {
+    return out
+  }
+  for (const name of names.sort()) {
+    if (name.startsWith('.') || name === 'node_modules') continue
+    const full = join(folder, name)
+    if (statSync(full).isDirectory()) walk(full, root, out)
+    else out.push(relative(root, full).split(sep).join('/'))
+  }
+  return out
+}
+
+function digest(path: string): string {
+  return createHash('sha256').update(readFileSync(path)).digest('hex').slice(0, 16)
+}
+
+/**
+ * 一段的缓存键:渲染器版本 + 起止 + 舞台与样式 + 这一段时间里所有片段(含手改)及它们素材的内容
+ * + 不是片段、但页面可能加载的脚本样式。别的段变了、文档变了都不影响这一段。
+ */
+export function segmentKey(filmDir: string, film: FilmDoc, segment: SegmentRange): string {
+  const dir = resolve(filmDir)
+  const hash = createHash('sha256')
+  const epsilon = 0.001
+  hash.update(`v${SEGMENT_VERSION}|${segment.start}-${segment.end}|${film.width}x${film.height}|${film.lang}\n${film.css}`)
+  const clipFiles = new Set<string>()
+  for (const track of film.tracks) {
+    const clips = track.clips.filter((clip) => {
+      const span = clipSpan(clip)
+      // 时长未知的片段按一直播到结尾处理
+      const until = span?.until ?? Number.POSITIVE_INFINITY
+      const from = span?.at ?? clip.at
+      return from < segment.end - epsilon && until > segment.start + epsilon
+    })
+    if (clips.length === 0) continue
+    hash.update(`\n#${track.id ?? ''}${track.hidden ? 'h' : '-'}${track.muted ? 'm' : '-'}${track.locked ? 'k' : '-'}\n`)
+    for (const clip of clips) {
+      hash.update(`${JSON.stringify(clip)}\n`)
+      const path = resolve(dir, clip.src)
+      clipFiles.add(clip.src)
+      if (existsSync(path) && statSync(path).isFile()) hash.update(`${digest(path)}\n`)
+    }
+  }
+  for (const file of walk(dir, dir, [])) {
+    if (!SOURCE_EXTENSIONS.test(file) || clipFiles.has(file)) continue
+    hash.update(`+${file}:${digest(join(dir, file))}\n`)
+  }
+  return hash.digest('hex').slice(0, 24)
+}
+
+const cacheDirOf = (filmDir: string): string => join(filmDir, '.motionshot', 'cache', 'render')
+
+/** 无损拼接(参数一致,直接拷贝流);失败时给出 ffmpeg 的报错尾部 */
+async function concat(files: string[], out: string): Promise<void> {
+  mkdirSync(join(out, '..', '.motionshot', 'cache'), { recursive: true })
+  const list = join(out, '..', '.motionshot', 'cache', 'concat.txt')
+  writeFileSync(list, files.map((file) => `file '${file.split(sep).join('/')}'`).join('\n'))
+  const temp = `${out}.concat-${process.pid}.mp4`
+  const result = await new Promise<{ code: number; err: string }>((done) => {
+    const child = spawn(ffmpegPath(), ['-v', 'error', '-y', '-f', 'concat', '-safe', '0', '-i', list, '-c', 'copy', temp], { stdio: ['ignore', 'ignore', 'pipe'] })
+    let err = ''
+    child.stderr.on('data', (chunk: Buffer) => (err += chunk.toString('utf8')))
+    child.once('error', (error) => done({ code: -1, err: error.message }))
+    child.once('close', (code) => done({ code: code ?? -1, err }))
+  })
+  rmSync(list, { force: true })
+  if (result.code !== 0 || !existsSync(temp)) {
+    rmSync(temp, { force: true })
+    throw new Error(`拼接分段失败:${result.err.slice(-500)}`)
+  }
+  renameSync(temp, out)
+}
+
+export interface SmartRenderOptions extends RenderOptions {
+  /** 片长不到这个秒数不切段;缺省取环境变量 MOTIONSHOT_SEGMENT_MIN_SECONDS,再缺省 20 */
+  minSeconds?: number
+  /** 段至少多长,更短的并成一段;缺省取环境变量 MOTIONSHOT_SEGMENT_MERGE_SECONDS,再缺省 0(不并) */
+  mergeSeconds?: number
+  /** 同时渲几段;缺省取环境变量 MOTIONSHOT_RENDER_CONCURRENCY,再缺省 2 */
+  concurrency?: number
+  fps?: number
+}
+
+export interface SmartRenderResult {
+  out: string
+  /** 原样透传的日志(失败时给 agent 读) */
+  log: string
+  code: number
+  mode: 'whole' | 'segments'
+  segments: number
+  reused: number
+  rendered: number
+  /** 出片后的响度归一:加了多少增益、前后各是多少;没有音轨时说明原因 */
+  loudness?: LoudnessFix
+}
+
+/** 切不切段的门槛,每次调用时读环境变量 */
+export function minSecondsFromEnv(env: NodeJS.ProcessEnv = process.env): number {
+  const asked = Number(env.MOTIONSHOT_SEGMENT_MIN_SECONDS)
+  return Number.isFinite(asked) && asked >= 0 ? asked : DEFAULT_MIN_SECONDS
+}
+
+/** 同时渲几段:缺省 2(每段渲染器自己已经开多个浏览器,再多只是互相抢 CPU),每次调用时读环境变量 */
+export function concurrencyFromEnv(env: NodeJS.ProcessEnv = process.env): number {
+  const asked = Number(env.MOTIONSHOT_RENDER_CONCURRENCY)
+  if (Number.isFinite(asked) && asked >= 1) return Math.floor(asked)
+  return Math.max(1, Math.min(2, Math.floor(cpus().length / 8)))
+}
+
+/** 段至少多长:更短的段并成一段,省掉每段另起浏览器的开销;缺省不并 */
+export function mergeSecondsFromEnv(env: NodeJS.ProcessEnv = process.env): number {
+  const asked = Number(env.MOTIONSHOT_SEGMENT_MERGE_SECONDS)
+  return Number.isFinite(asked) && asked > 0 ? asked : 0
+}
+
+/**
+ * 渲染成片,能复用的段不重渲。range(样片)与短片整片渲染;
+ * 其余按段渲染:缓存键命中的段直接拿来拼接,没命中的才交给渲染器。
+ */
+export async function renderFilmSmart(filmDir: string, options: SmartRenderOptions = {}): Promise<SmartRenderResult> {
+  const dir = resolve(filmDir)
+  const out = options.out ?? defaultOut(dir)
+  const whole = async (log?: string): Promise<SmartRenderResult> => {
+    if (log) return { out: resolve(dir, out), log, code: 1, mode: 'whole', segments: 1, reused: 0, rendered: 1 }
+    const film = await renderFilm(dir, options)
+    return { out: film.out, log: film.log, code: film.code, mode: 'whole', segments: 1, reused: 0, rendered: 1 }
+  }
+  // 出片后把整体响度调到目标(线性增益,不动画面):这件事工具能做对,不必让模型去"修响度"。
+  // 归一失败不算渲染失败,成片照常交付,原因交给体检。
+  const finish = async (result: SmartRenderResult): Promise<SmartRenderResult> => {
+    if (result.code !== 0) return result
+    try {
+      return { ...result, loudness: await normalizeLoudness(result.out) }
+    } catch (error) {
+      return { ...result, loudness: { applied: false, gainDb: null, before: null, after: null, reason: `响度归一没有做:${error instanceof Error ? error.message : String(error)}` } }
+    }
+  }
+  let film: FilmDoc
+  try {
+    film = parseFilm(readFileSync(join(dir, 'film.html'), 'utf8')).doc
+  } catch (error) {
+    return finish(await whole(`读不了剪辑单:${error instanceof Error ? error.message : String(error)}`))
+  }
+  const segments = mergeSegments(planSegments(film, options.fps ?? DEFAULT_FPS), options.mergeSeconds ?? mergeSecondsFromEnv())
+  if (options.range || segments.length === 1 || (filmDuration(film) ?? 0) < (options.minSeconds ?? minSecondsFromEnv())) return finish(await whole())
+
+  const cache = cacheDirOf(dir)
+  mkdirSync(cache, { recursive: true })
+  const plan = segments.map((segment) => ({ segment, key: segmentKey(dir, film, segment) }))
+  const files = plan.map(({ key }) => join(cache, `${key}.mp4`))
+  let reused = 0
+  let failure: string | null = null
+  let next = 0
+  // 段与段互不依赖,并发渲染:长片 180 段串行要一小时,并发后是分钟级
+  const worker = async (): Promise<void> => {
+    while (failure === null && !options.signal?.aborted) {
+      const index = next++
+      if (index >= plan.length) return
+      const { segment } = plan[index]!
+      const file = files[index]!
+      if (existsSync(file) && statSync(file).size > 0) {
+        reused++
+        continue
+      }
+      const [start, end] = [segment.start, segment.end].map((n) => String(Math.round(n * 1000) / 1000))
+      let result: RenderResult
+      try {
+        result = await renderFilm(dir, { ...options, out: relative(dir, file).split(sep).join('/'), range: [Number(start), Number(end)] })
+      } catch (error) {
+        // 被中止(或超时)时渲染器可能已经写了一半:半截的缓存段不能留,否则下次会被当成有效段拼接
+        rmSync(file, { force: true })
+        if (options.signal?.aborted) throw error
+        failure = `分段 ${start}-${end}s 渲染失败:${error instanceof Error ? error.message : String(error)}`
+        return
+      }
+      if (result.code !== 0 || !existsSync(file)) {
+        rmSync(file, { force: true })
+        failure = `分段 ${start}-${end}s 渲染失败:\n${result.log}`
+        return
+      }
+    }
+  }
+  const concurrency = Math.max(1, Math.min(plan.length, options.concurrency ?? concurrencyFromEnv()))
+  await Promise.all(Array.from({ length: concurrency }, () => worker()))
+  if (options.signal?.aborted) throw new Error('这一轮已被中止:没有开渲染')
+  if (failure) return whole(failure)
+  try {
+    await concat(files, resolve(dir, out))
+  } catch (error) {
+    return whole(error instanceof Error ? error.message : String(error))
+  }
+  // 归一只动拼接后的成片,分段缓存原样保留(缓存里是未归一的素材,下次拼接后照样归一)
+  return finish({
+    out: resolve(dir, out),
+    log: plan.map(({ segment }) => `${segment.start}-${segment.end}s`).join(' · '),
+    code: 0,
+    mode: 'segments',
+    segments: plan.length,
+    reused,
+    rendered: plan.length - reused,
+  })
+}
+
+/** 清掉不再被引用的分段缓存(成片重渲后调用) */
+export function pruneSegmentCache(filmDir: string, film: FilmDoc, fps = DEFAULT_FPS, mergeSeconds = mergeSecondsFromEnv()): void {
+  const dir = resolve(filmDir)
+  const cache = cacheDirOf(dir)
+  if (!existsSync(cache)) return
+  const keep = new Set(mergeSegments(planSegments(film, fps), mergeSeconds).map((segment) => `${segmentKey(dir, film, segment)}.mp4`))
+  for (const name of readdirSync(cache)) if (name.endsWith('.mp4') && !keep.has(name)) rmSync(join(cache, name), { force: true })
+}

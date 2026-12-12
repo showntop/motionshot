@@ -1,0 +1,118 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { listReferences, readReference } from './index.js'
+
+let home = ''
+beforeEach(() => {
+  home = mkdtempSync(join(tmpdir(), 'motionshot-refs-'))
+})
+afterEach(() => {
+  rmSync(home, { recursive: true, force: true })
+})
+
+describe('参考注册表', () => {
+  it('内置的方法与风格都在,能读出全文', () => {
+    const refs = listReferences({ home, lemoLib: null })
+    expect(refs.map((ref) => ref.id)).toEqual([
+      'guide:director', 'guide:technique', 'guide:audio', 'guide:pacing', 'guide:subtitle',
+      'guide:style-keynote', 'guide:style-paper-notes', 'guide:style-blueprint-diagram', 'guide:style-chalkboard', 'guide:style-printmaking', 'guide:style-big-caption', 'guide:style-numbers', 'guide:style-documentary',
+    ])
+    expect(refs.filter((ref) => ref.kind === 'style')).toHaveLength(8)
+    expect(readReference(refs, 'guide:technique').text).toContain('window.film')
+    expect(readReference(refs, 'guide:audio').text).toContain('mix_audio')
+    expect(() => readReference(refs, 'guide:nope')).toThrow('没有这份参考')
+  })
+
+  it('检索按 id、标题、描述与标签匹配', () => {
+    const refs = (query: string) => listReferences({ home, lemoLib: null }, query).map((ref) => ref.id)
+    expect(refs('手绘')).toEqual(['guide:style-paper-notes'])
+    expect(refs('架构')).toEqual(['guide:style-blueprint-diagram'])
+    expect(refs('字幕')).toEqual(['guide:subtitle', 'guide:style-big-caption'])
+  })
+
+  it('Lemo 只在本机存在时才提供;风格、范例讲解与范例源码只在检索时出现', () => {
+    expect(listReferences({ home }).some((ref) => ref.source === 'pack:lemo')).toBe(false)
+    const lib = join(home, 'lemo-opuscar')
+    mkdirSync(join(lib, 'styles', 'neon-tubes', 'demo', 'tools'), { recursive: true })
+    writeFileSync(join(lib, 'AGENTS.md'), '# agents')
+    writeFileSync(join(lib, 'DIRECTOR.md'), '# director')
+    writeFileSync(join(lib, 'styles', 'neon-tubes', 'STYLE.md'), '# neon')
+    writeFileSync(join(lib, 'styles', 'neon-tubes', 'DEMO.md'), '# demo 讲解')
+    writeFileSync(join(lib, 'styles', 'neon-tubes', 'style.json'), JSON.stringify({ cn: '霓虹灯管', en: 'Neon Tubes', uses: ['Developer tools'], aka: ['霓虹'] }))
+    writeFileSync(join(lib, 'styles', 'neon-tubes', 'demo', 'main.js'), 'const a = 1')
+    writeFileSync(join(lib, 'styles', 'neon-tubes', 'demo', 'poster.jpg'), 'binary')
+    writeFileSync(join(lib, 'styles', 'neon-tubes', 'demo', '.hidden'), 'x')
+
+    // 不带检索词:只有常驻的方法文档
+    expect(listReferences({ home }).filter((ref) => ref.source === 'pack:lemo').map((ref) => ref.id)).toEqual(['guide:lemo-agents', 'guide:lemo-director'])
+    // 带上检索词:风格、范例讲解、范例源码都出现
+    const found = listReferences({ home }, 'neon')
+    expect(found.map((ref) => ref.id)).toEqual(['guide:lemo-style-neon-tubes', 'guide:lemo-demo-neon-tubes', 'example:lemo-neon-tubes'])
+    // 标签也能命中:用途与别名来自 style.json
+    expect(listReferences({ home }, 'Developer tools').map((ref) => ref.id)).toContain('guide:lemo-style-neon-tubes')
+    expect(listReferences({ home }, '霓虹').map((ref) => ref.id)).toContain('example:lemo-neon-tubes')
+
+    expect(readReference(found, 'guide:lemo-style-neon-tubes').text).toBe('# neon')
+    expect(readReference(found, 'guide:lemo-demo-neon-tubes').text).toBe('# demo 讲解')
+
+    // 范例源码:先列文件(只列文本、不列隐藏与二进制),再读单个文件,并带上契约差异说明
+    const listed = readReference(found, 'example:lemo-neon-tubes')
+    expect(listed.files).toEqual(['main.js'])
+    expect(listed.note).toContain('window.render(t)')
+    const file = readReference(found, 'example:lemo-neon-tubes', 'main.js')
+    expect(file.text).toBe('const a = 1')
+    expect(file.note).toContain('window.film')
+    expect(() => readReference(found, 'example:lemo-neon-tubes', '../STYLE.md')).toThrow('之外')
+    expect(() => readReference(found, 'example:lemo-neon-tubes', '.hidden')).toThrow('隐藏')
+    expect(() => readReference(found, 'example:lemo-neon-tubes', 'poster.jpg')).toThrow('二进制')
+    expect(() => readReference(found, 'example:lemo-neon-tubes', 'nope.js')).toThrow('没有')
+  })
+
+  it('脚手架目录与超限文件不进参考:检索不到、列表里也不列', () => {
+    const lib = join(home, 'lemo-opuscar')
+    mkdirSync(join(lib, 'styles', '_template', 'demo'), { recursive: true })
+    mkdirSync(join(lib, 'styles', 'neon-tubes', 'demo'), { recursive: true })
+    writeFileSync(join(lib, 'AGENTS.md'), '# agents')
+    // 脚手架:占位的 style.json 与模板文案,标签也是占位的
+    writeFileSync(join(lib, 'styles', '_template', 'STYLE.md'), '# 模板')
+    writeFileSync(join(lib, 'styles', '_template', 'DEMO.md'), '# 模板讲解')
+    writeFileSync(join(lib, 'styles', '_template', 'style.json'), JSON.stringify({ cn: '我的风格', en: 'My Style', uses: ['Use one', 'Use two'] }))
+    writeFileSync(join(lib, 'styles', '_template', 'demo', 'main.js'), 'x')
+    writeFileSync(join(lib, 'styles', 'neon-tubes', 'STYLE.md'), '# neon')
+    writeFileSync(join(lib, 'styles', 'neon-tubes', 'style.json'), JSON.stringify({ cn: '霓虹灯管', en: 'Neon Tubes', uses: ['Developer tools'] }))
+    writeFileSync(join(lib, 'styles', 'neon-tubes', 'demo', 'main.js'), 'const a = 1')
+    // 超限文件:列出来也读不了,不该让模型白试一次
+    writeFileSync(join(lib, 'styles', 'neon-tubes', 'demo', 'huge.json'), 'x'.repeat(200_001))
+
+    // 占位标签检索不到脚手架
+    expect(listReferences({ home }, 'Use one')).toEqual([])
+    expect(listReferences({ home }, '_template')).toEqual([])
+    expect(listReferences({ home }, 'neon').map((ref) => ref.id)).toEqual(['guide:lemo-style-neon-tubes', 'example:lemo-neon-tubes'])
+
+    const found = listReferences({ home }, 'neon')
+    expect(readReference(found, 'example:lemo-neon-tubes').files).toEqual(['main.js'])
+    expect(() => readReference(found, 'example:lemo-neon-tubes', 'huge.json')).toThrow('太大')
+  })
+
+  it('案例是范例工程;有策划的案例还带一份范例讲解', () => {
+    const cases = join(home, 'cases')
+    mkdirSync(join(cases, 'demo-case', 'film'), { recursive: true })
+    writeFileSync(join(cases, 'demo-case', 'case.json'), JSON.stringify({ title: '示例案例', description: '一句话', say: '做一支…', tags: ['知识'], style: '蓝图' }))
+    writeFileSync(join(cases, 'demo-case', 'film', 'treatment.md'), '# 策划')
+    const refs = listReferences({ home, lemoLib: null, casesDir: cases }, '示例案例')
+    expect(refs.map((ref) => ref.id)).toEqual(['example:case-demo-case', 'guide:case-demo-case'])
+    expect(readReference(refs, 'guide:case-demo-case').text).toBe('# 策划')
+    expect(readReference(refs, 'example:case-demo-case').files).toEqual(['case.json', 'film/treatment.md'])
+  })
+
+  it('片子自带指南按文件名列出', () => {
+    const film = join(home, 'film')
+    mkdirSync(join(film, '.motionshot', 'guides'), { recursive: true })
+    writeFileSync(join(film, '.motionshot', 'guides', 'my-style.md'), '# mine')
+    const refs = listReferences({ home, lemoLib: null, filmDir: film })
+    expect(refs.at(-1)).toMatchObject({ id: 'guide:film-my-style', source: 'film', kind: 'method' })
+    expect(readReference(refs, 'guide:film-my-style').text).toBe('# mine')
+  })
+})

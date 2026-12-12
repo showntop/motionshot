@@ -1,0 +1,12 @@
+// @motionshot/agent — 原子工具 + OpenAI 兼容工具循环 + 片子工作区。
+export * from './agent.js'
+export * from './audio.js'
+export * from './director.js'
+export * from './llm.js'
+export * from './reviewer.js'
+export * from './tools/index.js'
+export * from './film-workspace.js'
+export * from './trace.js'
+export * from './conversation.js'
+export type { PromptContext } from './prompt.js'
+export { systemPrompt, workspaceSystemPrompt } from './prompt.js'

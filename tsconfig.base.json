@@ -1,0 +1,25 @@
+{
+  // 全仓共享的 TypeScript 基础配置(严格模式):各 tsconfig 通过 extends 继承
+  "compilerOptions": {
+    "target": "ES2023",
+    "lib": ["ES2023"],
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "types": ["node"],
+
+    // 严格档:strict 之上再加常见增量严格项
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "noImplicitOverride": true,
+    "noFallthroughCasesInSwitch": true,
+    "verbatimModuleSyntax": true,
+    "isolatedModules": true,
+    "forceConsistentCasingInFileNames": true,
+    "esModuleInterop": true,
+    "resolveJsonModule": true,
+
+    // 无构建产物:运行走 tsx/vitest,这里只做类型检查
+    "noEmit": true,
+    "skipLibCheck": true
+  }
+}

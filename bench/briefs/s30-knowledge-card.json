@@ -1,0 +1,12 @@
+{
+  "id": "s30-knowledge-card",
+  "title": "知识卡片",
+  "description": "用一张会动的画布解释网页是什么",
+  "intent": "科普栏目的一条",
+  "goals": ["讲清一个概念", "看完能复述"],
+  "audience": "刚开始学做网页的人",
+  "platform": "竖屏 9:16",
+  "style": "手绘感",
+  "say": "做一支 30 秒竖屏知识卡片,主题是「网页其实就是一张会动的画布」:有旁白,有字幕,手绘感。",
+  "expect": { "seconds": 30, "orientation": "portrait", "voice": true, "music": true }
+}

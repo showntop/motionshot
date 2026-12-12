@@ -1,0 +1,12 @@
+{
+  "id": "s08-logo-sting",
+  "title": "片头",
+  "description": "个人创作者的片头:名字被一道光扫出来",
+  "intent": "频道开场,每支片子前面都用",
+  "goals": ["3 秒内出现名字", "结尾停在名字上"],
+  "audience": "频道观众",
+  "platform": "横屏 16:9",
+  "style": "暗色科技",
+  "say": "做一支 8 秒横屏片头:黑底,我的名字「林一」被一道光扫过带出来,配一个短促的音效,不要旁白。",
+  "expect": { "seconds": 8, "orientation": "landscape", "voice": false, "music": false }
+}

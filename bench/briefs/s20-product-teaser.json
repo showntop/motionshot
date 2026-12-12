@@ -1,0 +1,12 @@
+{
+  "id": "s20-product-teaser",
+  "title": "新品预告",
+  "description": "智能音箱新品预告:一句话说清是什么",
+  "intent": "发布前预热",
+  "goals": ["一句话说清产品是什么", "结尾出现名字和口号"],
+  "audience": "准备买智能音箱的人",
+  "platform": "横屏 16:9",
+  "style": "暗色科技",
+  "say": "做一支 20 秒横屏新品预告,介绍一款叫「Aura」的智能音箱:一句话说清它是什么,结尾出现名字和一句口号,暗色科技风。",
+  "expect": { "seconds": 20, "orientation": "landscape", "voice": true, "music": true }
+}

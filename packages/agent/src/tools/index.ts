@@ -1,0 +1,53 @@
+// @motionshot/agent — 原子工具。工具同步有序执行,每次修改立即落盘;
+// 失败返回 ok:false 加可读 error(校验失败给 issues),由模型自己修,不抛异常。
+// agent 只能"申请"门禁,不能"批准":批准只能来自用户(agent.ts 在用户答复后才写检查点)。
+import { assetTools } from './assets.js'
+import { chapterTools } from './chapters.js'
+import { checkTools } from './checks.js'
+import { filmTools } from './film.js'
+import { fontTools } from './fonts.js'
+import { libTools } from './libs.js'
+import { mixTools } from './mix.js'
+import { memoryTools } from './memory.js'
+import { recallTools } from './recall.js'
+import { referenceTools } from './references.js'
+import { researchTools } from './research.js'
+import { createFilmTool, updateFilmTool, workspaceScopeTools, workspaceTools } from './workspace.js'
+import { subtitleTools } from './subtitles.js'
+import { voiceTools } from './voice.js'
+import { fail, invalidArgs, validateArgs, type ToolContext, type ToolDefinition, type ToolRun } from './shared.js'
+
+export * from './shared.js'
+export { workspaceScopeTools }
+
+const TOOLS: ToolDefinition[] = [...workspaceTools, ...referenceTools, ...researchTools, ...memoryTools, ...recallTools, ...assetTools, ...filmTools, ...mixTools, ...checkTools, ...subtitleTools, ...libTools, ...fontTools, ...chapterTools, ...voiceTools, createFilmTool, updateFilmTool]
+
+// 这里没有"撤销"工具:撤销只属于用户(工作台与命令行),agent 的循环里没有回头路,也就不会拿它绕过门禁。
+
+export const toolDefinitionsOf = (tools: ToolDefinition[] = TOOLS): Array<{ type: 'function'; function: { name: string; description: string; parameters: Record<string, unknown> } }> =>
+  tools.map((tool) => ({ type: 'function' as const, function: { name: tool.name, description: tool.description, parameters: tool.parameters } }))
+
+export const toolDefinitions = toolDefinitionsOf()
+
+export const toolNames = TOOLS.map((tool) => tool.name)
+
+/**
+ * 这批工具里哪些是只读的(读文件、查清单、算一算)。
+ * 只读工具不参与"同一个调用重复发"的拦截:重读没有副作用,拦它只会把模型逼去换假参数绕路。
+ */
+export const readOnlyToolNames = (tools: ToolDefinition[] = TOOLS): Set<string> => new Set(tools.filter((tool) => tool.readOnly === true).map((tool) => tool.name))
+
+/** 执行一个工具;参数错、环境错都在这里变成 ok:false。tools 给出时只认这批工具(工作区层的对话只给工作区层的) */
+export async function executeTool(name: string, raw: unknown, ctx: ToolContext, tools: ToolDefinition[] = TOOLS): Promise<ToolRun> {
+  const tool = tools.find((item) => item.name === name)
+  if (!tool) return fail(`没有这个工具:${name}`, undefined, { code: 'unknown_tool' })
+  const args = (raw ?? {}) as Record<string, unknown>
+  // 参数先按声明的形状过一遍:缺必填、类型不对、多余的键都在这里说清,不让工具自己抛一句没头没尾的错
+  const problems = validateArgs(tool, args)
+  if (problems.length > 0) return invalidArgs(tool, problems)
+  try {
+    return await tool.run(args, ctx)
+  } catch (error) {
+    return fail(error, undefined, { code: 'tool_error' })
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "id": "m300-course-lecture",
+  "title": "课程讲解",
+  "description": "五分钟课程:视频为什么是一帧一帧画出来的",
+  "intent": "入门课程的第一节",
+  "goals": ["讲清原理", "每节有小结"],
+  "audience": "零基础学员",
+  "platform": "横屏 16:9",
+  "style": "黑板",
+  "say": "做一支 5 分钟横屏课程讲解,主题「视频为什么是一帧一帧画出来的」:分三节,每节结尾一句小结,有旁白、字幕和配乐。",
+  "expect": { "seconds": 300, "orientation": "landscape", "voice": true, "music": true, "chapters": true }
+}

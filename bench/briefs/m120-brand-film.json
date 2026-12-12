@@ -1,0 +1,12 @@
+{
+  "id": "m120-brand-film",
+  "title": "品牌片",
+  "description": "两分钟品牌片:一个团队为什么做这件事",
+  "intent": "官网与展会循环播放",
+  "goals": ["讲清为什么做", "有情绪起伏"],
+  "audience": "潜在客户与合作伙伴",
+  "platform": "横屏 16:9",
+  "style": "暗色纪录片",
+  "say": "做一支 2 分钟横屏品牌片,讲一个三人团队为什么决定做「把网页变成视频」这件事:有旁白、字幕和配乐,分四段:问题、想法、过程、现在。",
+  "expect": { "seconds": 120, "orientation": "landscape", "voice": true, "music": true }
+}

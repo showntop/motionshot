@@ -1,0 +1,12 @@
+{
+  "id": "s15-data-vertical",
+  "title": "数据播报",
+  "description": "一个月度数据快报:三个数字依次出现",
+  "intent": "社交媒体月度更新",
+  "goals": ["三个数字都读得清", "竖屏满屏"],
+  "audience": "关注这个账号的普通用户",
+  "platform": "竖屏 9:16",
+  "style": "数字动画",
+  "say": "把「这个月有 1 万人在用」「平均每天 3 分钟」「覆盖 12 个城市」做成一支 15 秒竖屏数据播报,三个数字依次出现,有旁白读出来。",
+  "expect": { "seconds": 15, "orientation": "portrait", "voice": true, "music": true }
+}

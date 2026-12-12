@@ -1,0 +1,25 @@
+{
+  "name": "@motionshot/capabilities",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "files": [
+    "src",
+    "!src/**/*.test.ts"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/showntop/motionshot.git",
+    "directory": "packages/capabilities"
+  },
+  "bugs": {
+    "url": "https://github.com/showntop/motionshot/issues"
+  },
+  "homepage": "https://github.com/showntop/motionshot#readme",
+  "dependencies": {
+    "msedge-tts": "2.1.1"
+  }
+}

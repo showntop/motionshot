@@ -1,0 +1,12 @@
+{
+  "id": "s45-tutorial",
+  "title": "分步教程",
+  "description": "三步教程:怎么把网页变成视频",
+  "intent": "产品上手教程",
+  "goals": ["三步各用一镜", "每步有一句说明"],
+  "audience": "第一次用这个产品的人",
+  "platform": "竖屏 9:16",
+  "style": "蓝图层",
+  "say": "做一支 45 秒竖屏分步教程,主题「怎么把网页变成视频」:三步各用一镜,每步一句旁白,蓝图风格。",
+  "expect": { "seconds": 45, "orientation": "portrait", "voice": true, "music": true }
+}

@@ -1,0 +1,12 @@
+{
+  "id": "s90-talking-clip",
+  "title": "口播切片",
+  "description": "口播切片:为什么你的视频没人看完",
+  "intent": "从长口播里切一条出来",
+  "goals": ["前 3 秒有钩子", "大字幕跟旁白走"],
+  "audience": "做短视频的人",
+  "platform": "竖屏 9:16",
+  "style": "大字幕",
+  "say": "做一支 90 秒竖屏口播切片,主题「为什么你的视频没人看完」:开头三秒抛出问题,大字幕跟着旁白走。",
+  "expect": { "seconds": 90, "orientation": "portrait", "voice": true, "music": true }
+}

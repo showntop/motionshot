@@ -1,0 +1,12 @@
+{
+  "id": "m1800-documentary",
+  "title": "纪录长片",
+  "description": "三十分钟纪录长片:一条河流的百年",
+  "intent": "频道的长片栏目",
+  "goals": ["六章各有主题", "全程有旁白和字幕"],
+  "audience": "喜欢长纪录片的观众",
+  "platform": "横屏 16:9",
+  "style": "暗色纪录片",
+  "say": "做一支 30 分钟横屏纪录长片,讲一条河流的一百年:分六章,每章 5 分钟左右,章首有标题卡,全程有旁白、字幕和配乐。事实用常识性的说法,不要编造具体数字。",
+  "expect": { "seconds": 1800, "orientation": "landscape", "voice": true, "music": true, "chapters": true }
+}
