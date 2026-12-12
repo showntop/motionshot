@@ -3,6 +3,7 @@
 // 门禁照旧:批准只能来自用户(autoApprove 只给测试集用)。
 import type { Capabilities } from '@motionshot/capabilities'
 import type { ReferenceOptions } from '@motionshot/guides'
+import type { HumanDecisions, LibraryRecord } from '@motionshot/store'
 import { Agent, type AgentEvent, type AgentOutcome } from './agent.js'
 import type { LLM } from './llm.js'
 import { FilmWorkspace, type Chapter } from './film-workspace.js'
@@ -10,6 +11,10 @@ import { AUTO_ANSWER, qualityProfile } from './tools/shared.js'
 
 export interface DirectorOptions {
   filmDir: string
+  /** 这部片子在库里的记录 */
+  record: LibraryRecord
+  /** 人的决定通道:批准与选择由它写进库;不给就只能停在等确认的地方 */
+  human?: HumanDecisions
   llm: LLM
   capabilities: Capabilities
   references?: ReferenceOptions
@@ -57,7 +62,7 @@ function chapterBrief(chapter: Chapter, index: number, total: number): string {
 
 /** 从没做完的章接着做:每章一个干净上下文,已确认或已渲染的章跳过 */
 export async function runChapters(options: DirectorOptions): Promise<DirectorResult> {
-  const workspace = new FilmWorkspace(options.filmDir)
+  const workspace = new FilmWorkspace(options.filmDir, options.record)
   const chapters = workspace.chapters()
   const budget = options.budget ?? budgetFromEnv()
   const runs: ChapterRun[] = []
@@ -78,6 +83,7 @@ export async function runChapters(options: DirectorOptions): Promise<DirectorRes
       llm: options.llm,
       capabilities: options.capabilities,
       workspace,
+      ...(options.human ? { human: options.human } : {}),
       ...(options.references ? { references: options.references } : {}),
       maxSteps: options.maxSteps ?? qualityProfile().maxSteps,
       // 上一章停在半路的草稿就是这一章要接着修的,不能丢

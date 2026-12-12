@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createCapabilities } from '@motionshot/capabilities'
+import { filmRecord, humanDecisions, libraryStore, openDatabase, openSqlite, type HumanDecisions } from '@motionshot/store'
 import { Agent } from './agent.js'
 import { ScriptedLLM, toolCall, type LLMMessage } from './llm.js'
 import { FilmWorkspace } from './film-workspace.js'
@@ -17,10 +18,22 @@ const final = (text: string): LLMMessage => ({ role: 'assistant', content: text 
 
 let dir = ''
 let workspace: FilmWorkspace
+let human: HumanDecisions
+
+/** 测试里的「用户」:这部片子在库里的记录,以及写人的决定的那条通道(内存库,不落盘) */
+function filmOf(filmDir: string): { workspace: FilmWorkspace; human: HumanDecisions } {
+  const database = openDatabase(openSqlite(':memory:'))
+  const library = libraryStore(database.driver)
+  const ws = library.createWorkspace({ slug: 'test' })
+  const film = library.createFilm({ workspaceId: ws.id, slug: 'film' })
+  return { workspace: new FilmWorkspace(filmDir, filmRecord(database.driver, film.id)), human: humanDecisions(database.driver, film.id) }
+}
 
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'motionshot-draft-'))
-  workspace = new FilmWorkspace(dir)
+  const film = filmOf(dir)
+  workspace = film.workspace
+  human = film.human
   mkdirSync(join(dir, 'shots'))
   writeFileSync(join(dir, 'film.html'), FILM)
   writeFileSync(join(dir, 'shots/one.html'), PAGE)
@@ -61,14 +74,15 @@ describe('返修草稿', () => {
     writeFileSync(workspace.path('shots/one.html'), PAGE.replace('2', '3'))
     writeFileSync(workspace.path('assets/b.wav'), 'new')
     writeFileSync(workspace.path('film.mp4'), 'rendered')
-    writeFileSync(workspace.path('.state/checkpoints.json'), '{"look":{"approved":true}}')
+    // 门禁不在文件里了;草稿里写的是仍然随草稿走的工具状态
+    writeFileSync(workspace.path('.state/credits.json'), '[{"file":"assets/b.wav","source":"自制","license":"项目自有"}]')
     workspace.appendDecision({ category: 'style', subject: 'x', choice: 'y' })
     workspace.remember('k', '.state/stills/k.png')
 
     // 真正的文件夹还是开工前的样子;素材与分段缓存是硬链接
     expect(text('shots/one.html')).toBe(PAGE)
     expect(existsSync(join(dir, 'film.mp4'))).toBe(false)
-    expect(existsSync(join(dir, '.state/checkpoints.json'))).toBe(false)
+    expect(existsSync(join(dir, '.state/credits.json'))).toBe(false)
     expect(inode(join(workspace.dir, 'assets/a.wav'))).toBe(inode(join(dir, 'assets/a.wav')))
     expect(inode(join(workspace.dir, '.state/cache/render/old.mp4'))).toBe(inode(join(dir, '.state/cache/render/old.mp4')))
     rmSync(workspace.path('assets/a.wav'))
@@ -77,7 +91,7 @@ describe('返修草稿', () => {
     expect(workspace.inDraft).toBe(false)
     expect(text('shots/one.html')).toContain('duration: 3')
     expect(existsSync(join(dir, 'film.mp4'))).toBe(true)
-    expect(state('checkpoints.json')).toEqual({ look: { approved: true } })
+    expect(state('credits.json')).toEqual([{ file: 'assets/b.wav', source: '自制', license: '项目自有' }])
     // 草稿里删掉的文件合并后也没有;素材按内容寻址,只增不减(旧快照还要用)
     expect(existsSync(join(dir, 'assets/a.wav'))).toBe(true)
     expect(existsSync(join(dir, 'assets/b.wav'))).toBe(true)
@@ -114,12 +128,13 @@ describe('返修草稿', () => {
     expect(workspace.discardDraft()).toBe(false)
   })
 
-  it('批准不随草稿丢:草稿里批准 look,这一轮没交付被丢掉,下一轮仍然算已批准', () => {
-    workspace.beginDraft('第一轮', workspace.snapshot('第一轮'))
-    workspace.approve('look', '分镜与关键帧')
-    expect(workspace.approved('look'), '草稿里刚批准').toBe(true)
+  it('批准不随草稿丢:门禁在库里,草稿的生死不影响它', () => {
+    human.approve('look', { summary: '分镜与关键帧' })
+    expect(workspace.approved('look'), '刚批准').toBe(true)
 
     // 这一轮没交付:草稿被丢掉(轮次用尽、用户中止、下一句重新开工都会走到这里)
+    workspace.beginDraft('第一轮', workspace.snapshot('第一轮'))
+    expect(workspace.approved('look'), '草稿里').toBe(true)
     workspace.discardDraft()
     expect(workspace.approved('look'), '草稿丢掉之后').toBe(true)
 
@@ -149,7 +164,7 @@ describe('返修草稿', () => {
     workspace.snapshot('x')
     workspace.beginDraft('x', 1)
     // 中途进程重启:从 draft.json 认回草稿
-    const again = new FilmWorkspace(dir)
+    const again = new FilmWorkspace(dir, workspace.record)
     expect(again.inDraft).toBe(true)
     expect(again.draft()?.label).toBe('x')
   })
@@ -337,8 +352,8 @@ describe('草稿合并带走工具状态', () => {
   })
 
   it('真目录里已有状态文件时开草稿不报错:草稿的状态目录要先建好', () => {
-    writeFileSync(join(dir, '.state', 'checkpoints.json'), JSON.stringify({ look: { approved: true } }))
+    writeFileSync(join(dir, '.state', 'credits.json'), JSON.stringify([{ file: 'assets/a.wav', source: '自制', license: '项目自有' }]))
     expect(() => workspace.beginDraft('第二轮', workspace.snapshot('开工前'))).not.toThrow()
-    expect(existsSync(join(workspace.stateDir, 'checkpoints.json'))).toBe(true)
+    expect(existsSync(join(workspace.stateDir, 'credits.json'))).toBe(true)
   })
 })

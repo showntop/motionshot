@@ -19,6 +19,7 @@ export interface LibraryStore {
   findWorkspace(slug: string): WorkspaceRow | null
   listFilms(workspaceId: string): FilmRow[]
   findFilm(workspaceId: string, slug: string): FilmRow | null
+  findFilmById(filmId: string): FilmRow | null
   /** createdAt:同步索引时沿用文件里记的创建时间;不给就是现在 */
   createWorkspace(input: { slug: string; createdAt?: string }): WorkspaceRow
   /** reviewRounds:变体沿用来源片子的审查轮次;createdAt 同 createWorkspace */

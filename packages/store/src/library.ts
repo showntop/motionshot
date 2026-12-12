@@ -2,7 +2,7 @@
 // 库是状态的权威,文件是内容的权威:内容先落、状态后写。反过来(状态说东西在、内容没了)才是危险方向。
 // 工作区与片子的列表是派生索引:磁盘上有哪些文件夹才是权威,库里的行跟着它走。
 // sync 只补缺的行、不删行:门禁与手改是纯库数据,删掉一行它们就跟着没了。
-import { copyFileSync, existsSync, linkSync, mkdirSync, readdirSync, rmSync, statSync } from 'node:fs'
+import { copyFileSync, cpSync, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import {
   addFilm,
@@ -23,6 +23,7 @@ import { decisionStore } from './decision-store.js'
 import type { SqlDriver } from './driver.js'
 import { libraryStore } from './library-store.js'
 import type { DecisionStore, LibraryStore } from './store.js'
+import { exportFilmState, importFilmState, type FilmState, type ImportedFilm } from './transfer.js'
 import type { FilmRow, WorkspaceRow } from './types.js'
 
 /** 建片子时带的信息:落进片子自己的 film.json */
@@ -52,6 +53,10 @@ export interface LibraryService {
   deleteWorkspace(workspace: string): void
   /** 用一个案例开工:建工作区与片子,把案例的源文件与素材带过去;成片、状态、对话不带 */
   forkCase(casesDir: string, id: string, name?: string): { workspace: WorkspaceRow; film: FilmRow }
+  /** 导出包:片子目录(含它自己的 .state/)拷到 target/film,状态行写进 target/state.json */
+  exportFilm(input: { workspace: string; film: string; target: string }): FilmState
+  /** 导入一个导出包:UUID 保持不变;与库里的行冲突时按「新建副本」处理,不覆盖 */
+  importFilm(input: { source: string }): ImportedFilm
 }
 
 /** 文件里记的创建时间;没有或读不到就按现在算 */
@@ -208,6 +213,33 @@ export function libraryService(root: string, driver: SqlDriver): LibraryService 
         }
       }
       return { workspace, film }
+    },
+
+    exportFilm: ({ workspace, film, target }) => {
+      sync()
+      const found = requireFilm(workspace, film)
+      mkdirSync(target, { recursive: true })
+      cpSync(join(root, workspace, film), join(target, 'film'), { recursive: true })
+      const state = exportFilmState(driver, found.film.id)
+      writeFileSync(join(target, 'state.json'), `${JSON.stringify(state, null, 2)}\n`)
+      return state
+    },
+
+    importFilm: ({ source }) => {
+      sync()
+      const state = JSON.parse(readFileSync(join(source, 'state.json'), 'utf8')) as FilmState
+      const imported = importFilmState(driver, state)
+      const dir = join(root, imported.workspace.slug, imported.film.slug)
+      try {
+        mkdirSync(dirname(dir), { recursive: true })
+        cpSync(join(source, 'film'), dir, { recursive: true })
+      } catch (error) {
+        // 内容没落下来:刚写的行撤掉,不留一部指向空文件夹的片子
+        library.deleteFilm(imported.film.id)
+        rmSync(dir, { recursive: true, force: true })
+        throw error
+      }
+      return imported
     },
   }
   return service

@@ -374,11 +374,9 @@ export function addFilm(root: string, workspace: string, name: string, options: 
       mkdirSync(dirname(join(dir, file)), { recursive: true })
       copyFileSync(join(source.dir, file), join(dir, file))
     }
-    // 手改、门禁、致谢随片子带走;缓存与对话不带
-    for (const state of ['overrides.json', 'checkpoints.json', 'credits.json', 'review.json']) {
-      const from = join(source.dir, STATE_DIR, state)
-      if (existsSync(from)) linkOrCopy(from, join(dir, STATE_DIR, state))
-    }
+    // 致谢随片子带走;门禁、手改与审查轮次在库里,由 libraryService 一并搬过去;缓存与对话不带
+    const credits = join(source.dir, STATE_DIR, 'credits.json')
+    if (existsSync(credits)) linkOrCopy(credits, join(dir, STATE_DIR, 'credits.json'))
     linkDirFiles(join(source.dir, STATE_DIR, 'cache', 'render'), join(dir, STATE_DIR, 'cache', 'render'))
   } else {
     writeFileInProject(dir, 'film.html', serializeFilm(createFilm()))

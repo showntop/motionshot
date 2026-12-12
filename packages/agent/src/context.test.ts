@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { FilmDoc } from '@motionshot/protocol'
 import { writeFilm } from '@motionshot/protocol'
+import { filmRecord, libraryStore, openDatabase, openSqlite } from '@motionshot/store'
 import { CONTEXT_BUDGET_TOKENS, DEFAULT_CHARS_PER_TOKEN, TOOL_RESULT_LIMIT_TOKENS, addMemory, calibrateCharsPerToken, contextView, contextViewWithStats, currentCharsPerToken, memoryBrief, messageChars, projectForModel, readMemory, readVoiceIndex, rememberVoice, stateIndex, stripStateMessages, type FoldState } from './context.js'
 import { FilmWorkspace } from './film-workspace.js'
 import type { LLMMessage } from './llm.js'
@@ -17,9 +18,14 @@ afterEach(() => {
 function workspace(): FilmWorkspace {
   const dir = mkdtempSync(join(tmpdir(), 'motionshot-context-'))
   dirs.push(dir)
-  const film = new FilmWorkspace(dir)
-  film.ensureFilm()
-  return film
+  // 片子在库里的记录:门禁、手改、决策审计与审查轮次都在这里(内存库,不落盘)
+  const database = openDatabase(openSqlite(':memory:'))
+  const library = libraryStore(database.driver)
+  const ws = library.createWorkspace({ slug: 'test' })
+  const film = library.createFilm({ workspaceId: ws.id, slug: 'film' })
+  const filmWorkspace = new FilmWorkspace(dir, filmRecord(database.driver, film.id))
+  filmWorkspace.ensureFilm()
+  return filmWorkspace
 }
 
 const page = (id: string): FilmDoc['tracks'][number]['clips'][number] => ({

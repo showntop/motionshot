@@ -25,6 +25,7 @@ export function libraryStore(driver: SqlDriver): LibraryStore {
     findWorkspace: (slug) => driver.get<WorkspaceRow>(`SELECT ${WORKSPACE_COLUMNS} FROM workspace WHERE slug = ?`, [slug]) ?? null,
     listFilms: (workspaceId) => driver.all<FilmRow>(`SELECT ${FILM_COLUMNS} FROM film WHERE workspace_id = ? ORDER BY created_at, slug`, [workspaceId]),
     findFilm: (workspaceId, slug) => driver.get<FilmRow>(`SELECT ${FILM_COLUMNS} FROM film WHERE workspace_id = ? AND slug = ?`, [workspaceId, slug]) ?? null,
+    findFilmById: (filmId) => driver.get<FilmRow>(`SELECT ${FILM_COLUMNS} FROM film WHERE id = ?`, [filmId]) ?? null,
 
     createWorkspace: ({ slug, createdAt }) => {
       const id = randomUUID()

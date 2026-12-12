@@ -1,18 +1,18 @@
 // @motionshot/agent — 片子工作区:一个片子文件夹(OpenFilm 眼里的 project)加一份 .state/ 状态。
-// 状态全部是可读的 JSON,agent 不直接碰它,只通过工具读写。
+// 状态是可读的 JSON,agent 不直接碰它,只通过工具读写。
+// 门禁、手改、决策审计与审查轮次不在文件里,在库里的那一份记录中(见 @motionshot/store 的 LibraryRecord):
+// 门禁与手改只能由人写,这个类只有读它们的份。
 //   cache.json       内容寻址缓存(只缓存确定性步骤)
-//   overrides.json   人工手改,put_film 时按片段合并回剪辑单,agent 覆盖不掉
-//   checkpoints.json 门禁:阶段是否被人批准;批准只能来自用户,不能来自 agent
-//   review.json      审查轮次(最多两轮,之后带警告交付)
-//   credits.json    第三方素材与许可
-//   decisions.jsonl  决策日志,只追加
+//   stills.json      镜头 id → 关键帧
+//   credits.json     第三方素材与许可
 //   history/<n>/     每轮返修前的快照,撤销用
 //   drafts/<n>/      返修中的草稿:这一轮的所有改动先落在这里,模型交付且片子合规才合并回去
 //   draft.json       当前草稿的标记:id、标签、对应的快照
 import { createHash } from 'node:crypto'
-import { appendFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
-import { FILM_FILE, STATE_DIR, createFilm, linkOrCopy, readProject, serializeFilm, writeFileInProject, type CheckpointDecision, type Issue, type Override, type PlanOption, type StyleOption } from '@motionshot/protocol'
+import { FILM_FILE, STATE_DIR, createFilm, linkOrCopy, readProject, serializeFilm, writeFileInProject, type CheckpointDecision, type Issue, type Override } from '@motionshot/protocol'
+import type { LibraryRecord } from '@motionshot/store'
 
 /** 快照时跳过的目录与产物 */
 const SKIP_DIRS = new Set(['.openfilm', STATE_DIR, '.git', 'node_modules'])
@@ -22,7 +22,7 @@ const SKIP_FILE = /\.(mp4|mov|webm|tmp-\d+)$/
  * 工具写进 .state/ 的状态都要列在这里:漏掉一个,草稿合并时它就随草稿目录一起没了。
  * 事实台账、配音索引、长片记忆与字体记录曾经这样丢过——下一轮读不到台账,也不知道旁白已经生成过。
  */
-const DRAFT_STATE_FILES = ['cache.json', 'conversation.jsonl', 'conversation.json', 'checkpoints.json', 'review.json', 'credits.json', 'overrides.json', 'stills.json', 'research.json', 'voice-index.json', 'memory.json', 'fonts.json', 'music.json']
+const DRAFT_STATE_FILES = ['cache.json', 'conversation.jsonl', 'conversation.json', 'credits.json', 'stills.json', 'research.json', 'voice-index.json', 'memory.json', 'fonts.json', 'music.json']
 /** 入草稿、合并回去时只增不减的缓存(文件按内容命名) */
 const DRAFT_STATE_CACHES = ['cache', 'stills']
 const MEDIA_FILE = /\.(mp4|mov|webm)$/
@@ -148,9 +148,12 @@ function linkTree(source: string, target: string): void {
 export class FilmWorkspace {
   /** 片子真正的文件夹:用户看的、交付的都是它 */
   readonly home: string
+  /** 这部片子(或这个工作区)在库里的记录:门禁、手改、决策审计与审查轮次 */
+  readonly record: LibraryRecord
 
-  constructor(filmDir: string) {
+  constructor(filmDir: string, record: LibraryRecord) {
     this.home = resolve(filmDir)
+    this.record = record
     mkdirSync(this.home, { recursive: true })
   }
 
@@ -264,9 +267,6 @@ export class FilmWorkspace {
       rmSync(join(homeState, name), { force: true })
       renameSync(from, join(homeState, name))
     }
-    // 这一轮的决策接在日志后面
-    const decisions = join(draft, STATE_DIR, 'decisions.jsonl')
-    if (existsSync(decisions)) appendFileSync(join(homeState, 'decisions.jsonl'), readFileSync(decisions))
     rmSync(draft, { recursive: true, force: true })
     rmSync(join(homeState, 'draft.json'), { force: true })
     return true
@@ -363,74 +363,32 @@ export class FilmWorkspace {
     this.writeJson('stills.json', all)
   }
 
-  /** 人工手改:按片段 id 保存 */
+  /** 人工手改:按片段 id;put_film 落盘时按片段合并回剪辑单,agent 覆盖不掉 */
   overrides(): Record<string, Override[]> {
-    return this.readJson<Record<string, Override[]>>('overrides.json', {})
+    return this.record.overrides()
   }
 
-  setOverrides(clipId: string, overrides: Override[]): void {
-    const all = this.overrides()
-    if (overrides.length === 0) delete all[clipId]
-    else all[clipId] = overrides
-    this.writeJson('overrides.json', all)
-  }
-
+  /** 门禁:阶段 → 是否被人批准、说明、用户在提案里选的那一版 */
   checkpoints(): Checkpoints {
-    // 真正文件夹里的确认(章)在草稿之外,合在一起看
-    return { ...this.readHome<Checkpoints>('checkpoints.json', {}), ...this.readJson<Checkpoints>('checkpoints.json', {}) }
-  }
-
-  /** 只有用户答复才走这里;agent 没有对应的工具 */
-  approve(stage: Stage, summary?: string): void {
-    const previous = this.checkpoints()[stage]
-    // 保留已有的决定:批准 treatment 时不要把用户选的那一版冲掉
-    const entry = { ...previous, approved: true, at: new Date().toISOString(), ...(summary ? { summary } : {}) }
-    const next = { ...this.checkpoints(), [stage]: entry }
-    this.writeJson('checkpoints.json', next)
-    // 批准是用户给的,不随草稿生死:同时写进真正的文件夹。
-    // 以前只写草稿,这一轮没交付(轮次用尽、用户中止)草稿被丢掉,批准就跟着没了,下一轮又得重新申请。
-    this.writeHome('checkpoints.json', { ...this.readHome<Checkpoints>('checkpoints.json', {}), [stage]: entry })
-    if (!stage.startsWith('chapter:')) return
-    const chapters = this.chapters()
-    const chapter = chapters.find((item) => item.id === stage.slice('chapter:'.length))
-    if (chapter && chapter.status !== 'rendered') {
-      chapter.status = 'approved'
-      chapter.approvedAt = entry.at
-      this.setChapters(chapters)
+    const out: Checkpoints = {}
+    for (const row of this.record.checkpoints()) {
+      out[row.stage] = {
+        approved: row.approved,
+        at: row.at,
+        ...(row.summary ? { summary: row.summary } : {}),
+        ...(row.decision ? { decision: row.decision as CheckpointDecision } : {}),
+      }
     }
+    return out
   }
 
   approved(stage: Stage): boolean {
-    return this.checkpoints()[stage]?.approved === true
+    return this.record.checkpoints().some((row) => row.stage === stage && row.approved)
   }
 
   /** 用户在候选里选中的那一版;没有就是 null(提案还没选或选的是文字) */
   decision(stage: Stage): CheckpointDecision | null {
-    return this.checkpoints()[stage]?.decision ?? null
-  }
-
-  /**
-   * 用户在提案里选了一版:这是用户决定,和批准一样不随草稿生死。
-   * 结构/风格变了,之前确认过的分镜与样片不再作数——清掉 look/sample,逼着重新确认。
-   */
-  recordDecision(stage: Stage, kind: 'structure' | 'style', chosen: PlanOption | StyleOption, summary?: string): void {
-    const at = new Date().toISOString()
-    const previous = this.checkpoints()[stage]?.decision
-    const decision: CheckpointDecision = {
-      at,
-      ...(previous?.style ? { style: previous.style } : {}),
-      ...(previous?.structure ? { structure: previous.structure } : {}),
-      ...(kind === 'style' ? { style: chosen as StyleOption } : { structure: chosen as PlanOption }),
-    }
-    const entry = { approved: true, at, ...(summary ? { summary } : {}), decision }
-    const next = { ...this.checkpoints(), [stage]: entry }
-    delete next.look
-    delete next.sample
-    this.writeJson('checkpoints.json', next)
-    const home = { ...this.readHome<Checkpoints>('checkpoints.json', {}), [stage]: entry }
-    delete home.look
-    delete home.sample
-    this.writeHome('checkpoints.json', home)
+    return (this.record.checkpoints().find((row) => row.stage === stage)?.decision as CheckpointDecision | undefined) ?? null
   }
 
   chapters(): Chapter[] {
@@ -441,14 +399,22 @@ export class FilmWorkspace {
     this.writeHome('chapters.json', chapters)
   }
 
+  /** 用户确认了某一章:门禁由人写进库,章的进度跟着门禁走 */
+  confirmChapter(id: string, at: string): void {
+    const chapters = this.chapters()
+    const chapter = chapters.find((item) => item.id === id)
+    if (!chapter || chapter.status === 'rendered') return
+    chapter.status = 'approved'
+    chapter.approvedAt = at
+    this.setChapters(chapters)
+  }
+
   reviewRounds(): number {
-    return this.readJson<{ rounds: number }>('review.json', { rounds: 0 }).rounds
+    return this.record.reviewRounds()
   }
 
   addReviewRound(): number {
-    const rounds = this.reviewRounds() + 1
-    this.writeJson('review.json', { rounds })
-    return rounds
+    return this.record.addReviewRound()
   }
 
   credits(): Credit[] {
@@ -462,16 +428,12 @@ export class FilmWorkspace {
   }
 
   decisions(): Decision[] {
-    const file = join(this.stateDir, 'decisions.jsonl')
-    if (!existsSync(file)) return []
-    return readFileSync(file, 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line) as Decision)
+    return this.record.decisions().map((row) => ({ at: row.at, ...(row.payload as Omit<Decision, 'at'>) }))
   }
 
-  /** 决策日志只追加,不改旧条目 */
+  /** 决策审计只追加,不改旧条目 */
   appendDecision(decision: Omit<Decision, 'at'>): void {
-    mkdirSync(this.stateDir, { recursive: true })
-    const entry: Decision = { at: new Date().toISOString(), ...decision }
-    writeFileSync(join(this.stateDir, 'decisions.jsonl'), `${JSON.stringify(entry)}\n`, { flag: 'a' })
+    this.record.appendDecision(decision)
   }
 
   /**

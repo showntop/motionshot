@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createCapabilities } from '@motionshot/capabilities'
 import { libraryRoot } from '@motionshot/protocol'
 import { ScriptedLLM, toolCall, FilmWorkspace, type LLM, type LLMMessage, type LLMRequest } from '@motionshot/agent'
+import { filmRecord, libraryStore, openDatabase, openSqlite } from '@motionshot/store'
 import { ffmpegPath } from '@motionshot/review'
 import { SETTING_KEYS } from './settings.js'
 import { slug, startStudioServer, trustedHost, trustedOrigin, uniqueName } from './server.js'
@@ -81,6 +82,15 @@ function makeFilm(dir: string): void {
   mkdirSync(join(dir, 'shots'), { recursive: true })
   writeFileSync(join(dir, 'film.html'), FILM)
   writeFileSync(join(dir, 'shots/one.html'), PAGE)
+}
+
+/** 只用 outName / writeJson / beginDraft / snapshot 的用例:给片子一份内存库里的记录就够 */
+function filmOf(dir: string): FilmWorkspace {
+  const database = openDatabase(openSqlite(':memory:'))
+  const library = libraryStore(database.driver)
+  const ws = library.createWorkspace({ slug: 'test' })
+  const film = library.createFilm({ workspaceId: ws.id, slug: 'film' })
+  return new FilmWorkspace(dir, filmRecord(database.driver, film.id))
 }
 
 describe('工作台:两级库', () => {
@@ -776,7 +786,7 @@ describe('工作台:对话与草稿', () => {
     const film = await post('/api/workspaces/chat/films', {})
     const dir = join(root, 'chat', film.name)
     makeFilm(dir)
-    const ws = new FilmWorkspace(dir)
+    const ws = filmOf(dir)
     const out = ws.outName()
     writeFileSync(join(dir, out), 'mp4')
     ws.writeJson('cache.json', { refs: {}, film: { key: 'k', out } })
@@ -798,7 +808,7 @@ describe('工作台:对话与草稿', () => {
     const film = await post('/api/workspaces/chat/films', {})
     const dir = join(root, 'chat', film.name)
     makeFilm(dir)
-    const ws = new FilmWorkspace(dir)
+    const ws = filmOf(dir)
     const out = ws.outName()
     writeFileSync(join(dir, out), 'old')
     ws.writeJson('cache.json', { refs: {}, film: { key: 'k', out }, failed: { at: new Date().toISOString(), out, message: '渲染器退出码 1' } })

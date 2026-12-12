@@ -10,7 +10,7 @@ import { filmDuration, libraryRoot, readProject } from '@motionshot/protocol'
 import { createAgent, type AgentEvent, type AgentOutcome } from '../packages/agent/src/agent.js'
 import { defaultOut } from '../packages/render/src/render.js'
 import { review } from '../packages/review/src/inspect.js'
-import { libraryService, openLibraryDatabase, type LibraryService } from '../packages/store/src/index.js'
+import { libraryService, openLibraryDatabase, filmRecord, humanDecisions, type LibraryService, type SqlDriver } from '../packages/store/src/index.js'
 
 interface Brief {
   id: string
@@ -41,13 +41,13 @@ function loadBriefs(): Brief[] {
     .map((name) => JSON.parse(readFileSync(join(briefsDir, name), 'utf8')) as Brief)
 }
 
-async function runBrief(brief: Brief, library: LibraryService, maxSteps: number): Promise<Record<string, unknown>> {
+async function runBrief(brief: Brief, library: LibraryService, driver: SqlDriver, maxSteps: number): Promise<Record<string, unknown>> {
   const workspace = brief.id
   // 重跑同一条简报:上一次的片子连同库里的行一起清掉
   if (library.findWorkspace(workspace) || existsSync(join(library.root, workspace))) library.deleteWorkspace(workspace)
   library.createWorkspace({ name: workspace, info: { title: brief.title, description: brief.description } })
-  library.createFilm({ workspace, name: 'main', options: { label: brief.title } })
-  const filmDir = join(library.root, workspace, 'main')
+  const film = library.createFilm({ workspace, name: 'main', options: { label: brief.title } })
+  const filmDir = join(library.root, workspace, film.slug)
 
   const tools: Record<string, { calls: number; failed: number }> = {}
   let steps = 0
@@ -61,7 +61,7 @@ async function runBrief(brief: Brief, library: LibraryService, maxSteps: number)
   }
 
   const started = Date.now()
-  const agent = createAgent({ filmDir, maxSteps, onEvent })
+  const agent = createAgent({ filmDir, record: filmRecord(driver, film.id), human: humanDecisions(driver, film.id), maxSteps, onEvent })
   let outcome: AgentOutcome = await agent.send(brief.say)
   const answers: string[] = []
   while (outcome.status === 'paused') {
@@ -137,7 +137,7 @@ async function main(): Promise<void> {
     const library = libraryService(root, database.driver)
     for (const brief of wanted) {
       console.log(`\n=== ${brief.id}(${brief.expect.seconds}s ${brief.expect.orientation})`)
-      const result = await runBrief(brief, library, maxSteps)
+      const result = await runBrief(brief, library, database.driver, maxSteps)
       const file = join(here, 'results', `${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}-${brief.id}.json`)
       writeFileSync(file, `${JSON.stringify(result, null, 2)}\n`)
       console.log(`状态 ${result.status} · ${result.minutes} 分钟 · 工具 ${result.toolCalls} 次 · 检查 ${JSON.stringify(result.checks)}`)

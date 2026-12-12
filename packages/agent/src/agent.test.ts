@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createCapabilities } from '@motionshot/capabilities'
 import { createWorkspace, libraryRoot } from '@motionshot/protocol'
+import { filmRecord, humanDecisions, libraryStore, openDatabase, openSqlite, workspaceRecord, type HumanDecisions } from '@motionshot/store'
 import { Agent, isApproval } from './agent.js'
 import { plainUserText, readConversation, replayConversation } from './conversation.js'
 import { TraceLog, readFullTrace } from './trace.js'
@@ -16,10 +17,30 @@ const final = (text: string): LLMMessage => ({ role: 'assistant', content: text 
 
 let dir = ''
 let workspace: FilmWorkspace
+let human: HumanDecisions
+
+/** 测试里的「用户」:这部片子在库里的记录,以及写人的决定的那条通道(内存库,不落盘) */
+function filmOf(filmDir: string): { workspace: FilmWorkspace; human: HumanDecisions } {
+  const database = openDatabase(openSqlite(':memory:'))
+  const library = libraryStore(database.driver)
+  const ws = library.createWorkspace({ slug: 'test' })
+  const film = library.createFilm({ workspaceId: ws.id, slug: 'film' })
+  return { workspace: new FilmWorkspace(filmDir, filmRecord(database.driver, film.id)), human: humanDecisions(database.driver, film.id) }
+}
+
+/** 工作区层的记录:工作区目录当 home 时用(只有决策审计) */
+function workspaceOf(home: string): FilmWorkspace {
+  const database = openDatabase(openSqlite(':memory:'))
+  const library = libraryStore(database.driver)
+  const ws = library.createWorkspace({ slug: 'test' })
+  return new FilmWorkspace(home, workspaceRecord(database.driver, ws.id))
+}
 
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'motionshot-loop-'))
-  workspace = new FilmWorkspace(dir)
+  const film = filmOf(dir)
+  workspace = film.workspace
+  human = film.human
   workspace.ensureFilm()
 })
 afterEach(() => {
@@ -31,6 +52,7 @@ function agent(responses: LLMMessage[], options: { events?: unknown[]; maxSteps?
     llm: new ScriptedLLM(responses),
     capabilities: createCapabilities({ env: {}, fetchImpl }),
     workspace,
+    human,
     ...(options.events ? { onEvent: (event) => options.events!.push(event) } : {}),
     ...(options.maxSteps ? { maxSteps: options.maxSteps } : {}),
   })
@@ -284,7 +306,7 @@ describe('工具循环', () => {
     expect(workspace.decision('treatment')).toMatchObject({ structure: { id: 'plan-b' } })
     expect(workspace.approved('treatment')).toBe(true)
     // 再批准一次也不要把选中的那版冲掉
-    workspace.approve('treatment', '确认')
+    human.approve('treatment', { summary: '确认' })
     expect(workspace.decision('treatment')).toMatchObject({ structure: { id: 'plan-b' } })
   })
 
@@ -299,9 +321,20 @@ describe('工具循环', () => {
     ])
     await loop.send('做片')
     await loop.answer('方案一')
-    workspace.approve('look', '分镜确认')
+    human.approve('look', { summary: '分镜确认' })
     expect(workspace.approved('look')).toBe(true)
-    workspace.recordDecision('treatment', 'structure', plans[1]!, '方案二')
+    // 用户在提案里换了结构:合并旧决定后整份交给人的决定通道
+    const previous = workspace.decision('treatment')
+    human.choose(
+      'treatment',
+      {
+        at: new Date().toISOString(),
+        ...(previous?.style ? { style: previous.style } : {}),
+        ...(previous?.structure ? { structure: previous.structure } : {}),
+        structure: plans[1]!,
+      },
+      { summary: '方案二', invalidate: ['look', 'sample'] },
+    )
     expect(workspace.approved('look')).toBe(false)
     expect(workspace.approved('treatment')).toBe(true)
     expect(workspace.decision('treatment')).toMatchObject({ structure: { id: 'plan-b' } })
@@ -350,7 +383,7 @@ describe('工作区层的对话', () => {
     try {
       createWorkspace(root, 'brand', { title: '品牌' })
       const wsDir = join(root, 'brand')
-      const ws = new FilmWorkspace(wsDir)
+      const ws = workspaceOf(wsDir)
       const events: unknown[] = []
       const loop = new Agent({
         llm: new ScriptedLLM([
@@ -385,6 +418,7 @@ describe('托管', () => {
       llm: new ScriptedLLM(responses),
       capabilities: createCapabilities({ env: {}, fetchImpl }),
       workspace,
+      human,
       autopilot: true,
       onEvent: (event) => events.push(event),
     })

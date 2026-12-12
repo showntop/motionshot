@@ -5,6 +5,10 @@ import { join, resolve } from 'node:path'
 import { createCapabilities } from '../packages/capabilities/src/index.js'
 import { executeTool } from '../packages/agent/src/tools/index.js'
 import { FilmWorkspace } from '../packages/agent/src/film-workspace.js'
+import { openDatabase } from '../packages/store/src/database.js'
+import { libraryStore } from '../packages/store/src/library-store.js'
+import { filmRecord, type LibraryRecord } from '../packages/store/src/record.js'
+import { openSqlite } from '../packages/store/src/sqlite.js'
 import { buildScore, renderSynth } from '../packages/render/src/audio/index.js'
 import { synthSfx } from '../packages/render/src/audio/sfx.js'
 import { renderFilmSmart } from '../packages/render/src/partial.js'
@@ -21,8 +25,16 @@ function useBundledFont(page: string): string {
   return swapped
 }
 
+/** 案例的片子不带状态:工具要的库记录用一份内存里的库兜住 */
+function scratchRecord(): LibraryRecord {
+  const database = openDatabase(openSqlite(':memory:'))
+  const library = libraryStore(database.driver)
+  const workspace = library.createWorkspace({ slug: 'cases' })
+  return filmRecord(database.driver, library.createFilm({ workspaceId: workspace.id, slug: 'film' }).id)
+}
+
 async function bundleFont(filmDir: string, text: string): Promise<void> {
-  const workspace = new FilmWorkspace(filmDir)
+  const workspace = new FilmWorkspace(filmDir, scratchRecord())
   const result = await executeTool('use_font', { family: 'Noto Sans SC', weights: [500, 800], text }, {
     workspace,
     capabilities: createCapabilities({ env: {} }),

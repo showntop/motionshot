@@ -10,7 +10,8 @@ import { SpanLog, type SpanHandle } from './otel.js'
 import { createOpenAILLM, countImageMessages, hydrateImages, pruneImages, visionMessage, IMAGE_CAPTION, LLMTimeoutError, type LLM, type LLMMessage, type LLMUsage } from './llm.js'
 import { resetReferenceReads } from './reference.js'
 import { lemoPackInfo, listReferences, type ReferenceOptions } from '@motionshot/guides'
-import { STATE_DIR } from '@motionshot/protocol'
+import { STATE_DIR, type CheckpointDecision, type PlanOption, type StyleOption } from '@motionshot/protocol'
+import type { HumanDecisions, LibraryRecord } from '@motionshot/store'
 import { capabilitySummary, createCapabilities, type Capabilities } from '@motionshot/capabilities'
 import { executeTool, qualityProfile, readOnlyToolNames, toolDefinitionsOf, toolNote, autoReply, tryRead, type Pause, type ToolContext, type ToolDefinition, type ToolRun } from './tools/index.js'
 import { systemPrompt } from './prompt.js'
@@ -89,6 +90,11 @@ export interface AgentOptions {
   llm: LLM
   capabilities: Capabilities
   workspace: FilmWorkspace
+  /**
+   * 人的决定通道:用户(或托管)答复之后,门禁批准与提案里的选择由它写进库。
+   * 不给就没有人能批准:agent 的工具拿不到它,只能读门禁。
+   */
+  human?: HumanDecisions
   /** 参考从哪来:片子自带的指南、案例目录、外部风格包 */
   references?: ReferenceOptions
   /** 最大工具轮次(缺省 600:长片每镜写页面加配旁白就上百步,分档只会让它半途断掉) */
@@ -521,7 +527,7 @@ export class Agent {
   }
 
   /**
-   * 把一个挂起结算成工具结果:批准写检查点、选中项记成决定、答复写决策日志。
+   * 把一个挂起结算成工具结果:批准与选择交给人的决定通道写进库,答复写决策审计。
    * 托管的自动答复也走这里(auto=true),只是留痕写明是托管替用户答的。
    */
   private settle(pending: { id: string; pause: Pause }, text: string, choice: string | undefined, auto: boolean): Record<string, unknown> {
@@ -529,7 +535,7 @@ export class Agent {
       const stage = pending.pause.stage!
       // 界面上的批准/不批准是结构化结果;CLI 仍然可以从文字判断
       const approved = choice === 'approve' ? true : choice === 'reject' ? false : isApproval(text)
-      if (approved) this.workspace.approve(stage, pending.pause.question)
+      if (approved) this.human().approve(stage, { summary: pending.pause.question })
       this.workspace.appendDecision({
         category: 'approval',
         subject: stage,
@@ -550,8 +556,17 @@ export class Agent {
       const subject = pending.pause.subject ?? (pending.pause.plans?.length ? 'structure' : 'style')
       const label = picked ? ('title' in picked ? picked.title : picked.name) : ''
       if (picked) {
-        // 用户的选择就是这一阶段的决定:和审批一样写回片子,主区/进度/门禁都读它
-        this.workspace.recordDecision(pending.pause.stage ?? 'treatment', subject, picked, label)
+        // 用户的选择就是这一阶段的决定:和审批一样写回库里,主区/进度/门禁都读它
+        const stage = pending.pause.stage ?? 'treatment'
+        const previous = this.workspace.decision(stage)
+        const decision: CheckpointDecision = {
+          at: new Date().toISOString(),
+          ...(previous?.style ? { style: previous.style } : {}),
+          ...(previous?.structure ? { structure: previous.structure } : {}),
+          ...(subject === 'style' ? { style: picked as StyleOption } : { structure: picked as PlanOption }),
+        }
+        // 结构/风格变了,之前确认过的分镜与样片不再作数——作废 look/sample,逼着重新确认
+        this.human().choose(stage, decision, { summary: label, invalidate: ['look', 'sample'] })
       }
       this.workspace.appendDecision({
         category: 'user',
@@ -574,6 +589,12 @@ export class Agent {
     }
     this.workspace.appendDecision({ category: 'user', subject: pending.pause.question, choice: text.slice(0, 200), ...(auto ? { auto: true } : {}) })
     return { ok: true, answer: text, ...(auto ? { note: '托管自动答复(用户开了托管):按你自己的判断办,事实只用策划里给的,不要编' } : {}) }
+  }
+
+  /** 人的决定通道:批准与选择只能由带着用户答复的那一层写进库 */
+  private human(): HumanDecisions {
+    if (!this.options.human) throw new Error('没有接上人的决定通道:门禁批准与提案里的选择要由带着用户答复的那一层写进库')
+    return this.options.human
   }
 
   /** 这一轮的用量与耗时:收尾前发一次(先于 done / pause,界面才能接在最后一段话后面);一轮只发一次 */
@@ -1017,8 +1038,8 @@ export function llmFromEnv(env: Record<string, string | undefined> = process.env
   })
 }
 
-/** 从环境变量装配:LLM、能力、工作区 */
-export function createAgent(options: { filmDir: string; maxSteps?: number; onEvent?: (event: AgentEvent) => void }): Agent {
+/** 从环境变量装配:LLM、能力、工作区。record 与 human 由调用方从库里取:片子在库里的那一行,以及写人的决定的那条通道 */
+export function createAgent(options: { filmDir: string; record: LibraryRecord; human?: HumanDecisions; maxSteps?: number; onEvent?: (event: AgentEvent) => void }): Agent {
   try {
     process.loadEnvFile()
   } catch {
@@ -1029,7 +1050,8 @@ export function createAgent(options: { filmDir: string; maxSteps?: number; onEve
   return new Agent({
     llm,
     capabilities: createCapabilities({ audioSources: audioSources() }),
-    workspace: new FilmWorkspace(options.filmDir),
+    workspace: new FilmWorkspace(options.filmDir, options.record),
+    ...(options.human ? { human: options.human } : {}),
     ...(options.maxSteps ? { maxSteps: options.maxSteps } : {}),
     ...(options.onEvent ? { onEvent: options.onEvent } : {}),
   })

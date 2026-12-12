@@ -1,13 +1,13 @@
 // @motionshot/agent — 命令行:用一句话让 agent 从简报开始做片。
 //   pnpm agent --brief "做一个 15 秒竖屏介绍,主题是代码即画面" --root films --workspace demo --film main
-//   pnpm agent --brief "…" --dir films/demo/main           直接给片子的文件夹(旧的写法)
 // 工作区或片子不存在就建(片子带上一份工作区层的共享素材);之后进入交互:每输入一句返修意见就是新一轮。
+// 门禁、手改与决策审计在库里:片子必须在库中(--root 指向的那个库),没有库的散文件夹做不了片。
 // 返修的改动先落在草稿里,agent 交付且片子合规才合并;没合并就退出时草稿保留,下次开工前丢掉。
 import { createInterface } from 'node:readline'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import { createCapabilities } from '@motionshot/capabilities'
 import { libraryRoot, slug } from '@motionshot/protocol'
-import { libraryService, openLibraryDatabase, type LibraryService } from '@motionshot/store'
+import { filmRecord, humanDecisions, libraryService, openLibraryDatabase, type HumanDecisions, type LibraryRecord, type LibraryService } from '@motionshot/store'
 import { createAgent, type Agent, type AgentEvent, type AgentOutcome } from './agent.js'
 import { audioSources } from './audio.js'
 import { runChapters } from './director.js'
@@ -22,8 +22,6 @@ interface Options {
   root: string
   workspace?: string
   film?: string
-  /** 直接给片子的文件夹(旧的写法) */
-  dir?: string
   maxSteps: number
   /** 按章推进长片:每章一个干净上下文 */
   chapters: boolean
@@ -36,7 +34,6 @@ interface Options {
 }
 
 const HELP = `用法:pnpm agent [--brief "一句话简报"] [--root films --workspace <名> --film <名>] [--variant-of <同工作区的片子>] [--max-steps 600]
-      pnpm agent --brief "…" --dir <片子文件夹>          旧的写法,直接给文件夹
       pnpm agent --chapters [--root films --workspace <名> --film <名>] [--budget 400] [--auto-answer]
   工作区或片子不存在就建;没给工作区时缺省 --workspace untitled --film main
   --variant-of:做一部变体,剪辑单、页面、素材原样带过来,只重做你要求的部分
@@ -53,7 +50,6 @@ function parse(argv: string[]): Options {
       console.log(HELP)
       process.exit(0)
     } else if (arg === '--brief' || arg === '-b') options.brief = take(index++)
-    else if (arg === '--dir' || arg === '-d') options.dir = take(index++) || options.dir
     else if (arg === '--root' || arg === '-r') options.root = take(index++)
     else if (arg === '--workspace' || arg === '-w') options.workspace = take(index++)
     else if (arg === '--film' || arg === '-f') options.film = take(index++)
@@ -69,21 +65,21 @@ function parse(argv: string[]): Options {
   return options
 }
 
-/** 定位要做的片子:给 --dir 就用那个文件夹;否则在库里找"工作区/片子",不存在就建 */
-function locate(options: Options, library: LibraryService): string {
+/** 定位要做的片子:在库里找"工作区/片子",不存在就建;返回片子的文件夹与它在库里的那一行 */
+function locate(options: Options, library: LibraryService): { dir: string; filmId: string } {
   const workspace = slug(options.workspace ?? '', 'untitled')
   const film = slug(options.film ?? '', 'main')
-  const dir = join(library.root, workspace, film)
   if (options.variantOf) {
     if (!library.findFilm(workspace, options.variantOf)) throw new Error(`找不到要复用的片子:${workspace}/${options.variantOf}`)
     library.createFilm({ workspace, name: film, options: { variantOf: options.variantOf, label: options.label ?? film } })
-    return dir
+  } else if (!library.findFilm(workspace, film)) {
+    // 工作区或片子不存在就建;新片子自动带上一份工作区层的共享素材
+    if (!library.findWorkspace(workspace)) library.createWorkspace({ name: workspace })
+    library.createFilm({ workspace, name: film })
   }
-  if (library.findFilm(workspace, film)) return dir
-  // 工作区或片子不存在就建;新片子自动带上一份工作区层的共享素材
-  if (!library.findWorkspace(workspace)) library.createWorkspace({ name: workspace })
-  library.createFilm({ workspace, name: film })
-  return dir
+  const found = library.findFilm(workspace, film)
+  if (!found) throw new Error(`找不到片子:${workspace}/${film}`)
+  return { dir: join(library.root, workspace, film), filmId: found.film.id }
 }
 
 function showPause(pause: { question: string; options?: string[] }): void {
@@ -117,17 +113,17 @@ function onEvent(event: AgentEvent): void {
 async function main(): Promise<void> {
   const options = parse(process.argv.slice(2))
   const root = libraryRoot(options.root)
-  // 库:工作区与片子的行在库里;给了 --dir 就不碰库
-  const database = options.dir ? null : openLibraryDatabase(root)
+  // 库:工作区与片子的行、门禁、手改与决策审计都在库里
+  const database = openLibraryDatabase(root)
   try {
-    const filmDir = options.dir ? resolve(options.dir) : locate(options, libraryService(root, database!.driver))
-    await run(options, filmDir)
+    const { dir, filmId } = locate(options, libraryService(root, database.driver))
+    await run(options, dir, filmRecord(database.driver, filmId), humanDecisions(database.driver, filmId))
   } finally {
-    database?.close()
+    database.close()
   }
 }
 
-async function run(options: Options, filmDir: string): Promise<void> {
+async function run(options: Options, filmDir: string, record: LibraryRecord, human: HumanDecisions): Promise<void> {
   if (options.chapters) {
     // 按章推进:每章一个干净上下文,跑到等用户确认的章就停;批准永远由用户给
     const llm = llmFromEnv()
@@ -135,6 +131,8 @@ async function run(options: Options, filmDir: string): Promise<void> {
     console.log(`片子:${filmDir}`)
     const result = await runChapters({
       filmDir,
+      record,
+      human,
       llm,
       capabilities: createCapabilities({ audioSources: audioSources() }),
       maxSteps: options.maxSteps,
@@ -149,7 +147,7 @@ async function run(options: Options, filmDir: string): Promise<void> {
   }
   let agent: Agent
   try {
-    agent = createAgent({ filmDir, maxSteps: options.maxSteps, onEvent })
+    agent = createAgent({ filmDir, record, human, maxSteps: options.maxSteps, onEvent })
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error))
     process.exitCode = 1

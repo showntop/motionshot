@@ -77,11 +77,11 @@ CI 在每次提交与 PR 上跑类型检查和离线测试;真实出图的冒烟
 cp .env.example .env   # 填 MOTIONSHOT_LLM_BASE_URL / KEY / MODEL:任意 OpenAI 兼容接口
 pnpm agent --brief "做一个 10 秒横屏短片,向开发者介绍 Motionshot" --workspace intro --film main
 pnpm agent --brief "同一个片子,换成竖版" --workspace intro --film vertical --variant-of main   # 变体
-pnpm agent --brief "…" --dir films/intro/main        # 直接给片子的文件夹(旧的写法,仍然可用)
 ```
 
-片子放在 `films/<工作区>/<片子>/` 下:一个工作区是一份简报、一种风格、一批共享素材,下面可以有多部片子;
+片子放在库根(`films/.motionshot/`)下的 `<工作区>/<片子>/` 里:一个工作区是一份简报、一种风格、一批共享素材,下面可以有多部片子;
 工作区或片子不存在就建,新片子自动带上一份工作区层的共享素材(硬链接,不占空间)。
+门禁、手改与决策审计在库里(`films/.motionshot/db/library.db`),所以片子必须在库中:没有库的散文件夹做不了片。
 
 agent 会先读指南、只问你一轮、推荐风格让你选,然后往下走。之后命令行进入交互:
 每输入一句返修意见就是新一轮,`exit` 退出。
@@ -105,6 +105,7 @@ agent 会先读指南、只问你一轮、推荐风格让你选,然后往下走�
 
 ```
 films/.motionshot/           整个库:库根 = 你给的目录(如 films)之下的 .motionshot/
+├── db/library.db            库:工作区与片子的列表、门禁与用户决定、人工手改、决策日志、审查轮次
 ├── intro/                   工作区:简报、风格、共享素材
 │   ├── .state/workspace.json
 │   ├── assets/              工作区层的共享素材,每部片子带一份(硬链接)
@@ -123,11 +124,7 @@ films/.motionshot/           整个库:库根 = 你给的目录(如 films)之下
 ├── demo.mp4            成片
 ├── assets/             旁白(及逐词字幕 .vtt)、配乐、音效、图片
 └── .state/             状态,全部是可读的 JSON
-    ├── checkpoints.json   门禁与用户决定:哪个阶段被批准、用户选了哪一版风格/结构
     ├── stills.json        镜头 id → 关键帧联系表(分镜墙按它取图)
-    ├── overrides.json     人工手改,agent 重写剪辑单也覆盖不掉
-    ├── decisions.jsonl     决策日志,只追加
-    ├── review.json        审查轮次
     ├── credits.json        第三方素材登记
     ├── cache.json         内容寻址缓存(只缓存确定性步骤)
     ├── trace.jsonl         执行轨迹(append-only):模型怎么用——用户消息、每次请求与响应、工具调用与回执、注入的消息、挂起与交付;恢复模型侧对话与断点的事实源
@@ -140,6 +137,8 @@ films/.motionshot/           整个库:库根 = 你给的目录(如 films)之下
 ```
 
 库根与状态都在点目录里:Finder / 资源管理器默认不显示,`rg` 与 IDE 的全局搜索也会跳过——要搜状态文件请加 `--hidden`。
+门禁与用户决定(哪个阶段被批准、选了哪一版风格/结构)、人工手改、决策日志与审查轮次不在片子的文件里,在库文件 `db/library.db` 中:
+它们只能由人写(工作台的 API、命令行的答复),agent 只读得到。
 
 ### 返修
 
@@ -155,7 +154,7 @@ films/.motionshot/           整个库:库根 = 你给的目录(如 films)之下
 - **变体**:同一工作区里做另一版(横竖、文案、时长),`--variant-of` 把来源片子原样带过来,agent 只重做你要求的部分,
   没改到的镜头直接复用分段缓存。
 - **写入先校验再落盘**:页面与剪辑单都是原子写入,会让片子不合规的写入被拒绝并回退。
-- **手改保护**:人工修改写进 `overrides.json`,`put_film` 时按片段合并回剪辑单。
+- **手改保护**:人工修改写进库里的手改补丁,`put_film` 时按片段合并回剪辑单,agent 覆盖不掉。
 
 ## 对话工作台
 

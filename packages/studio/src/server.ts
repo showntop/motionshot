@@ -13,7 +13,7 @@ import { lemoPackInfo, listReferences, type ReferenceOptions } from '@motionshot
 import { filmKey, pruneSegmentCache, renderFilmSmart, renderStills } from '@motionshot/render'
 import { SETTING_GROUPS, SETTING_KEYS, SettingsError, formatEnvValue, settingsView, updateEnv, validateSettings } from './settings.js'
 import { usageLogger } from './usage.js'
-import { libraryService, openLibraryDatabase } from '@motionshot/store'
+import { filmRecord, humanDecisions, libraryService, openLibraryDatabase, workspaceRecord, type FilmRow, type HumanDecisions, type WorkspaceRow } from '@motionshot/store'
 import { ffmpegPath, grabFrame, probe, review } from '@motionshot/review'
 import {
   FILM_FILE, STATE_DIR, cleanFilmTitle, clipLength, filmDuration, findFilm, isCapabilityQuestion, isChitchat, isPureDirective, libraryRoot, listCases, listWorkspaces, markHumanPlan, markHumanWorkspaceFields, normalizePlan, parseFilm, readCase, readFilmMeta, readHumanWorkspaceFields, readPlan, readProject, readWorkspaceInfo, slug, uniqueName, validName, writeFilm, writeFilmMeta, writePlan, writeWorkspaceInfo,
@@ -189,6 +189,8 @@ interface Session {
   makeAgent: () => Agent | null
   agent: Agent | null
   workspace: FilmWorkspace
+  /** 人的决定通道:门禁批准、提案里的选择与手改都走它;工作区层没有门禁,为 null */
+  human: HumanDecisions | null
   busy: boolean
   /** 按章推进在后台跑:这一轮不走事件流,前端按状态轮询 */
   directing: boolean
@@ -520,6 +522,19 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
   const library = libraryService(root, database.driver)
   // 磁盘上已有的工作区与片子先补上行:用户自己拷进来的文件夹、agent 开的片子
   library.sync()
+  /** 片子在库里的那一行;库里没有就先把磁盘上有的补上(agent 刚开的片子、用户拷进来的文件夹) */
+  const filmRowOf = (ws: string, film: string): FilmRow | null => {
+    const found = library.findFilm(ws, film)
+    if (found) return found.film
+    library.sync()
+    return library.findFilm(ws, film)?.film ?? null
+  }
+  const workspaceRowOf = (workspace: string): WorkspaceRow | null => {
+    const found = library.findWorkspace(workspace)
+    if (found) return found
+    library.sync()
+    return library.findWorkspace(workspace)
+  }
   const recordUsage = usageLogger(root)
   const web = join(import.meta.dirname, '..', 'web')
   const sessions = new Map<string, Session>()
@@ -574,7 +589,10 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
     const key = `${ws}/${film}`
     const existing = sessions.get(key)
     if (existing) return touch(key, existing)
-    const workspace = new FilmWorkspace(dir)
+    const row = filmRowOf(ws, film)
+    if (!row) throw new Error(`库里没有这部片子:${ws}/${film}`)
+    const workspace = new FilmWorkspace(dir, filmRecord(database.driver, row.id))
+    const human = humanDecisions(database.driver, row.id)
     const kept = sticky.get(key)
     const session: Session = {
       key,
@@ -584,6 +602,7 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
               llm,
               capabilities,
               workspace,
+              human,
               references: { casesDir, ...(options.references ?? {}) },
               ...(options.maxSteps ? { maxSteps: options.maxSteps } : {}),
               onEvent: (event) => session.emit?.(decorate(ws, film, workspace)(event)),
@@ -591,6 +610,7 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
           : null,
       agent: null,
       workspace,
+      human,
       busy: false,
       directing: false,
       directNote: null,
@@ -614,10 +634,12 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
   const workspaceSessionOf = (workspace: string): Session | null => {
     const entry = listWorkspaces(root).find((item) => item.name === workspace)
     if (!entry) return null
+    const row = workspaceRowOf(workspace)
+    if (!row) return null
     const key = `workspace:${workspace}`
     const existing = sessions.get(key)
     if (existing) return touch(key, existing)
-    const space = new FilmWorkspace(entry.dir)
+    const space = new FilmWorkspace(entry.dir, workspaceRecord(database.driver, row.id))
     const kept = sticky.get(key)
     const session: Session = {
       key,
@@ -646,6 +668,7 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
           : null,
       agent: null,
       workspace: space,
+      human: null,
       busy: false,
       directing: false,
       directNote: null,
@@ -1250,7 +1273,8 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
     const read = readProject(session.workspace.dir)
     const clip = clipsOf(read.project.film).find((item) => item.id === clipId)
     if (!clip) return { code: 404, body: { error: `没有片段 ${clipId}` } }
-    session.workspace.setOverrides(clipId, overrides)
+    if (!session.human) return { code: 400, body: { error: '工作区层没有手改:手改属于某一部片子' } }
+    session.human.setOverrides(clipId, overrides)
     clip.overrides = overrides
     writeFilm(session.workspace.dir, read.project.film)
     return { code: 200, body: { ok: true, state: stateOf(ws, film) } }
@@ -1725,7 +1749,9 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
           // POST 带 id:用户直接确认这一章(门禁只能由用户给)
           const id = String(body.id ?? '').trim()
           if (!session.workspace.chapters().some((chapter) => chapter.id === id)) return json(res, 404, { error: `没有这一章:${id}` })
-          session.workspace.approve(`chapter:${id}`, '用户在工作台确认了这一章')
+          if (!session.human) return json(res, 400, { error: '工作区层没有门禁' })
+          const approved = session.human.approve(`chapter:${id}`, { summary: '用户在工作台确认了这一章' })
+          session.workspace.confirmChapter(id, approved.at)
           return json(res, 200, { ok: true, state: stateOf(ws, film) })
         }
         if (action === 'direct') {
@@ -1741,6 +1767,8 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
           remember(session)
           void runChapters({
             filmDir: session.workspace.home,
+            record: session.workspace.record,
+            ...(session.human ? { human: session.human } : {}),
             llm,
             capabilities,
             references: { casesDir, ...(options.references ?? {}) },

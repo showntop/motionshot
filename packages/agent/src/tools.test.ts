@@ -7,6 +7,7 @@ import { createAudioRegistry, createCapabilities, type AudioSource, type Capabil
 import { addFilm, createWorkspace, libraryRoot, markHumanPlan, markHumanWorkspaceFields, readFilmMeta, readHumanWorkspaceFields, readPlan, readProject, readWorkspaceInfo, writeFilm, type FilmDoc } from '@motionshot/protocol'
 import { defaultOut, filmKey } from '@motionshot/render'
 import { ffmpegPath } from '@motionshot/review'
+import { filmRecord, humanDecisions, libraryStore, openDatabase, openSqlite, workspaceRecord, type HumanDecisions } from '@motionshot/store'
 import { audioSources } from './audio.js'
 import { rememberVoice } from './context.js'
 import { FilmWorkspace } from './film-workspace.js'
@@ -43,12 +44,32 @@ function film(end = 4): FilmDoc {
 
 let dir = ''
 let workspace: FilmWorkspace
+let human: HumanDecisions
 let capabilities: Capabilities
 const ctx = () => ({ workspace, capabilities, references: { lemoLib: null, filmDir: dir } })
 
+/** 测试里的「用户」:这部片子在库里的记录,以及写人的决定的那条通道(内存库,不落盘) */
+function filmOf(filmDir: string): { workspace: FilmWorkspace; human: HumanDecisions } {
+  const database = openDatabase(openSqlite(':memory:'))
+  const library = libraryStore(database.driver)
+  const ws = library.createWorkspace({ slug: 'test' })
+  const film = library.createFilm({ workspaceId: ws.id, slug: 'film' })
+  return { workspace: new FilmWorkspace(filmDir, filmRecord(database.driver, film.id)), human: humanDecisions(database.driver, film.id) }
+}
+
+/** 工作区层的记录:工作区目录当 home 时用(只有决策审计) */
+function workspaceOf(home: string): FilmWorkspace {
+  const database = openDatabase(openSqlite(':memory:'))
+  const library = libraryStore(database.driver)
+  const ws = library.createWorkspace({ slug: 'test' })
+  return new FilmWorkspace(home, workspaceRecord(database.driver, ws.id))
+}
+
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'motionshot-agent-'))
-  workspace = new FilmWorkspace(dir)
+  const film = filmOf(dir)
+  workspace = film.workspace
+  human = film.human
   workspace.ensureFilm()
   capabilities = createCapabilities({ env: {}, fetchImpl, audioSources: audioSources(NO_PACK) })
 })
@@ -222,7 +243,7 @@ describe('片子文件', () => {
     try {
       createWorkspace(root, 'brand', { title: '品牌', description: '一个工作区', intent: '发布前预热', goals: ['拉新'], audience: '老用户', platform: '竖屏 9:16', style: '暗色科技' })
       const film = addFilm(root, 'brand', 'intro', { brief: '做一支 20 秒预告' })
-      const inFilm = new FilmWorkspace(film.dir)
+      const inFilm = filmOf(film.dir).workspace
       const result = await executeTool('get_workspace', {}, { workspace: inFilm, capabilities, references: { lemoLib: null, filmDir: film.dir } })
       expect(result.result.workspace).toMatchObject({
         name: 'brand', title: '品牌', intent: '发布前预热', goals: ['拉新'], audience: '老用户', platform: '竖屏 9:16', style: '暗色科技',
@@ -268,7 +289,7 @@ describe('片子文件', () => {
     // 旁白 3.9 秒加 0.3 秒的余量超过画面 4 秒
     expect(mixed.result.narrationOverruns).toEqual([expect.objectContaining({ shot: 'one', voice: 3.9, picture: 4 })])
     // 用户手改过的片段不动
-    workspace.setOverrides('music', [{ lock: true, volume: [[0, 0.8]] }])
+    human.setOverrides('music', [{ lock: true, volume: [[0, 0.8]] }])
     const again = await run('mix_audio')
     expect(again.result.ducked).toEqual([])
     expect(again.result.skipped).toEqual([expect.objectContaining({ clip: 'music' })])
@@ -502,7 +523,7 @@ describe('片子文件', () => {
     mkdirSync(join(home, 'shots'), { recursive: true })
     mkdirSync(join(home, 'assets'), { recursive: true })
     try {
-      const filmWorkspace = new FilmWorkspace(home)
+      const filmWorkspace = filmOf(home).workspace
       filmWorkspace.ensureFilm()
       const inFilm = (name: string, args: unknown = {}): ReturnType<typeof executeTool> =>
         executeTool(name, args, { workspace: filmWorkspace, capabilities, references: { lemoLib: null, filmDir: home } })
@@ -554,7 +575,7 @@ describe('片子文件', () => {
     mkdirSync(join(home, 'shots'), { recursive: true })
     mkdirSync(join(home, 'assets'), { recursive: true })
     try {
-      const filmWorkspace = new FilmWorkspace(home)
+      const filmWorkspace = filmOf(home).workspace
       filmWorkspace.ensureFilm()
       const inFilm = (name: string, args: unknown = {}): ReturnType<typeof executeTool> =>
         executeTool(name, args, { workspace: filmWorkspace, capabilities, references: { lemoLib: null, filmDir: home } })
@@ -594,7 +615,7 @@ describe('片子文件', () => {
     mkdirSync(join(home, 'shots'), { recursive: true })
     mkdirSync(join(home, 'assets'), { recursive: true })
     try {
-      const filmWorkspace = new FilmWorkspace(home)
+      const filmWorkspace = filmOf(home).workspace
       filmWorkspace.ensureFilm()
       const inFilm = (name: string, args: unknown = {}): ReturnType<typeof executeTool> =>
         executeTool(name, args, { workspace: filmWorkspace, capabilities, references: { lemoLib: null, filmDir: home } })
@@ -935,7 +956,7 @@ describe('片子文件', () => {
     try {
       createWorkspace(root, 'brand', { title: '品牌' })
       const film = addFilm(root, 'brand', 'intro')
-      const inFilm = new FilmWorkspace(film.dir)
+      const inFilm = filmOf(film.dir).workspace
       const inBrand = (name: string, args: unknown = {}): ReturnType<typeof executeTool> =>
         executeTool(name, args, { workspace: inFilm, capabilities, references: { lemoLib: null, filmDir: film.dir } })
       const written = await inBrand('update_workspace', { background: '频道做给独立开发者', intent: '拉新', goals: ['3 秒内说清', ' '], audience: '独立开发者' })
@@ -1123,7 +1144,7 @@ describe('剪辑单与门禁', () => {
     await run('write_file', { file: 'shots/one.html', content: PAGE })
     await run('put_film', { film: film() })
     const clip = readProject(dir).project.film.tracks[0]!.clips[0]!
-    workspace.setOverrides(clip.id, [{ at: '#title', text: '用户改过的标题' }])
+    human.setOverrides(clip.id, [{ at: '#title', text: '用户改过的标题' }])
     const patched = await run('patch_film', {
       upsert: [{ id: 'shot-one', kind: 'page', src: 'shots/one.html', at: 0, start: 0, end: 3, shot: 'one', track: 'sound' }],
     })
@@ -1184,8 +1205,8 @@ describe('剪辑单与门禁', () => {
     await run('write_file', { file: 'shots/one.html', content: PAGE })
     // 绕过 put_film 直接落一份没写起止、素材也不存在的剪辑单(存量片子或用户手改)
     writeFileSync(join(dir, 'film.html'), '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=1280, height=720"></head><body><section><iframe id="shot-one" data-shot="one" src="shots/gone.html"></iframe></section></body></html>')
-    workspace.approve('look')
-    workspace.approve('sample')
+    human.approve('look')
+    human.approve('sample')
     const blocked = await run('render_film')
     expect(blocked.result.ok).toBe(false)
     expect(blocked.result.error).toContain('起止定不下来')
@@ -1210,8 +1231,8 @@ describe('剪辑单与门禁', () => {
     const hand: FilmDoc = film()
     hand.tracks[1]!.clips = [{ id: 'sfx-1', kind: 'audio', src: sfx.result.ref as string, at: 0.3, start: 0, end: 30, overrides: [], extra: {} }]
     writeFilm(dir, hand)
-    workspace.approve('look')
-    workspace.approve('sample')
+    human.approve('look')
+    human.approve('sample')
     const blocked = await run('render_film')
     expect(blocked.result.ok).toBe(false)
     expect(String(blocked.result.error)).toContain('超出素材长度')
@@ -1236,7 +1257,7 @@ describe('剪辑单与门禁', () => {
     const blocked = await run('render_film')
     expect(blocked.result.ok).toBe(false)
     expect(blocked.result.error).toContain('look')
-    workspace.approve('look')
+    human.approve('look')
     expect(workspace.approved('look')).toBe(true)
   })
 
@@ -1256,7 +1277,7 @@ describe('剪辑单与门禁', () => {
   it('长片不再强制样片:look 批准后没有 sample 也能整片渲染', async () => {
     await run('write_file', { file: 'shots/one.html', content: PAGE.replace('duration: 4', 'duration: 40') })
     await run('put_film', { film: film(35) })
-    workspace.approve('look')
+    human.approve('look')
     expect(workspace.approved('sample')).toBe(false)
     // 命中缓存,不真的渲:门禁这一层只看到"没有被样片拦住"
     const out = defaultOut(dir)
@@ -1283,7 +1304,7 @@ describe('剪辑单与门禁', () => {
       ],
     }
     expect((await run('put_film', { film: sparse })).result.ok).toBe(true)
-    workspace.approve('look')
+    human.approve('look')
     const out = defaultOut(dir)
     writeFileSync(join(dir, out), '')
     workspace.writeJson('cache.json', { refs: {}, film: { key: filmKey(dir), out } })
@@ -1381,8 +1402,8 @@ describe('剪辑单与门禁', () => {
   it('agent 写不了剪辑单、素材与状态目录:门禁、人工手改、决策日志只属于用户', async () => {
     await run('write_file', { file: 'shots/one.html', content: PAGE })
     await run('put_film', { film: film() })
-    workspace.setOverrides('shot-one', [{ at: '#title', text: '用户改的标题' }])
-    workspace.approve('treatment')
+    human.setOverrides('shot-one', [{ at: '#title', text: '用户改的标题' }])
+    human.approve('treatment')
     const guarded = [
       'film.html',
       '.state/checkpoints.json',
@@ -1419,7 +1440,7 @@ describe('剪辑单与门禁', () => {
 
   it('人工手改优先于 agent 写入的 overrides', async () => {
     await run('write_file', { file: 'shots/one.html', content: PAGE })
-    workspace.setOverrides('shot-one', [{ at: '#title', text: '用户改的标题' }])
+    human.setOverrides('shot-one', [{ at: '#title', text: '用户改的标题' }])
     await run('put_film', { film: film() })
     const read = readProject(dir)
     expect(read.project.film.tracks[0]!.clips[0]!.overrides).toEqual([{ at: '#title', text: '用户改的标题' }])
@@ -1429,7 +1450,9 @@ describe('剪辑单与门禁', () => {
     await run('log_decision', { category: 'style', subject: '全片', choice: 'keynote' })
     await run('log_decision', { category: 'style', subject: '全片', choice: 'paper' })
     expect(workspace.decisions().map((decision) => decision.choice)).toEqual(['keynote', 'paper'])
-    expect(readFileSync(join(dir, '.state/decisions.jsonl'), 'utf8').trim().split('\n')).toHaveLength(2)
+    // 决策审计在库里,只追加:两条都在,旧的没被改
+    expect(workspace.decisions()).toHaveLength(2)
+    expect(workspace.decisions()[0]).toMatchObject({ category: 'style', subject: '全片', choice: 'keynote' })
   })
 
   it('快照与撤销', async () => {
@@ -1794,8 +1817,8 @@ describe.skipIf(!process.env.MOTIONSHOT_NET)('真实出图', () => {
   it('长片的两个门禁都批准后整片渲染放行(命中缓存,不真的渲)', async () => {
     await run('write_file', { file: 'shots/one.html', content: PAGE.replace('duration: 4', 'duration: 40') })
     await run('put_film', { film: film(35) })
-    workspace.approve('look')
-    workspace.approve('sample')
+    human.approve('look')
+    human.approve('sample')
     const out = defaultOut(dir)
     writeFileSync(join(dir, out), '')
     workspace.writeJson('cache.json', { refs: {}, film: { key: filmKey(dir), out } })
@@ -1835,7 +1858,7 @@ describe('工作区层的对话', () => {
     root = libraryRoot(base)
     createWorkspace(root, 'brand', { title: '品牌' })
     wsDir = join(root, 'brand')
-    ws = new FilmWorkspace(wsDir)
+    ws = workspaceOf(wsDir)
   })
   afterEach(() => {
     rmSync(base, { recursive: true, force: true })
@@ -1892,7 +1915,7 @@ describe('工作区层的对话', () => {
     const made = await wsRun('create_film', { title: '核心概念', brief: '做一支 60 秒的', topic: '代码即画面', narrative: '先抛出问题,再给三个例子' })
     expect(made.result.film).toBe('film')
     expect(readFilmMeta(join(wsDir, 'film'))).toMatchObject({ label: '核心概念', topic: '代码即画面', narrative: '先抛出问题,再给三个例子' })
-    const film = new FilmWorkspace(join(wsDir, 'film'))
+    const film = filmOf(join(wsDir, 'film')).workspace
     const seen = await executeTool('get_workspace', {}, { workspace: film, capabilities, references: { lemoLib: null, filmDir: film.dir } })
     expect(seen.result.self).toMatchObject({ topic: '代码即画面', narrative: '先抛出问题,再给三个例子' })
     expect(seen.result.workspace).toMatchObject({ plan: { films: [] } })
@@ -1910,7 +1933,7 @@ describe('工作区层的对话', () => {
     expect((await wsRun('create_film', { variantOf: 'film', brief: '竖版' })).result.film).toBe('film-variant')
     expect(readFilmMeta(join(wsDir, 'film-variant'))).toMatchObject({ variantOf: 'film' })
     // 在第一部的对话里继续做系列下一部:落到同一个工作区,返回新片名(用户明确要另开,传 force)
-    const firstFilm = new FilmWorkspace(join(wsDir, 'film'))
+    const firstFilm = filmOf(join(wsDir, 'film')).workspace
     const next = await executeTool('create_film', { title: '第二部', brief: '继续做系列第二部', topic: '下一站', force: true }, { workspace: firstFilm, scope: 'film', capabilities, references: { lemoLib: null, filmDir: firstFilm.dir } })
     expect(next.result.ok).toBe(true)
     const nextName = String(next.result.film)
@@ -1921,7 +1944,7 @@ describe('工作区层的对话', () => {
   it('空片子里不另开:create_film 被拒,update_film 改这一部的名与需求', async () => {
     await wsRun('create_film', { title: '第一部', brief: '先有一部' })
     await wsRun('create_film', { title: '第二部', brief: '再来一部' })
-    const blank = new FilmWorkspace(join(wsDir, 'film-2'))
+    const blank = filmOf(join(wsDir, 'film-2')).workspace
     const ctx = { workspace: blank, scope: 'film' as const, capabilities, references: { lemoLib: null, filmDir: blank.dir } }
     // 空片子:用户想做的就是这一部
     const refused = await executeTool('create_film', { title: '小狗啃骨头', brief: '做一只狗啃骨头的视频' }, ctx)
@@ -1944,7 +1967,7 @@ describe('工作区层的对话', () => {
     expect(String(made.result.titleSkipped)).toContain('时长')
     expect(readFilmMeta(join(wsDir, 'film')).label).toBeUndefined()
 
-    const film = new FilmWorkspace(join(wsDir, 'film'))
+    const film = filmOf(join(wsDir, 'film')).workspace
     const ctx = { workspace: film, scope: 'film' as const, capabilities, references: { lemoLib: null, filmDir: film.dir } }
     // 还有 brief 可写:只跳过片名,不把这一轮整个拒掉
     const changed = await executeTool('update_film', { title: '你有哪些渲染引擎', brief: '做一支关于渲染引擎的片子' }, ctx)
@@ -1962,7 +1985,7 @@ describe('工作区层的对话', () => {
 
   it('update_film:brief 存全文,超过 4000 字符才截断并说明截了多少', async () => {
     await wsRun('create_film', { title: '长简报', brief: '一句话' })
-    const film = new FilmWorkspace(join(wsDir, 'film'))
+    const film = filmOf(join(wsDir, 'film')).workspace
     const ctx = { workspace: film, scope: 'film' as const, capabilities, references: { lemoLib: null, filmDir: film.dir } }
     // 用户原文里的硬约束(配色、数字怎么滚)不能被悄悄截掉:两千字的简报要整份留下
     const mid = '全片只用一种强调色。'.repeat(200)
@@ -2093,7 +2116,7 @@ describe('工具契约', () => {
     // 没有剪辑单时说清先后顺序:空片子(有 film.html 但没片段)则照常报"没有这个片段"
     const empty = mkdtempSync(join(tmpdir(), 'motionshot-agent-clip-'))
     try {
-      const blank = new FilmWorkspace(empty)
+      const blank = filmOf(empty).workspace
       const none = await executeTool('read_file', { clip: 'shot-one' }, { workspace: blank, capabilities, references: { lemoLib: null, filmDir: empty } })
       expect(none.result).toMatchObject({ ok: false, code: 'not_found' })
       expect(String(none.result.error)).toContain('put_film')
