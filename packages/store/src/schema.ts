@@ -114,4 +114,24 @@ export const MIGRATIONS: readonly Migration[] = [
       'CREATE INDEX journal_by_conversation ON journal(film_id, conversation_id, id)',
     ],
   },
+  {
+    version: 2,
+    note: '决策可以挂在工作区上:film_id 与 workspace_id 二选一',
+    statements: (dialect) => [
+      // SQLite 不支持改列的 NOT NULL,只能重建一张表再搬过去;标准 SQL,两种方言同一套
+      `CREATE TABLE decision_new (
+  id TEXT PRIMARY KEY,
+  film_id TEXT REFERENCES film(id) ON DELETE CASCADE,
+  workspace_id TEXT REFERENCES workspace(id) ON DELETE CASCADE,
+  conversation_id TEXT REFERENCES conversation(id),
+  at TEXT NOT NULL,
+  payload ${dialect.jsonType} NOT NULL,
+  CHECK ((film_id IS NULL) <> (workspace_id IS NULL))
+)`,
+      `INSERT INTO decision_new (id, film_id, workspace_id, conversation_id, at, payload)
+  SELECT id, film_id, NULL, conversation_id, at, payload FROM decision`,
+      'DROP TABLE decision',
+      'ALTER TABLE decision_new RENAME TO decision',
+    ],
+  },
 ]

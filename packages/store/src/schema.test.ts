@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { POSTGRES, SQLITE, type Dialect } from './dialect.js'
 import { MIGRATIONS, SCHEMA_VERSION_DDL } from './schema.js'
 
-const statementsOf = (dialect: Dialect): string[] => MIGRATIONS.flatMap((migration) => migration.statements(dialect))
+const statementsOf = (dialect: Dialect, migration = 0): string[] => MIGRATIONS[migration]!.statements(dialect)
 
 /** 把两处方言差异抹平,剩下的应当一字不差 */
 const canonical = (sql: string, dialect: Dialect): string =>
@@ -21,16 +21,18 @@ describe('库结构', () => {
   })
 
   it('两种方言只在 JSON 列与自增列上不同,其余是同一套标准 SQL', () => {
-    const sqlite = statementsOf(SQLITE)
-    const postgres = statementsOf(POSTGRES)
-    expect(sqlite).toHaveLength(9)
-    expect(postgres).toHaveLength(sqlite.length)
-    sqlite.forEach((statement, index) => expect(canonical(statement, SQLITE)).toBe(canonical(postgres[index]!, POSTGRES)))
+    const all = MIGRATIONS.flatMap((migration) => [migration.statements(SQLITE), migration.statements(POSTGRES)])
+    for (let index = 0; index < all.length; index += 2) {
+      const sqlite = all[index]!
+      const postgres = all[index + 1]!
+      expect(sqlite).toHaveLength(postgres.length)
+      sqlite.forEach((statement, position) => expect(canonical(statement, SQLITE)).toBe(canonical(postgres[position]!, POSTGRES)))
+    }
   })
 
   it('SQLite:JSON 存 TEXT,自增列用 AUTOINCREMENT;Postgres:jsonb 与 IDENTITY', () => {
-    const sqlite = statementsOf(SQLITE).join('\n')
-    const postgres = statementsOf(POSTGRES).join('\n')
+    const sqlite = MIGRATIONS.flatMap((migration) => migration.statements(SQLITE)).join('\n')
+    const postgres = MIGRATIONS.flatMap((migration) => migration.statements(POSTGRES)).join('\n')
     expect(sqlite).toContain('id INTEGER PRIMARY KEY AUTOINCREMENT')
     expect(sqlite).not.toContain('IDENTITY')
     expect(sqlite).not.toContain('jsonb')
@@ -43,5 +45,19 @@ describe('库结构', () => {
   it('外键都带 ON DELETE CASCADE:删工作区/片子/一轮,跟着的行走级联', () => {
     const sql = statementsOf(SQLITE).join('\n')
     expect(sql.match(/REFERENCES \w+\(id\) ON DELETE CASCADE/g)).toHaveLength(8)
+  })
+
+  it('v2:决策可以挂在工作区上,film_id 与 workspace_id 二选一', () => {
+    expect(MIGRATIONS.map((migration) => migration.version)).toEqual([1, 2])
+    const rebuild = statementsOf(SQLITE, 1)
+    expect(rebuild).toHaveLength(4)
+    expect(rebuild[0]).toContain('workspace_id TEXT REFERENCES workspace(id) ON DELETE CASCADE')
+    expect(rebuild[0]).toContain('CHECK ((film_id IS NULL) <> (workspace_id IS NULL))')
+    expect(rebuild.slice(1)).toEqual([
+      `INSERT INTO decision_new (id, film_id, workspace_id, conversation_id, at, payload)
+  SELECT id, film_id, NULL, conversation_id, at, payload FROM decision`,
+      'DROP TABLE decision',
+      'ALTER TABLE decision_new RENAME TO decision',
+    ])
   })
 })

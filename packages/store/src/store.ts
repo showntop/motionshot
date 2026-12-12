@@ -16,28 +16,36 @@ import type {
 /** 工作区、片子列表与摘要 */
 export interface LibraryStore {
   listWorkspaces(): WorkspaceRow[]
+  findWorkspace(slug: string): WorkspaceRow | null
   listFilms(workspaceId: string): FilmRow[]
   findFilm(workspaceId: string, slug: string): FilmRow | null
   createWorkspace(input: { slug: string }): WorkspaceRow
   createFilm(input: { workspaceId: string; slug: string; variantOf?: string }): FilmRow
   renameFilm(filmId: string, slug: string): FilmRow
   deleteFilm(filmId: string): void
+  /** 审查轮次 + 1,返回新的轮次数 */
+  addReviewRound(filmId: string): number
   /** 派生列重算:workspace.json 变了之后调用 */
   refreshWorkspace(workspaceId: string, derived: { title: string | null; description: string | null }): void
   /** 派生列重算:打开片子或它的文件变了之后调用 */
   refreshFilm(filmId: string, derived: { label: string | null; status: FilmStatus; seconds: number | null; thumb: string | null }): void
 }
 
+/** 决策挂在哪:一部片子,或一个工作区 */
+export type DecisionOwner = { filmId: string } | { workspaceId: string }
+
 /** 门禁、手改补丁、决策审计 */
 export interface DecisionStore {
   checkpoints(filmId: string): CheckpointRow[]
   /** 批准一个阶段,或记下用户在提案里选的那一版 */
   approve(filmId: string, stage: string, input: { summary?: string; decision?: unknown }): CheckpointRow
+  /** 这些阶段之前确认过的不再作数:结构或风格换了,分镜与样片要重新确认 */
+  invalidate(filmId: string, stages: string[]): void
   overrides(filmId: string): OverrideRow[]
   setOverride(filmId: string, clipId: string, field: string, value: unknown): OverrideRow
   clearOverride(filmId: string, clipId: string, field: string): void
-  decisions(filmId: string): DecisionRow[]
-  appendDecision(filmId: string, payload: unknown, conversationId?: string): DecisionRow
+  decisions(owner: DecisionOwner): DecisionRow[]
+  appendDecision(owner: DecisionOwner, payload: unknown, conversationId?: string): DecisionRow
 }
 
 /** 对话状态、撤销、用量聚合 */

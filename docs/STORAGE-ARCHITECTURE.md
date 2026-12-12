@@ -327,13 +327,15 @@ CREATE TABLE override (
   PRIMARY KEY(film_id, clip_id, field)
 );
 
--- 5. 决策审计:只追加
+-- 5. 决策审计:只追加。片子层与工作区层都有决策,两个外键二选一
 CREATE TABLE decision (
   id TEXT PRIMARY KEY,
-  film_id TEXT NOT NULL REFERENCES film(id) ON DELETE CASCADE,
+  film_id TEXT REFERENCES film(id) ON DELETE CASCADE,
+  workspace_id TEXT REFERENCES workspace(id) ON DELETE CASCADE,
   conversation_id TEXT REFERENCES conversation(id),
   at TEXT NOT NULL,
-  payload TEXT NOT NULL                  -- JSON
+  payload TEXT NOT NULL,                 -- JSON
+  CHECK ((film_id IS NULL) <> (workspace_id IS NULL))
 );
 
 -- 6. 对话:一次问答 = 一行,round 是它的编号
