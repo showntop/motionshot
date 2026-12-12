@@ -68,7 +68,9 @@ export interface ConversationUsage {
 
 export interface ConversationRow extends ConversationUsage {
   id: string
-  filmId: string
+  /** 对话属于哪部片子;工作区层的会话挂在工作区上,两者二选一 */
+  filmId: string | null
+  workspaceId: string | null
   /** 第几轮:用户发一句话起一轮 */
   round: number
   status: ConversationStatus

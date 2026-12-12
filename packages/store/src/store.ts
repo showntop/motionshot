@@ -55,18 +55,22 @@ export interface DecisionStore {
   copy(sourceFilmId: string, targetFilmId: string): void
 }
 
+/** 对话挂在哪:一部片子,或一个工作区 */
+export type ConversationOwner = { filmId: string } | { workspaceId: string }
+
 /** 对话状态、撤销、用量聚合 */
 export interface ConversationStore {
-  list(filmId: string): ConversationRow[]
-  find(filmId: string, round: number): ConversationRow | null
+  /** 全部轮次,从旧到新(撤销掉的也在,status 说了算) */
+  list(owner: ConversationOwner): ConversationRow[]
+  find(owner: ConversationOwner, round: number): ConversationRow | null
   /** 一轮开始:开一行 running,编号接在已有的最后一轮后面(撤销掉的轮次不复用编号) */
-  begin(filmId: string, input?: { model?: string }): ConversationRow
-  /** 一轮收尾:记下这一轮的用量并标记 committed */
+  begin(owner: ConversationOwner, input?: { model?: string }): ConversationRow
+  /** 一轮收尾:记下这一轮的用量并标记 committed;不给用量就只改状态 */
   commit(id: string, usage?: ConversationUsage): ConversationRow
   /** 撤销一轮:标记 voided,分片文件不动 */
   void(id: string): ConversationRow
   /** 用量合计:只算还活着的轮次 */
-  usage(filmId: string): ConversationUsage
+  usage(owner: ConversationOwner): ConversationUsage
 }
 
 /** 变更集 */

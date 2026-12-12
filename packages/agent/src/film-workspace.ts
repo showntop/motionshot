@@ -18,11 +18,12 @@ import type { LibraryRecord } from '@motionshot/store'
 const SKIP_DIRS = new Set(['.openfilm', STATE_DIR, '.git', 'node_modules'])
 const SKIP_FILE = /\.(mp4|mov|webm|tmp-\d+)$/
 /**
- * 入草稿、合并回去时整份带走的状态(conversation.jsonl 是人侧对话日志;conversation.json 是旧投影,只为兼容老片子)。
+ * 入草稿、合并回去时整份带走的状态。对话分片(.state/conversation/)不在其中:它只住在真正的文件夹里,
+ * 撤销靠库里那一轮的标记,不靠把对话拷来拷去。
  * 工具写进 .state/ 的状态都要列在这里:漏掉一个,草稿合并时它就随草稿目录一起没了。
  * 事实台账、配音索引、长片记忆与字体记录曾经这样丢过——下一轮读不到台账,也不知道旁白已经生成过。
  */
-const DRAFT_STATE_FILES = ['cache.json', 'conversation.jsonl', 'conversation.json', 'credits.json', 'stills.json', 'research.json', 'voice-index.json', 'memory.json', 'fonts.json', 'music.json']
+const DRAFT_STATE_FILES = ['cache.json', 'credits.json', 'stills.json', 'research.json', 'voice-index.json', 'memory.json', 'fonts.json', 'music.json']
 /** 入草稿、合并回去时只增不减的缓存(文件按内容命名) */
 const DRAFT_STATE_CACHES = ['cache', 'stills']
 const MEDIA_FILE = /\.(mp4|mov|webm)$/

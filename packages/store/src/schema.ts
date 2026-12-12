@@ -134,4 +134,34 @@ export const MIGRATIONS: readonly Migration[] = [
       'ALTER TABLE decision_new RENAME TO decision',
     ],
   },
+  {
+    version: 3,
+    note: '对话可以挂在工作区上:film_id 与 workspace_id 二选一(工作区层的会话同样有状态与用量)',
+    statements: () => [
+      // SQLite 不支持改列的 NOT NULL,只能重建一张表再搬过去;标准 SQL,两种方言同一套
+      `CREATE TABLE conversation_new (
+  id TEXT PRIMARY KEY,
+  film_id TEXT REFERENCES film(id) ON DELETE CASCADE,
+  workspace_id TEXT REFERENCES workspace(id) ON DELETE CASCADE,
+  round INTEGER NOT NULL,
+  status TEXT NOT NULL DEFAULT 'running',
+  model TEXT,
+  requests INTEGER NOT NULL DEFAULT 0,
+  prompt_tokens INTEGER NOT NULL DEFAULT 0,
+  completion_tokens INTEGER NOT NULL DEFAULT 0,
+  cached_tokens INTEGER NOT NULL DEFAULT 0,
+  elapsed_ms INTEGER NOT NULL DEFAULT 0,
+  started_at TEXT NOT NULL,
+  committed_at TEXT,
+  voided_at TEXT,
+  UNIQUE(film_id, round),
+  UNIQUE(workspace_id, round),
+  CHECK ((film_id IS NULL) <> (workspace_id IS NULL))
+)`,
+      `INSERT INTO conversation_new (id, film_id, workspace_id, round, status, model, requests, prompt_tokens, completion_tokens, cached_tokens, elapsed_ms, started_at, committed_at, voided_at)
+  SELECT id, film_id, NULL, round, status, model, requests, prompt_tokens, completion_tokens, cached_tokens, elapsed_ms, started_at, committed_at, voided_at FROM conversation`,
+      'DROP TABLE conversation',
+      'ALTER TABLE conversation_new RENAME TO conversation',
+    ],
+  },
 ]

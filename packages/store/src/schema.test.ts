@@ -48,7 +48,7 @@ describe('库结构', () => {
   })
 
   it('v2:决策可以挂在工作区上,film_id 与 workspace_id 二选一', () => {
-    expect(MIGRATIONS.map((migration) => migration.version)).toEqual([1, 2])
+    expect(MIGRATIONS.map((migration) => migration.version)).toEqual([1, 2, 3])
     const rebuild = statementsOf(SQLITE, 1)
     expect(rebuild).toHaveLength(4)
     expect(rebuild[0]).toContain('workspace_id TEXT REFERENCES workspace(id) ON DELETE CASCADE')
@@ -59,5 +59,15 @@ describe('库结构', () => {
       'DROP TABLE decision',
       'ALTER TABLE decision_new RENAME TO decision',
     ])
+  })
+
+  it('v3:对话也可以挂在工作区上,film_id 与 workspace_id 二选一', () => {
+    const rebuild = statementsOf(SQLITE, 2)
+    expect(rebuild).toHaveLength(4)
+    expect(rebuild[0]).toContain('workspace_id TEXT REFERENCES workspace(id) ON DELETE CASCADE')
+    expect(rebuild[0]).toContain('UNIQUE(film_id, round)')
+    expect(rebuild[0]).toContain('UNIQUE(workspace_id, round)')
+    expect(rebuild[0]).toContain('CHECK ((film_id IS NULL) <> (workspace_id IS NULL))')
+    expect(rebuild[1]).toContain('SELECT id, film_id, NULL, round, status, model,')
   })
 })

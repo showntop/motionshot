@@ -320,7 +320,7 @@ export function visionMessage(text: string, imageUrls: string[]): LLMMessage {
 
 /** 工具产出的图片贴回对话时的那句说明 */
 export const IMAGE_CAPTION = '上一步工具产出的图片(按顺序):'
-/** trace 里只记图片路径,不记 base64:一张图几 MB,记进事件流会让 trace 放大几十倍 */
+/** 分片里只记图片路径,不记 base64:一张图几 MB,记进事件流会让分片放大几十倍 */
 export const LOCAL_IMAGE_PREFIX = 'motionshot-local:'
 
 /** 用户消息附带的参考图:文字是原话,图片先记本地路径,恢复时再读成 data URL */

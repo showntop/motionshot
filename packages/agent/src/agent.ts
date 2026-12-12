@@ -2,22 +2,21 @@
 // 工具同步执行,结果原样回喂,直到模型给出最终答复或需要用户介入。
 // 门禁在这里强制:批准只在用户答复后写入检查点,agent 没有批准用的工具。
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { dirname, resolve } from 'node:path'
-import { calibrateCharsPerToken, contextViewWithStats, messageChars, projectForModel, type FoldState } from './context.js'
-import { CONVERSATION_FILE, ConversationLog, humanArgs, pauseTool, plainUserText, readConversation, replayConversation, rewriteConversation, type ConversationAppend, type ConversationEntry } from './conversation.js'
+import { existsSync, readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+import { calibrateCharsPerToken, contextViewWithStats, projectForModel, type FoldState } from './context.js'
+import { ConversationShard, pauseTool, plainUserText, readRounds, readUsage, rebuild, toolLine, type ConversationView, type EventType, type ShardLine } from './conversation.js'
 import { SpanLog, type SpanHandle } from './otel.js'
-import { createOpenAILLM, countImageMessages, hydrateImages, pruneImages, visionMessage, IMAGE_CAPTION, LLMTimeoutError, type LLM, type LLMMessage, type LLMUsage } from './llm.js'
+import { createOpenAILLM, countImageMessages, hydrateImages, pruneImages, visionMessage, IMAGE_CAPTION, LLMTimeoutError, type LLM, type LLMMessage } from './llm.js'
 import { resetReferenceReads } from './reference.js'
 import { lemoPackInfo, listReferences, type ReferenceOptions } from '@motionshot/guides'
-import { STATE_DIR, type CheckpointDecision, type PlanOption, type StyleOption } from '@motionshot/protocol'
+import { type CheckpointDecision, type PlanOption, type StyleOption } from '@motionshot/protocol'
 import type { HumanDecisions, LibraryRecord } from '@motionshot/store'
 import { capabilitySummary, createCapabilities, type Capabilities } from '@motionshot/capabilities'
 import { executeTool, qualityProfile, readOnlyToolNames, toolDefinitionsOf, toolNote, autoReply, tryRead, type Pause, type ToolContext, type ToolDefinition, type ToolRun } from './tools/index.js'
 import { systemPrompt } from './prompt.js'
 import { audioSources } from './audio.js'
 import { FilmWorkspace, type UndoResult } from './film-workspace.js'
-import { TraceLog, readFullTrace, type TraceEvent } from './trace.js'
 
 export type AgentEvent =
   | { type: 'assistant'; text: string }
@@ -114,7 +113,7 @@ export interface AgentOptions {
   draft?: boolean
   /** 已有草稿就接着用(长片续章 / 上一轮停在半路):缺省接着用,严重坏掉时由用户撤销 */
   continueDraft?: boolean
-  /** trace 里给这一轮打的标签(长片用章 id),便于把并发的记录分开看 */
+  /** 分片里给这一轮打的标签(长片用章 id),便于把并发的记录分开看 */
   timelineLabel?: string
   /**
    * 托管:提问自动回「按你的判断来」、候选方案自动挑推荐的那一版、门禁自动批准。
@@ -150,8 +149,6 @@ const DEFAULT_MAX_TOOL_CALLS = 1_200
 /** 连续这么多步片子里什么都没变:先提醒,再多就停下来交回用户 */
 const STALL_NUDGE_STEPS = 20
 const STALL_STOP_STEPS = 40
-/** trace 超过这个大小就在新一轮开工前归档旧轮次 */
-const TRACE_ARCHIVE_BYTES = 8 * 1024 * 1024
 
 /** 挂起类工具不参与重复熔断:它们有自己的上限(托管最多替用户答 MAX_AUTO_REPLIES 次),拦在这里会改掉"停下来等用户"的语义 */
 const PAUSE_TOOLS = new Set(['ask_user', 'request_approval', 'propose_options'])
@@ -164,7 +161,7 @@ function canonical(value: unknown): string {
   return `{${entries.map(([key, item]) => `${JSON.stringify(key)}:${canonical(item)}`).join(',')}}`
 }
 
-/** 一次调用的签名:工具名 + 规范化参数。重复检测与 trace 里的 sig 都用它 */
+/** 一次调用的签名:工具名 + 规范化参数。重复检测与分片里的 sig 都用它 */
 function signatureOf(name: string, args: unknown): string {
   return createHash('sha256').update(`${name}:${canonical(args)}`).digest('hex').slice(0, 16)
 }
@@ -214,22 +211,15 @@ function readImageDataUrl(path: string): string | null {
   }
 }
 
-/** 旧片子留下的对话投影(整份 messages);只用来一次性迁进 trace,不再读写 */
-const LEGACY_CONVERSATION_FILE = `${STATE_DIR}/conversation.json`
-
 /**
- * 没有活跃 agent(只浏览)时的撤销:工作区回滚之后,回滚点也要记进 trace 与对话日志。
- * 两份都是只追加的标记(丢掉哪一轮起),不重写历史;不记的话,重启后会把撤掉的那一轮又找回来。
+ * 没有活跃 agent(只浏览)时的撤销:工作区回滚之后,库里的那一轮也要标成撤销。
+ * 不标的话,重启后会把撤掉的那一轮又找回来。
  */
 export function undoWithoutAgent(workspace: FilmWorkspace): UndoResult | null {
-  const trace = new TraceLog(workspace.home)
-  const target = trace.state().undoTarget
+  const target = workspace.record.rounds().filter((row) => row.status !== 'voided').at(-1)
   const undone = workspace.undo()
   if (!undone) return null
-  if (target > 0) {
-    trace.append({ type: 'undo', round: target })
-    new ConversationLog(workspace.path(CONVERSATION_FILE)).append({ kind: 'undo', round: target, target })
-  }
+  if (target) workspace.record.voidRound(target.id)
   return undone
 }
 
@@ -243,8 +233,8 @@ export class Agent {
   private autopilot: boolean
   /** 这一轮的中止开关:每轮开工时换新的 */
   private controller = new AbortController()
-  /** 执行 trace:append-only 的事实源,重启后从这里恢复对话与断点 */
-  private trace: TraceLog
+  /** 对话分片:一轮一个文件,重启后从这里恢复对话与断点 */
+  private shard: ConversationShard
   /** 执行 span(OTel GenAI 形状):排障与指标用,提示与回执正文不进 span */
   private spans: SpanLog
   /**
@@ -258,7 +248,9 @@ export class Agent {
   private roundUsage = { requests: 0, promptTokens: 0, completionTokens: 0, cachedTokens: 0, totalTokens: 0 }
   private roundStartedAt = 0
   private usageSent = false
-  /** 工具调用 id → 它在 trace 里的 seq:折叠占位符靠它给出"全文在哪"的地址 */
+  /** 这一轮(一次问答)的用量合计:停在挂起后接着答的那几段也算在同一次问答里,收尾时写进库 */
+  private roundTotal = { requests: 0, promptTokens: 0, completionTokens: 0, cachedTokens: 0, totalTokens: 0, elapsedMs: 0 }
+  /** 工具调用 id → 它在分片里的 seq:折叠占位符靠它给出"全文在哪"的地址 */
   private toolSeqs = new Map<string, number>()
   /** 每个工具连续多少次参数不合法 */
   private invalidArgs = new Map<string, number>()
@@ -267,6 +259,8 @@ export class Agent {
   /** 这一轮累计多少次工具调用 */
   private toolCalls = 0
   private round = 0
+  /** 这一轮在库里那一行的 id;没有在跑的一轮时为 null */
+  private roundId: string | null = null
   private step = 0
   private label: string | null
 
@@ -275,7 +269,7 @@ export class Agent {
     this.workspace = options.workspace
     this.autopilot = options.autopilot === true
     this.label = options.timelineLabel ?? null
-    this.trace = new TraceLog(this.workspace.home)
+    this.shard = new ConversationShard(this.workspace.home)
     this.spans = new SpanLog(this.workspace.home)
     this.load()
   }
@@ -294,24 +288,6 @@ export class Agent {
     this.controller.abort()
   }
 
-  private get conversationFile(): string {
-    return this.workspace.path(CONVERSATION_FILE)
-  }
-
-  /** 对话日志的追加器:草稿切换后路径会变,变了就重新读一次序号 */
-  private conversation: { path: string; log: ConversationLog } | null = null
-
-  private get conversationLog(): ConversationLog {
-    const path = this.conversationFile
-    if (!this.conversation || this.conversation.path !== path) this.conversation = { path, log: new ConversationLog(path) }
-    return this.conversation.log
-  }
-
-  /** 往人侧对话里追加一行:只追加,不改写。traceSeq 记下它来自哪条 trace 事件,坏了好对齐 */
-  private say(entry: ConversationAppend, traceSeq?: number): void {
-    this.conversationLog.append({ round: this.round, ...(traceSeq === undefined ? {} : { traceSeq }), ...entry } as ConversationEntry)
-  }
-
   /** 模型名(接口上可选):时间线里标出这次请求用的是哪个模型 */
   private get modelName(): string | null {
     const model = (this.options.llm as { model?: unknown }).model
@@ -320,61 +296,47 @@ export class Agent {
 
   /** 对话以落盘的为准(比如撤销丢掉草稿之后重新读) */
   reload(): void {
-    this.pending = null
     this.load()
   }
 
   private load(): void {
-    // 模型侧的对话与挂起从执行轨迹回放(trace 是事实源);人侧对话在 conversation.jsonl,这里只修缺口
-    if (this.trace.state().events === 0) this.importLegacyConversation()
-    const restored = this.trace.state()
+    // 库里的行说哪些轮次还活着;分片是内容:模型侧的对话与挂起从还活着的那几轮重建
+    const alive = this.workspace.record.rounds().filter((row) => row.status !== 'voided')
+    const events = readRounds(this.workspace.home, alive.map((row) => row.round))
+    const restored = rebuild(events)
     // 恢复出来的图片消息只记着路径:读得出来的换成 data URL,读不到的整条丢掉
     this.messages = hydrateImages(restored.messages, readImageDataUrl)
     this.pending = restored.pending ? { id: restored.pending.id, pause: restored.pending.pause as unknown as Pause } : null
-    this.round = restored.round
-    // 工具调用 id → trace 序号:折叠占位符要给出取回地址,重启后也得有
+    // 工具调用 id → 事件序号:折叠占位符要给出取回地址,重启后也得有
     this.toolSeqs = new Map()
-    for (const event of readFullTrace(this.workspace.home)) {
-      if (event.type === 'tool' && typeof event.toolCallId === 'string' && event.toolCallId) this.toolSeqs.set(event.toolCallId, event.seq)
+    for (const event of events) {
+      if (event.type === 'tool' && typeof event.payload.toolCallId === 'string' && event.payload.toolCallId) this.toolSeqs.set(event.payload.toolCallId, event.seq)
     }
-    this.repairConversation()
-  }
-
-  /** 旧片子只有对话投影(conversation.json)、没有 trace:一次性迁成事件,之后 trace 就是事实源 */
-  private importLegacyConversation(): void {
-    const file = this.workspace.path(LEGACY_CONVERSATION_FILE)
-    if (!existsSync(file)) return
-    let saved: { messages?: LLMMessage[] } | null = null
-    try {
-      saved = JSON.parse(readFileSync(file, 'utf8')) as { messages?: LLMMessage[] }
-    } catch {
-      return
-    }
-    // 旧投影里没有轮次:每条用户自己说的话起一轮,撤销与重放才有"丢掉哪一轮起"的依据
-    let round = 0
-    for (const message of Array.isArray(saved?.messages) ? saved!.messages : []) {
-      if (message.role === 'user' && typeof message.content === 'string') {
-        round++
-        this.record({ type: 'user', round, text: message.content })
-      } else if (message.role === 'user') {
-        // 带图片的 user 消息是工具产出回喂给模型看的,不是用户说的话:原样留下,不占一轮
-        this.record({ type: 'inject', round, message })
-      } else if (message.role === 'assistant') {
-        this.record({ type: 'response', round, content: typeof message.content === 'string' ? message.content : null, toolCalls: message.tool_calls ?? [] })
-      } else if (message.role === 'tool') {
-        this.record({ type: 'tool', round, toolCallId: message.tool_call_id ?? '', name: 'tool', args: {}, ok: true, result: typeof message.content === 'string' ? message.content : JSON.stringify(message.content ?? {}) })
-      }
+    this.roundTotal = { requests: 0, promptTokens: 0, completionTokens: 0, cachedTokens: 0, totalTokens: 0, elapsedMs: 0 }
+    const last = alive.at(-1)
+    this.round = last?.round ?? 0
+    this.roundId = last?.status === 'running' ? last.id : null
+    // 上一轮停在半路(进程崩过)又没在等答复:分片是完整的,状态由它补上,用量从分片重算
+    if (last && last.status === 'running' && !restored.pending) {
+      this.workspace.record.commitRound(last.id, readUsage(this.workspace.home, [last.round]).get(last.round))
+      this.roundId = null
     }
   }
 
-  /** 人侧对话日志缺失、有坏行或序号有缺口:从 trace 重放一遍并重写(trace 是修复源) */
-  private repairConversation(): void {
-    const file = this.conversationFile
-    if (readConversation(file).complete) return
-    const events = readFullTrace(this.workspace.home)
-    if (events.length === 0) return
-    rewriteConversation(file, replayConversation(events))
-    this.conversation = null
+  /** 开一轮:库里有一行 running,之后的事件写进这一轮的分片 */
+  private begin(): void {
+    const row = this.workspace.record.beginRound({ ...(this.modelName ? { model: this.modelName } : {}) })
+    this.round = row.round
+    this.roundId = row.id
+    this.step = 0
+    this.roundTotal = { requests: 0, promptTokens: 0, completionTokens: 0, cachedTokens: 0, totalTokens: 0, elapsedMs: 0 }
+  }
+
+  /** 一轮收尾:库里那一行记下这一次问答的用量,标记 committed */
+  private commit(): void {
+    if (!this.roundId) return
+    this.workspace.record.commitRound(this.roundId, this.roundTotal)
+    this.roundId = null
   }
 
   /** 对话历史(只读):模型侧的完整消息序列 */
@@ -397,38 +359,33 @@ export class Agent {
    * 把这句与固定回复记进对话(后面的轮次读得到),回复由调用方发给界面。
    */
   recordGreeting(userText: string, reply: string): AgentOutcome {
-    this.round++
+    this.begin()
     this.messages.push({ role: 'user', content: userText })
     this.messages.push({ role: 'assistant', content: reply })
-    const user = this.record({ type: 'user', text: userText, greeting: true })
-    this.say({ kind: 'user', text: plainUserText(userText) }, user.seq)
-    this.record({ type: 'inject', message: { role: 'assistant', content: reply } })
-    const done = this.record({ type: 'done', status: 'done', text: reply })
-    this.say({ kind: 'agent', text: reply, status: 'done', draft: null }, done.seq)
+    this.record({ type: 'user', payload: { text: userText, greeting: true } }, { kind: 'user', text: plainUserText(userText) })
+    this.record({ type: 'inject', payload: { message: { role: 'assistant', content: reply } } })
+    this.record({ type: 'done', payload: { status: 'done', text: reply } }, { kind: 'agent', text: reply, status: 'done', draft: null })
+    this.commit()
     return { status: 'done', text: '' }
   }
 
-  /** 重开一轮对话:清空历史,保留片子文件与状态。两份日志都只追加一条标记,读时截断 */
+  /** 重开一轮对话:清空历史,保留片子文件与状态。库里的轮次全部标成撤销,分片文件不动 */
   reset(): void {
-    this.messages = []
-    this.pending = null
-    this.toolSeqs = new Map()
-    this.record({ type: 'reset' })
-    this.say({ kind: 'reset' })
+    for (const row of this.workspace.record.rounds()) {
+      if (row.status !== 'voided') this.workspace.record.voidRound(row.id)
+    }
+    this.load()
   }
 
   /**
-   * 撤销最近一轮:丢掉最后一条用户消息所在那一轮起的一切。
-   * trace 与对话日志都只追加一条标记(撤销前的记录仍在),然后从 trace 回放出新的对话。
+   * 撤销最近一次问答:文件回到这一轮之前(草稿没合并就丢掉草稿,合并了就回到上一份快照),
+   * 库里这一轮标成撤销,然后从还活着的轮次重建对话。
    */
   undo(): UndoResult | null {
-    const target = this.trace.state().undoTarget
+    const target = this.workspace.record.rounds().filter((row) => row.status !== 'voided').at(-1)
     const undone = this.workspace.undo()
     if (!undone) return null
-    if (target > 0) {
-      this.record({ type: 'undo', round: target })
-      this.say({ kind: 'undo', round: target, target })
-    }
+    if (target) this.workspace.record.voidRound(target.id)
     this.load()
     return undone
   }
@@ -485,23 +442,25 @@ export class Agent {
     const imageUrls = imageDataUrls(imagePaths)
     this.messages.push(imageUrls.length > 0 ? visionMessage(userText, imageUrls) : { role: 'user', content: userText })
     this.workspace.appendDecision({ category: 'user', subject: '用户消息', choice: (options.displayText ?? userText).slice(0, 200) })
-    // trace 太大时把旧轮次归档(归档不是删除):当前文件只留这一轮起的内容
-    if (this.trace.size() > TRACE_ARCHIVE_BYTES) this.trace.archive(this.round + 1)
-    this.round++
-    this.step = 0
+    this.begin()
     const shown = options.displayText ?? plainUserText(userText)
-    const user = this.record({
-      type: 'user',
-      text: userText,
-      ...(options.displayText && options.displayText !== plainUserText(userText) ? { displayText: options.displayText } : {}),
-      ...(imagePaths.length > 0 ? { images: imagePaths } : {}),
-    })
-    this.say({ kind: 'user', text: shown }, user.seq)
+    this.record(
+      {
+        type: 'user',
+        payload: {
+          text: userText,
+          ...(options.displayText && options.displayText !== plainUserText(userText) ? { displayText: options.displayText } : {}),
+          ...(imagePaths.length > 0 ? { images: imagePaths } : {}),
+        },
+      },
+      { kind: 'user', text: shown },
+    )
     try {
       return await this.loop()
     } catch (error) {
       this.emitUsage()
-      this.record({ type: 'error', message: error instanceof Error ? (error.stack ?? error.message) : String(error) })
+      this.record({ type: 'error', payload: { message: error instanceof Error ? (error.stack ?? error.message) : String(error) } })
+      this.commit()
       throw error
     }
   }
@@ -511,17 +470,18 @@ export class Agent {
     const pending = this.pending
     if (!pending) return { status: 'done', text: '没有在等答复的问题' }
     this.pending = null
-    this.round++
+    // 答复属于同一次问答:续着这一轮写,不另开一轮
+    if (!this.roundId) this.begin()
     this.step = 0
-    const answered = this.record({ type: 'answer', text, choice: choice ?? null, pause: pending.pause })
-    this.say({ kind: 'answer', text, ...(choice ? { choice } : {}) }, answered.seq)
+    this.record({ type: 'answer', payload: { text, choice: choice ?? null, pause: pending.pause } }, { kind: 'answer', text, ...(choice ? { choice } : {}) })
     const result = this.settle(pending, text, choice, false)
     this.inject({ role: 'tool', tool_call_id: pending.id, content: JSON.stringify(result) })
     try {
       return await this.loop()
     } catch (error) {
       this.emitUsage()
-      this.record({ type: 'error', message: error instanceof Error ? (error.stack ?? error.message) : String(error) })
+      this.record({ type: 'error', payload: { message: error instanceof Error ? (error.stack ?? error.message) : String(error) } })
+      this.commit()
       throw error
     }
   }
@@ -597,12 +557,20 @@ export class Agent {
     return this.options.human
   }
 
-  /** 这一轮的用量与耗时:收尾前发一次(先于 done / pause,界面才能接在最后一段话后面);一轮只发一次 */
+  /** 这一轮的用量与耗时:收尾前发一次(先于 done / pause,界面才能接在最后一段话后面);一段只发一次 */
   private emitUsage(): void {
     if (this.usageSent) return
     this.usageSent = true
     const usage: RoundUsage = { ...this.roundUsage, elapsedMs: Date.now() - this.roundStartedAt }
-    this.record({ type: 'usage', ...usage })
+    this.record({ type: 'usage', payload: { ...usage } })
+    // 这一次问答的合计:停在挂起后接着答的那几段也算进来
+    const total = this.roundTotal
+    total.requests += usage.requests
+    total.promptTokens += usage.promptTokens
+    total.completionTokens += usage.completionTokens
+    total.cachedTokens += usage.cachedTokens
+    total.totalTokens += usage.totalTokens
+    total.elapsedMs += usage.elapsedMs
     this.emit({ type: 'usage', usage })
   }
 
@@ -617,11 +585,11 @@ export class Agent {
 
   /**
    * 往对话里放一条不是模型说、也不是工具回的消息(纠偏、返修提醒、挂起的结算结果、中止补齐)。
-   * 同时记进 trace:对话从事件流重建,漏记一条恢复后就少一条。
+   * 同时记进分片:对话从事件重建,漏记一条恢复后就少一条。
    */
   private inject(message: LLMMessage): void {
     this.messages.push(message)
-    this.record({ type: 'inject', ...(this.step >= 0 ? { step: this.step } : {}), message })
+    this.record({ type: 'inject', payload: { ...(this.step >= 0 ? { step: this.step } : {}), message } })
   }
 
   /**
@@ -640,9 +608,9 @@ export class Agent {
     }
   }
 
-  /** 写一条 trace 事件(自动带轮次与章标签),返回落下的事件(带 seq,给对话日志对齐用) */
-  private record(entry: Omit<TraceEvent, 'v' | 'seq' | 'at' | 'pid' | 'round'> & { round?: number }): TraceEvent {
-    return this.trace.append({ round: this.round, ...(this.label ? { label: this.label } : {}), ...entry })
+  /** 写一条事件进这一轮的分片(自动带章标签);view 是这条给人看的裁剪结果,不给人看的就不给 */
+  private record(entry: { type: EventType; payload: Record<string, unknown> }, view?: ConversationView | null): ShardLine {
+    return this.shard.append(this.round, { ...entry, view: view ?? null, payload: { ...entry.payload, ...(this.label ? { label: this.label } : {}) } })
   }
 
   private async loop(): Promise<AgentOutcome> {
@@ -685,12 +653,11 @@ export class Agent {
       const overheadChars = system.length + JSON.stringify(tools).length
       const startedAt = Date.now()
       // 发给模型的是摘要视图;this.messages 仍留着完整对话,对话框读的是它
-      // 折叠占位符要带 trace 序号:没有地址的"全文在 trace"模型取不回来,只会再调一次工具
+      // 折叠占位符要带分片序号:没有地址的"全文在对话分片"模型取不回来,只会再调一次工具
       const { messages: modelMessages, stats: viewStats } = contextViewWithStats(this.messages, this.workspace, (id) => this.toolSeqs.get(id), overheadChars, this.foldState)
-      // 请求写进 trace:只记这次视图的规模。对话本体从事件流重建——存一份完整 messages 会让 trace 按步数放大二十倍以上,
+      // 请求写进分片:只记这次视图的规模。对话本体从事件重建——存一份完整 messages 会让分片按步数放大二十倍以上,
       // 而且恢复时会把压缩过的视图当成对话,丢掉被折叠的消息
-      this.trace.request({
-        round: this.round,
+      this.shard.request(this.round, {
         step,
         ...(this.modelName ? { model: this.modelName } : {}),
         ...(this.label ? { label: this.label } : {}),
@@ -712,8 +679,8 @@ export class Agent {
       } catch (error) {
         const message = error instanceof Error ? (error.stack ?? error.message) : String(error)
         this.spans.end(chatSpan, {}, message)
-        // 被中止打断的请求不算故障;其余先记进 trace
-        this.record({ type: 'error', step, ...(signal.aborted ? { aborted: true } : {}), message })
+        // 被中止打断的请求不算故障;其余先记进分片
+        this.record({ type: 'error', payload: { step, ...(signal.aborted ? { aborted: true } : {}), message } })
         if (signal.aborted) return this.stopped()
         // 超时不等于这一轮做不下去:告诉模型这一步没做成、让它把活拆小再继续。
         // 一轮十几分钟的成果不该死在一次慢响应上(实测单步响应到过 152 秒,离 180 秒上限很近)
@@ -752,24 +719,26 @@ export class Agent {
       // 这一步发出去的字符数是已知的,两边一除就是真实密度;校准只影响后面几步的预算换算,不改这一步已经发出去的内容。
       // 带图的请求不校准:图片的字符数是估的,拿它除出来的密度会把系数顶到上限,之后纯文本步骤就会低估 token
       if (usage && usage.promptTokens > 0 && countImageMessages(modelMessages) === 0) calibrateCharsPerToken(viewStats.chars + overheadChars, usage.promptTokens)
-      const responded = this.record({
-        type: 'response',
-        step,
-        ...(this.modelName ? { model: this.modelName } : {}),
-        content: typeof reply.content === 'string' ? reply.content : null,
-        toolCalls: reply.tool_calls ?? [],
-        ms: Date.now() - startedAt,
-        ...(usage ? { usage } : {}),
-      })
-      this.messages.push(reply)
       const calls = (reply.tool_calls ?? []).slice(0, MAX_CALLS_PER_STEP)
+      this.record(
+        {
+          type: 'response',
+          payload: {
+            step,
+            ...(this.modelName ? { model: this.modelName } : {}),
+            content: typeof reply.content === 'string' ? reply.content : null,
+            toolCalls: reply.tool_calls ?? [],
+            ms: Date.now() - startedAt,
+            ...(usage ? { usage } : {}),
+          },
+        },
+        // 边调工具边说的话也是人看得到的;没有工具调用时,这句话就是交付,由下面的 done 记
+        calls.length > 0 && typeof reply.content === 'string' && reply.content.trim() ? { kind: 'agent', text: reply.content } : null,
+      )
+      this.messages.push(reply)
       // 超出每步上限的调用当场回执:不留悬空的 tool_call(它们会一直挂到挂起时才被统一补成"没有执行",而且那句文案对不上)
       for (const call of (reply.tool_calls ?? []).slice(MAX_CALLS_PER_STEP)) {
         this.inject({ role: 'tool', tool_call_id: call.id, content: JSON.stringify({ ok: false, code: 'too_many_calls', error: `这一步最多执行 ${MAX_CALLS_PER_STEP} 个调用,这个没有执行;剩下的请在下一步分批发。` }) })
-      }
-      // 边调工具边说的话也是人看得到的:记进对话。没有工具调用时,这句话就是交付,由下面的 done 记
-      if (calls.length > 0 && typeof reply.content === 'string' && reply.content.trim()) {
-        this.say({ kind: 'agent', text: reply.content }, responded.seq)
       }
       if (calls.length === 0) {
         const text = typeof reply.content === 'string' ? reply.content : ''
@@ -803,8 +772,8 @@ export class Agent {
         const note = draft === 'kept' ? `\n\n(这一轮的改动还没有合并进片子:片子仍不合规。可以继续让我修,或撤销这一轮。)\n${errors.map((issue) => `- ${issue.message}`).join('\n')}` : ''
         this.emitUsage()
         this.spans.end(roundSpan, { 'motionshot.stop_reason': 'done', 'motionshot.steps': step + 1, 'motionshot.tool_calls': this.toolCalls })
-        const delivered = this.record({ type: 'done', step, status: 'done', draft: draft ?? null, text: shown + note })
-        this.say({ kind: 'agent', text: shown + note, status: 'done', draft: draft ?? null }, delivered.seq)
+        this.record({ type: 'done', payload: { step, status: 'done', draft: draft ?? null, text: shown + note } }, { kind: 'agent', text: shown + note, status: 'done', draft: draft ?? null })
+        this.commit()
         this.emit({ type: 'done', text: shown + note, status: 'done', ...(draft ? { draft } : {}) })
         return { status: 'done', text: shown + note, ...(draft ? { draft } : {}) }
       }
@@ -893,8 +862,7 @@ export class Agent {
               this.pending = { id: call.id, pause: run.pause }
               this.closeOpenCalls('同一批里前面的调用在等你答复,这次调用没有执行', call.id)
               this.spans.end(roundSpan, { 'motionshot.stop_reason': 'paused' })
-              const paused = this.record({ type: 'pause', step, toolCallId: call.id, pause: run.pause })
-              this.say({ kind: 'tool', name: pauseTool(run.pause), args: run.pause, ok: true, note: null, images: [], pending: true }, paused.seq)
+              this.record({ type: 'pause', payload: { step, toolCallId: call.id, pause: run.pause } }, { kind: 'tool', name: pauseTool(run.pause), args: run.pause, ok: true, note: null, images: [], pending: true })
               this.emitUsage()
               this.emit({ type: 'pause', pause: run.pause })
               return { status: 'paused', text: `托管已经替你答了 ${MAX_AUTO_REPLIES} 次,这一次停下来等你:${run.pause.question}`, pause: run.pause }
@@ -902,10 +870,8 @@ export class Agent {
             autos++
             const reply = autoReply(run.pause)
             const pending = { id: call.id, pause: run.pause }
-            const paused = this.record({ type: 'pause', step, toolCallId: call.id, pause: run.pause })
-            this.say({ kind: 'tool', name: pauseTool(run.pause), args: run.pause, ok: true, note: null, images: [], pending: true }, paused.seq)
-            const answered = this.record({ type: 'answer', text: reply.text, choice: reply.choice ?? null, pause: run.pause, auto: true })
-            this.say({ kind: 'answer', text: reply.text, ...(reply.choice ? { choice: reply.choice } : {}), auto: true }, answered.seq)
+            this.record({ type: 'pause', payload: { step, toolCallId: call.id, pause: run.pause } }, { kind: 'tool', name: pauseTool(run.pause), args: run.pause, ok: true, note: null, images: [], pending: true })
+            this.record({ type: 'answer', payload: { text: reply.text, choice: reply.choice ?? null, pause: run.pause, auto: true } }, { kind: 'answer', text: reply.text, ...(reply.choice ? { choice: reply.choice } : {}), auto: true })
             const settled = this.settle(pending, reply.text, reply.choice, true)
             this.inject({ role: 'tool', tool_call_id: call.id, content: JSON.stringify(settled) })
             this.emit({ type: 'auto', pause: run.pause, text: reply.text, ...(reply.choice ? { choice: reply.choice } : {}) })
@@ -915,51 +881,44 @@ export class Agent {
           this.closeOpenCalls('同一批里前面的调用在等你答复,这次调用没有执行', call.id)
           this.spans.end(roundSpan, { 'motionshot.stop_reason': 'paused' })
           // 挂起的调用还没有工具结果:只记 pause,恢复时对话才和当时一致
-          const paused = this.record({ type: 'pause', step, toolCallId: call.id, pause: run.pause })
-          this.say({ kind: 'tool', name: pauseTool(run.pause), args: run.pause, ok: true, note: null, images: [], pending: true }, paused.seq)
+          this.record({ type: 'pause', payload: { step, toolCallId: call.id, pause: run.pause } }, { kind: 'tool', name: pauseTool(run.pause), args: run.pause, ok: true, note: null, images: [], pending: true })
           this.emitUsage()
           this.emit({ type: 'pause', pause: run.pause })
           return { status: 'paused', text: run.pause.question, pause: run.pause }
         }
         const projected = projectForModel(call.function.name, run.result, run.images)
         const full = JSON.stringify(run.result)
-        const tool = this.record({
-          type: 'tool',
-          step,
-          toolCallId: call.id,
-          name: call.function.name,
-          args: parsed.ok ? parsed.value : call.function.arguments,
-          ok: run.result.ok !== false,
-          // 结构化字段:同一个签名重复几次、结果有没有变、错误属于哪一类——排障与回归都靠它们
-          sig: signature,
-          repeat: seen,
-          // 摘要按"没有提醒的回执"算:提醒会改回执,算进去的话同一个读永远判成"结果变了"
-          resultSig: resultSig || digestOf(projected.content),
-          ...(typeof run.result.code === 'string' ? { code: run.result.code } : {}),
-          result: projected.content,
-          ...(full !== projected.content ? { full } : {}),
-          ms: Date.now() - toolStartedAt,
-          images: [...run.images],
-        })
-        // 折叠占位符要给出取回地址:这条回执在 trace 里的序号
-        this.toolSeqs.set(call.id, tool.seq)
-        // 人侧对话只留裁剪过的一行:工具名、参数形状、成没成、一句人话;完整结果在 trace 里
-        this.say(
+        const tool = this.record(
           {
-            kind: 'tool',
-            name: call.function.name,
-            args: humanArgs(parsed.ok ? parsed.value : call.function.arguments),
-            ok: run.result.ok !== false,
-            note: run.result.ok ? toolNote(call.function.name, run.result) : errorHead,
-            images: [...run.images],
+            type: 'tool',
+            payload: {
+              step,
+              toolCallId: call.id,
+              name: call.function.name,
+              args: parsed.ok ? parsed.value : call.function.arguments,
+              ok: run.result.ok !== false,
+              // 结构化字段:同一个签名重复几次、结果有没有变、错误属于哪一类——排障与回归都靠它们
+              sig: signature,
+              repeat: seen,
+              // 摘要按"没有提醒的回执"算:提醒会改回执,算进去的话同一个读永远判成"结果变了"
+              resultSig: resultSig || digestOf(projected.content),
+              ...(typeof run.result.code === 'string' ? { code: run.result.code } : {}),
+              result: projected.content,
+              ...(full !== projected.content ? { full } : {}),
+              ms: Date.now() - toolStartedAt,
+              images: [...run.images],
+            },
           },
-          tool.seq,
+          // 人侧只留裁剪过的一行:工具名、参数形状、成没成、一句人话;完整结果在分片里
+          toolLine(call.function.name, parsed.ok ? parsed.value : call.function.arguments, run.result, run.images),
         )
+        // 折叠占位符要给出取回地址:这条回执在分片里的序号
+        this.toolSeqs.set(call.id, tool.seq)
         this.messages.push({ role: 'tool', tool_call_id: call.id, content: projected.content })
         const urls = imageDataUrls(projected.images)
         if (urls.length > 0) {
-          // 图片消息也要进 trace(只记路径):不记的话重启后模型侧恢复会少掉这一步看到的图
-          this.record({ type: 'images', step, paths: [...projected.images] })
+          // 图片消息也要进分片(只记路径):不记的话重启后模型侧恢复会少掉这一步看到的图
+          this.record({ type: 'images', payload: { step, paths: [...projected.images] } })
           this.messages.push(visionMessage(IMAGE_CAPTION, urls))
         }
       }
@@ -979,13 +938,13 @@ export class Agent {
     return this.exhausted('max_steps', '工具轮次已用尽', roundSpan)
   }
 
-  /** 预算用尽或停滞:统一收尾。状态沿用 max_steps(界面与调用方都认它),原因写进 trace 与 span */
+  /** 预算用尽或停滞:统一收尾。状态沿用 max_steps(界面与调用方都认它),原因写进分片与 span */
   private exhausted(reason: 'max_steps' | 'tool_calls' | 'stalled', text: string, roundSpan?: SpanHandle): AgentOutcome {
     this.emitUsage()
     const shown = `${text},请继续或换一种做法`
     this.spans.end(roundSpan ?? { traceId: '', spanId: '', name: 'invoke_agent', startedAt: Date.now(), attributes: {} }, { 'motionshot.stop_reason': reason })
-    const done = this.record({ type: 'done', step: this.step, status: 'max_steps', reason, draft: null, text: shown })
-    this.say({ kind: 'agent', text: shown, status: 'max_steps', draft: null }, done.seq)
+    this.record({ type: 'done', payload: { step: this.step, status: 'max_steps', reason, draft: null, text: shown } }, { kind: 'agent', text: shown, status: 'max_steps', draft: null })
+    this.commit()
     this.emit({ type: 'done', text: shown, status: 'max_steps' })
     return { status: 'max_steps', text: shown }
   }
@@ -1011,15 +970,15 @@ export class Agent {
     this.emitUsage()
     this.closeOpenCalls('这一轮被用户中止,这次调用没有做完')
     const text = this.workspace.inDraft ? '已停下。这一轮的改动留在草稿里,没有合并进片子:可以撤销这一轮,或再说一句重新开工' : '已停下'
-    const done = this.record({ type: 'done', step: this.step, status: 'aborted', draft: null, text })
-    this.say({ kind: 'agent', text, status: 'aborted', draft: null }, done.seq)
+    this.record({ type: 'done', payload: { step: this.step, status: 'aborted', draft: null, text } }, { kind: 'agent', text, status: 'aborted', draft: null })
+    this.commit()
     this.emit({ type: 'done', text, status: 'aborted' })
     return { status: 'aborted', text }
   }
 }
 
 /** 从环境变量装配 LLM(任意 OpenAI 兼容接口);密钥或模型名没配齐返回 null */
-export function llmFromEnv(env: Record<string, string | undefined> = process.env, onUsage?: (usage: LLMUsage) => void): LLM | null {
+export function llmFromEnv(env: Record<string, string | undefined> = process.env): LLM | null {
   const apiKey = env.MOTIONSHOT_LLM_KEY?.trim()
   const model = env.MOTIONSHOT_LLM_MODEL?.trim()
   if (!apiKey || !model) return null
@@ -1034,7 +993,6 @@ export function llmFromEnv(env: Record<string, string | undefined> = process.env
     ...(Number.isFinite(timeout) && timeout > 0 ? { timeoutMs: timeout } : {}),
     ...(Number.isFinite(retries) && retries >= 0 ? { retries: Math.floor(retries) } : {}),
     ...(promptCache === 'anthropic' ? { promptCache: 'anthropic' as const } : {}),
-    ...(onUsage ? { onUsage } : {}),
   })
 }
 

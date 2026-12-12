@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createCapabilities } from '@motionshot/capabilities'
 import { libraryRoot } from '@motionshot/protocol'
 import { ScriptedLLM, toolCall, FilmWorkspace, type LLM, type LLMMessage, type LLMRequest } from '@motionshot/agent'
-import { filmRecord, libraryStore, openDatabase, openSqlite } from '@motionshot/store'
+import { filmRecord, libraryService, libraryStore, openDatabase, openLibraryDatabase, openSqlite } from '@motionshot/store'
 import { ffmpegPath } from '@motionshot/review'
 import { SETTING_KEYS } from './settings.js'
 import { slug, startStudioServer, trustedHost, trustedOrigin, uniqueName } from './server.js'
@@ -537,29 +537,41 @@ describe('工作台:对话与草稿', () => {
   const write = (content: string): LLMMessage => ({ role: 'assistant', content: null, tool_calls: [toolCall('w', 'write_file', { file: 'shots/one.html', content })] })
   const final = (text: string): LLMMessage => ({ role: 'assistant', content: text })
 
-  it('没有活跃 agent 时对话从 trace 重建:被压缩视图污染过的投影不会让界面少消息', async () => {
+  it('没有活跃 agent 时对话从分片读:库里的行说哪些轮次还活着,用量也按轮从库里给', async () => {
     await post('/api/workspaces', { title: 'demo', film: true })
     const dir = join(root, 'demo/main')
-    mkdirSync(join(dir, '.state'), { recursive: true })
-    const event = (seq: number, body: Record<string, unknown>): string => JSON.stringify({ v: 1, seq, at: '2026-01-01T00:00:00.000Z', pid: 1, round: 1, ...body })
+    // 库里先有两行:一轮活着,一轮被撤销;分片文件两轮都在
+    const database = openLibraryDatabase(root)
+    const record = filmRecord(database.driver, libraryService(root, database.driver).findFilm('demo', 'main')!.film.id)
+    const alive = record.beginRound()
+    record.commitRound(alive.id, { requests: 1, promptTokens: 100, completionTokens: 10, cachedTokens: 40, elapsedMs: 5 })
+    const undone = record.beginRound()
+    record.voidRound(undone.id)
+    database.close()
+    const line = (seq: number, type: string, payload: Record<string, unknown>, view: unknown = null): string =>
+      JSON.stringify({ v: 1, seq, at: '2026-01-01T00:00:00.000Z', type, payload: { pid: 1, ...payload }, view })
+    mkdirSync(join(dir, '.state/conversation'), { recursive: true })
     writeFileSync(
-      join(dir, '.state/trace.jsonl'),
+      join(dir, `.state/conversation/${String(alive.round).padStart(4, '0')}.jsonl`),
       [
-        event(1, { type: 'user', text: '做个短片' }),
-        event(2, { type: 'request', step: 0, system: 'sha256:x', tools: [], view: { chars: 12, messages: 1, folded: 0, dropped: 0 } }),
-        event(3, { type: 'response', step: 0, content: null, toolCalls: [{ id: 'w', type: 'function', function: { name: 'write_file', arguments: JSON.stringify({ file: 'shots/one.html', content: PAGE }) } }] }),
-        event(4, { type: 'tool', step: 0, toolCallId: 'w', name: 'write_file', ok: true, result: JSON.stringify({ ok: true, file: 'shots/one.html' }) }),
-        event(5, { type: 'response', step: 1, content: '做好了' }),
-        event(6, { type: 'done', step: 1, status: 'done', text: '做好了' }),
+        line(1, 'user', { text: '做个短片' }, { kind: 'user', text: '做个短片' }),
+        line(2, 'request', { step: 0, system: 'sha256:x', tools: [], view: { chars: 12, messages: 1, folded: 0, dropped: 0 } }),
+        line(3, 'response', { step: 0, content: null, toolCalls: [{ id: 'w', type: 'function', function: { name: 'write_file', arguments: JSON.stringify({ file: 'shots/one.html', content: PAGE }) } }] }),
+        line(4, 'tool', { step: 0, toolCallId: 'w', name: 'write_file', ok: true, result: JSON.stringify({ ok: true, file: 'shots/one.html' }) }, { kind: 'tool', name: 'write_file', args: { file: 'shots/one.html', content: PAGE }, ok: true, note: null, images: [] }),
+        line(5, 'response', { step: 1, content: '做好了' }),
+        line(6, 'done', { step: 1, status: 'done', text: '做好了' }, { kind: 'agent', text: '做好了', status: 'done', draft: null }),
       ].join('\n') + '\n',
     )
-    // 投影被"发给模型的压缩视图"污染过:没有用户消息,回执是占位符
-    writeFileSync(join(dir, '.state/conversation.json'), JSON.stringify({ messages: [{ role: 'tool', tool_call_id: 'w', content: '{"ok":true,"note":"较早的回执已从对话里收起,全文在 trace"}' }], pending: null }))
+    writeFileSync(join(dir, `.state/conversation/${String(undone.round).padStart(4, '0')}.jsonl`), `${line(7, 'user', { text: '撤掉的那一句' }, { kind: 'user', text: '撤掉的那一句' })}\n`)
     const state = await get('/api/workspaces/demo/films/main')
     expect(state.conversation.map((item: { kind: string }) => item.kind)).toEqual(['user', 'agent', 'agent'])
     expect(state.conversation[0].text).toBe('做个短片')
     expect(state.conversation[1].tools[0]).toMatchObject({ name: 'write_file', ok: true })
     expect(state.conversation.at(-1).text).toBe('做好了')
+    // 被撤销的那一轮不在界面上:撤销只改库里的状态,分片文件不动
+    expect(JSON.stringify(state.conversation)).not.toContain('撤掉的那一句')
+    // 每轮用量来自库里那一行;表里不存合计,按输入 + 输出算
+    expect(state.roundUsage).toEqual([{ round: alive.round, usage: { requests: 1, promptTokens: 100, completionTokens: 10, cachedTokens: 40, totalTokens: 110, elapsedMs: 5 } }])
   })
 
   it('每轮用量:事件自带累计,状态与事件一致;重连补发同一轮不会算两次', async () => {
@@ -1405,7 +1417,7 @@ describe('工作台:工作区层的对话', () => {
     expect(JSON.parse(readFileSync(join(root, 'brand/.state/workspace.json'), 'utf8'))).toMatchObject({ background: '频道做给独立开发者', audience: '独立开发者' })
     expect(existsSync(join(root, 'brand/film/film.html'))).toBe(true)
     // 工作区层不开草稿;对话落在工作区目录,不在任何片子里
-    expect(existsSync(join(root, 'brand/.state/conversation.jsonl'))).toBe(true)
+    expect(existsSync(join(root, 'brand/.state/conversation/0001.jsonl'))).toBe(true)
     expect(existsSync(join(root, 'brand/.state/draft.json'))).toBe(false)
     const after = await get('/api/workspaces/brand')
     expect(after.films.map((film: { name: string }) => film.name)).toEqual(['film'])

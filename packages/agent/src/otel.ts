@@ -1,5 +1,5 @@
 // @motionshot/agent — OTel GenAI 形状的执行 span:invoke_agent / chat / execute_tool。
-// 只写结构化属性与计数;提示、回复、回执正文默认不进 span——正文留在 trace,span 里只给引用。
+// 只写结构化属性与计数;提示、回复、回执正文默认不进 span——正文留在对话分片,span 里只给引用。
 // 语义约定仍在 Development(没有 tag 发布):属性名跟着 gen_ai.* 走,版本钉在 SPAN_SCHEMA 里。
 import { randomBytes } from 'node:crypto'
 import { appendFileSync, existsSync, mkdirSync, renameSync, statSync } from 'node:fs'

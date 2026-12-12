@@ -318,7 +318,7 @@ describe('发给模型的上下文', () => {
     // 合法 JSON 也留开头:以前只有解析失败才留,模型知道自己读过这个文件却不知道里面有什么
     expect(typeof first.head).toBe('string')
     expect(String(first.head).length).toBeGreaterThan(100)
-    // read_file 的骨架:行数与符号名,正文在 trace
+    // read_file 的骨架:行数与符号名,正文在对话分片
     expect(first.lines).toBe(code.split('\n').length)
     expect(first.symbols).toEqual(expect.arrayContaining(['drawGrid', 'Stage', 'palette', '.stage', '#title', 'data-shot=s1']))
     expect(String(first.note)).toContain('recall')
@@ -340,7 +340,7 @@ describe('发给模型的上下文', () => {
     expect(stats.folded).toBeGreaterThan(0)
     const foldedIds = new Set(view.filter((message) => message.role === 'tool' && String(message.content).includes('"folded":true')).map((message) => message.tool_call_id))
     const shrunkIds = new Set(
-      view.flatMap((message) => (message.tool_calls ?? []).filter((call) => call.function.arguments.includes('全文在 trace')).map((call) => call.id)),
+      view.flatMap((message) => (message.tool_calls ?? []).filter((call) => call.function.arguments.includes('全文在对话分片')).map((call) => call.id)),
     )
     for (const message of view) {
       if (message.role !== 'assistant' || !message.tool_calls?.length) continue

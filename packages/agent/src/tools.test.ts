@@ -2162,14 +2162,21 @@ describe('工具契约', () => {
     expect(String(none.result.note)).toContain('没有匹配')
   })
 
-  it('recall:从 trace 里取回被折叠或截断的回执原文;模型请求里的 messages 不给回', async () => {
-    const events = [
-      { v: 1, seq: 1, at: '2026-01-01T00:00:00.000Z', pid: 1, round: 1, type: 'tool', step: 0, name: 'read_file', args: { file: 'a.js' }, ok: true, result: JSON.stringify({ text: 'x'.repeat(100) }) },
-      { v: 1, seq: 2, at: '2026-01-01T00:00:01.000Z', pid: 1, round: 1, type: 'request', step: 1, messages: [{ role: 'user', content: '不该出现' }], tools: [], system: 'sha256:x' },
-      { v: 1, seq: 3, at: '2026-01-01T00:00:02.000Z', pid: 1, round: 1, type: 'tool', step: 1, name: 'write_file', args: { file: 'b.js' }, ok: true, result: JSON.stringify({ bytes: 3 }) },
+  it('recall:从对话分片里取回被折叠或截断的回执原文;模型请求里的 messages 不给回;撤销掉的轮次不算', async () => {
+    const lines = [
+      { v: 1, seq: 1, at: '2026-01-01T00:00:00.000Z', type: 'tool', payload: { pid: 1, step: 0, toolCallId: 'c1', name: 'read_file', args: { file: 'a.js' }, ok: true, result: JSON.stringify({ text: 'x'.repeat(100) }) }, view: null },
+      { v: 1, seq: 2, at: '2026-01-01T00:00:01.000Z', type: 'request', payload: { pid: 1, step: 1, messages: [{ role: 'user', content: '不该出现' }], tools: [], system: 'sha256:x' }, view: null },
+      { v: 1, seq: 3, at: '2026-01-01T00:00:02.000Z', type: 'tool', payload: { pid: 1, step: 1, toolCallId: 'c2', name: 'write_file', args: { file: 'b.js' }, ok: true, result: JSON.stringify({ bytes: 3 }) }, view: null },
     ]
-    mkdirSync(join(dir, '.state'), { recursive: true })
-    writeFileSync(join(dir, '.state/trace.jsonl'), `${events.map((event) => JSON.stringify(event)).join('\n')}\n`)
+    const alive = workspace.record.beginRound()
+    workspace.record.commitRound(alive.id)
+    const undone = workspace.record.beginRound()
+    workspace.record.voidRound(undone.id)
+    mkdirSync(join(dir, '.state/conversation'), { recursive: true })
+    writeFileSync(join(dir, `.state/conversation/${String(alive.round).padStart(4, '0')}.jsonl`), `${lines.map((line) => JSON.stringify(line)).join('\n')}\n`)
+    // 被撤销的那一轮也在磁盘上:recall 只算还活着的轮次
+    const gone = { ...lines[0]!, seq: 4, payload: { ...lines[0]!.payload, name: 'render_film' } }
+    writeFileSync(join(dir, `.state/conversation/${String(undone.round).padStart(4, '0')}.jsonl`), `${JSON.stringify(gone)}\n`)
     const byTool = await run('recall', { tool: 'read_file' })
     expect(byTool.result).toMatchObject({ ok: true, events: 1 })
     expect(String(byTool.result.text)).toContain('x'.repeat(100))

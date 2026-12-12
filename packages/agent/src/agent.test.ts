@@ -6,8 +6,7 @@ import { createCapabilities } from '@motionshot/capabilities'
 import { createWorkspace, libraryRoot } from '@motionshot/protocol'
 import { filmRecord, humanDecisions, libraryStore, openDatabase, openSqlite, workspaceRecord, type HumanDecisions } from '@motionshot/store'
 import { Agent, isApproval } from './agent.js'
-import { plainUserText, readConversation, replayConversation } from './conversation.js'
-import { TraceLog, readFullTrace } from './trace.js'
+import { plainUserText, readPending, readRounds, readShard, readViews, rebuild } from './conversation.js'
 import { FilmWorkspace } from './film-workspace.js'
 import { LLMTimeoutError, ScriptedLLM, toolCall, type LLM, type LLMMessage, type LLMUsage } from './llm.js'
 import { workspaceScopeTools } from './tools/index.js'
@@ -58,6 +57,35 @@ function agent(responses: LLMMessage[], options: { events?: unknown[]; maxSteps?
   })
 }
 
+/** 还活着的轮次:库里的行说了算 */
+const aliveRounds = (): number[] =>
+  workspace.record
+    .rounds()
+    .filter((row) => row.status !== 'voided')
+    .map((row) => row.round)
+
+/** 这几轮分片里的全部事件行(按轮次从旧到新) */
+const shardLines = (rounds: number[] = aliveRounds()): Array<Record<string, any>> => rounds.flatMap((round) => readShard(dir, round) as unknown as Array<Record<string, any>>)
+
+/** 手写一轮:库里先有一行,再把事件写进那一轮的分片(测试里扮演"磁盘上已有的对话") */
+function seedRound(lines: Array<Record<string, unknown>>, options: { running?: boolean } = {}): number {
+  const row = workspace.record.beginRound()
+  if (!options.running) workspace.record.commitRound(row.id)
+  mkdirSync(join(dir, '.state/conversation'), { recursive: true })
+  writeFileSync(join(dir, '.state/conversation', `${String(row.round).padStart(4, '0')}.jsonl`), `${lines.map((line) => JSON.stringify(line)).join('\n')}\n`)
+  return row.round
+}
+
+/** 一条分片行 */
+const line = (seq: number, type: string, payload: Record<string, unknown> = {}, view: unknown = null): Record<string, unknown> => ({
+  v: 1,
+  seq,
+  at: '2026-01-01T00:00:00.000Z',
+  type,
+  payload: { pid: 1, ...payload },
+  view,
+})
+
 const TINY_PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64')
 
 describe('参考图随用户消息进模型', () => {
@@ -76,50 +104,50 @@ describe('参考图随用户消息进模型', () => {
     const parts = user!.content as Array<{ type: string; text?: string; image_url?: { url: string } }>
     expect(parts[0]).toMatchObject({ type: 'text', text: expect.stringContaining('read_video') })
     expect(parts.some((part) => part.type === 'image_url' && part.image_url!.url.startsWith('data:image/png;base64,'))).toBe(true)
-    const shown = readConversation(join(dir, '.state/conversation.jsonl')).items[0]
+    const shown = readViews(dir, aliveRounds())[0]
     expect(shown).toMatchObject({ kind: 'user', text: '照这个气质做\n参考：cover.png' })
     expect(plainUserText('照这个气质做\n\n【参考视频】.state/reference/source.mp4。用 read_video 看。')).toBe('照这个气质做')
     const again = new Agent({ llm: new ScriptedLLM([final('还在')]), capabilities: createCapabilities({ env: {}, fetchImpl }), workspace })
     const restored = again.history.find((message) => message.role === 'user' && Array.isArray(message.content))
     const restoredParts = restored!.content as Array<{ type: string; image_url?: { url: string } }>
     expect(restoredParts.some((part) => part.image_url?.url.startsWith('data:image/png;base64,'))).toBe(true)
-    const replayed = replayConversation(readFullTrace(dir))
+    // 新实例从分片里读回来的也是这句:给人看的那一半跟着事件一起落盘
+    const replayed = readViews(dir, aliveRounds())
     expect(replayed[0]).toMatchObject({ kind: 'user', text: '照这个气质做\n参考：cover.png' })
   })
 })
 
 describe('工具循环', () => {
-  it('执行 trace 是事实源:请求、响应、工具与交付都完整落下,conversation 只是投影', async () => {
+  it('分片是内容的权威:请求、响应、工具与交付都完整落下,同一行带着给人看的那一半', async () => {
     const loop = agent([
       { role: 'assistant', content: null, tool_calls: [toolCall('a', 'log_decision', { category: 'c', subject: 's', choice: 'x' })] },
       final('完成'),
     ])
     await loop.send('做一个短片')
-    const file = join(dir, '.state/trace.jsonl')
-    expect(existsSync(file)).toBe(true)
-    const events = readFileSync(file, 'utf8').trim().split('\n').map((line) => JSON.parse(line) as Record<string, any>)
-    expect(events.map((event) => event.type)).toEqual(['user', 'request', 'response', 'tool', 'request', 'response', 'usage', 'done'])
-    // 请求只记这次视图的规模,不存消息本体(对话从事件流重建);system 按内容寻址单独存
+    expect(existsSync(join(dir, '.state/conversation/0001.jsonl'))).toBe(true)
+    const lines = shardLines()
+    expect(lines.map((event) => event.type)).toEqual(['user', 'request', 'response', 'tool', 'request', 'response', 'usage', 'done'])
+    // 请求只记这次视图的规模,不存消息本体(对话从事件重建);system 按内容寻址单独存
     // 末尾恒有一条状态消息(门禁状态每步都要告诉模型),所以视图是「用户这句 + 状态」两条
-    expect(events[1]).toMatchObject({ type: 'request', round: 1, step: 0, view: { messages: 2, folded: 0, dropped: 0, pinned: true } })
-    expect(events[1]!.messages).toBeUndefined()
-    expect(String(events[1]!.system)).toMatch(/^sha256:/)
-    expect(existsSync(join(dir, '.state/trace/prompts', `${String(events[1]!.system).replace('sha256:', '')}.txt`))).toBe(true)
+    expect(lines[1]!.payload).toMatchObject({ step: 0, view: { messages: 2, folded: 0, dropped: 0, pinned: true } })
+    expect(lines[1]!.payload.messages).toBeUndefined()
+    expect(String(lines[1]!.payload.system)).toMatch(/^sha256:/)
+    expect(existsSync(join(dir, '.state/conversation/prompts', `${String(lines[1]!.payload.system).replace('sha256:', '')}.txt`))).toBe(true)
     // 响应与工具结果都是完整的,不是摘要
-    expect(events[2]).toMatchObject({ type: 'response', step: 0 })
-    expect((events[2]!.toolCalls as Array<Record<string, any>>)[0]).toMatchObject({ function: { name: 'log_decision' } })
-    expect(events[3]).toMatchObject({ type: 'tool', name: 'log_decision', ok: true, step: 0 })
-    expect(events[3]!.args).toMatchObject({ category: 'c', subject: 's', choice: 'x' })
-    expect(events[7]).toMatchObject({ type: 'done', status: 'done', draft: 'committed', text: '完成' })
-    // 人侧对话是另一本只追加的账:用户说的话、裁剪过的工具行、agent 的交付
-    const items = readConversation(join(dir, '.state/conversation.jsonl')).items
+    expect(lines[2]!.payload).toMatchObject({ step: 0 })
+    expect((lines[2]!.payload.toolCalls as Array<Record<string, any>>)[0]).toMatchObject({ function: { name: 'log_decision' } })
+    expect(lines[3]!.payload).toMatchObject({ name: 'log_decision', ok: true, step: 0 })
+    expect(lines[3]!.payload.args).toMatchObject({ category: 'c', subject: 's', choice: 'x' })
+    expect(lines[7]!.payload).toMatchObject({ status: 'done', draft: 'committed', text: '完成' })
+    // 给人看的那一半在同一行:用户说的话、裁剪过的工具行、agent 的交付
+    const items = readViews(dir, aliveRounds())
     expect(items.map((item) => item.kind)).toEqual(['user', 'tool', 'agent'])
     expect(items[0]).toMatchObject({ kind: 'user', text: '做一个短片' })
     expect(items[1]).toMatchObject({ kind: 'tool', name: 'log_decision', ok: true })
     expect(items[2]).toMatchObject({ kind: 'agent', text: '完成' })
   })
 
-  it('模型请求失败也进 trace:错误与停在哪个模型步都在', async () => {
+  it('模型请求失败也进分片:错误与停在哪个模型步都在', async () => {
     const failing: LLM = {
       chat: async () => {
         throw new Error('boom')
@@ -127,12 +155,14 @@ describe('工具循环', () => {
     }
     const loop = new Agent({ llm: failing, capabilities: createCapabilities({ env: {}, fetchImpl }), workspace })
     await expect(loop.send('做一个短片')).rejects.toThrow('boom')
-    const events = readFileSync(join(dir, '.state/trace.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line) as Record<string, any>)
-    expect(events.find((event) => event.type === 'request')).toMatchObject({ step: 0 })
-    expect(events.find((event) => event.type === 'error')).toMatchObject({ step: 0, message: expect.stringContaining('boom') })
+    const lines = shardLines()
+    expect(lines.find((event) => event.type === 'request')!.payload).toMatchObject({ step: 0 })
+    expect(lines.find((event) => event.type === 'error')!.payload).toMatchObject({ step: 0, message: expect.stringContaining('boom') })
+    // 出错也算这一轮收了尾:库里那一行是 committed,不会一直挂在 running
+    expect(workspace.record.rounds().at(-1)).toMatchObject({ round: 1, status: 'committed' })
   })
 
-  it('重启后从 trace 恢复对话与挂起的问题', async () => {
+  it('重启后从分片恢复对话与挂起的问题', async () => {
     const ask = { role: 'assistant' as const, content: null, tool_calls: [toolCall('q', 'ask_user', { question: '用什么色调?' })] }
     const first = agent([ask])
     const paused = await first.send('做一个短片')
@@ -144,7 +174,7 @@ describe('工具循环', () => {
     expect((await again.answer('暖色')).status).toBe('done')
   })
 
-  it('get_workspace 进对话的是摘要,trace 里留着整份剪辑单', async () => {
+  it('get_workspace 进对话的是摘要,分片里留着整份剪辑单', async () => {
     const loop = agent([
       { role: 'assistant', content: null, tool_calls: [toolCall('b', 'get_workspace', {})] },
       final('完成'),
@@ -153,10 +183,9 @@ describe('工具循环', () => {
     const tool = loop.history.find((message) => message.role === 'tool')
     expect(String(tool?.content)).not.toContain('"tracks"')
     expect(JSON.parse(String(tool?.content)).film).toMatchObject({ clips: 0, issues: 0 })
-    const events = readFileSync(join(dir, '.state/trace.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line) as Record<string, any>)
-    const recorded = events.find((event) => event.name === 'get_workspace')
-    expect(String(recorded?.full)).toContain('"tracks"')
-    expect(String(recorded?.result)).not.toContain('"tracks"')
+    const recorded = shardLines().find((event) => event.payload.name === 'get_workspace')!
+    expect(String(recorded.payload.full)).toContain('"tracks"')
+    expect(String(recorded.payload.result)).not.toContain('"tracks"')
   })
 
   it('工具顺序执行,结果回喂,最后给出文字答复', async () => {
@@ -258,9 +287,9 @@ describe('工具循环', () => {
     const done = await loop.answer('竖屏')
     expect(done.text).toBe('好,做竖屏')
     expect(loop.pending).toBeNull()
-    // 挂起只有执行轨迹记着:答复之后不再有等待中的问题;对话里多一条用户的答复
-    expect(new TraceLog(dir).state().pending).toBeNull()
-    expect(readConversation(join(dir, '.state/conversation.jsonl')).items.map((item) => item.kind)).toContain('answer')
+    // 挂起只有分片记着:答复之后不再有等待中的问题;对话里多一条用户的答复
+    expect(readPending(dir, aliveRounds())).toBeNull()
+    expect(readViews(dir, aliveRounds()).map((item) => item.kind)).toContain('answer')
     expect(workspace.decisions().at(-1)?.choice).toBe('竖屏')
   })
 
@@ -405,7 +434,7 @@ describe('工作区层的对话', () => {
       expect(existsSync(join(wsDir, 'film', 'film.html'))).toBe(true)
       expect(events).toContainEqual({ type: 'film', film: 'film' })
       // 对话落在工作区目录,不在任何片子里
-      expect(existsSync(join(wsDir, '.state/conversation.jsonl'))).toBe(true)
+      expect(existsSync(join(wsDir, '.state/conversation/0001.jsonl'))).toBe(true)
     } finally {
       rmSync(base, { recursive: true, force: true })
     }
@@ -482,17 +511,15 @@ describe('托管', () => {
     expect(String(result.note)).toContain('不要编')
   })
 
-  it('托管时 trace 仍然成对落下 pause 与 answer:重启后不会误判成还在等答复', async () => {
+  it('托管时分片里仍然成对落下 pause 与 answer:重启后不会误判成还在等答复', async () => {
     const loop = autoAgent([
       { role: 'assistant', content: null, tool_calls: [toolCall('a', 'request_approval', { stage: 'treatment', summary: '风格定了' })] },
       final('做完了'),
     ])
     await loop.send('做一个短片')
-    const events = readFileSync(join(dir, '.state/trace.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line) as Record<string, any>)
-    const pause = events.find((event) => event.type === 'pause')
-    const answer = events.find((event) => event.type === 'answer')
-    expect(pause).toMatchObject({ toolCallId: 'a' })
-    expect(answer).toMatchObject({ text: '可以', choice: 'approve', auto: true })
+    const lines = shardLines()
+    expect(lines.find((event) => event.type === 'pause')!.payload).toMatchObject({ toolCallId: 'a' })
+    expect(lines.find((event) => event.type === 'answer')!.payload).toMatchObject({ text: '可以', choice: 'approve', auto: true })
     // 新实例接手:没有挂起的问题,历史是完整的
     const again = agent([final('好')])
     expect(again.pending).toBeNull()
@@ -613,18 +640,18 @@ describe('护栏:重复调用、参数错误、停滞与预算', () => {
     // 每步写入都要校验整份片子,42 步在并发跑全量时偶尔超过默认 5 秒
   }, 20_000)
 
-  it('trace 带结构化字段(sig / repeat / resultSig / chars),span 单独落盘且不带正文', async () => {
+  it('分片带结构化字段(sig / repeat / resultSig / chars),span 单独落盘且不带正文', async () => {
     const loop = agent([
       { role: 'assistant', content: null, tool_calls: [toolCall('a', 'log_decision', { category: 'c', subject: 's', choice: 'x' })] },
       final('完成'),
     ])
     await loop.send('做一个短片')
-    const events = readFileSync(join(dir, '.state/trace.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line) as Record<string, any>)
-    const tool = events.find((event) => event.type === 'tool')!
+    const lines = shardLines()
+    const tool = lines.find((event) => event.type === 'tool')!.payload
     expect(tool.sig).toMatch(/^[0-9a-f]{16}$/)
     expect(tool.repeat).toBe(1)
     expect(tool.resultSig).toMatch(/^[0-9a-f]{16}$/)
-    expect(typeof events.find((event) => event.type === 'request')!.view.chars).toBe('number')
+    expect(typeof lines.find((event) => event.type === 'request')!.payload.view.chars).toBe('number')
 
     const spans = readFileSync(join(dir, '.state/spans.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line) as Record<string, any>)
     expect(spans.map((span) => span.name)).toEqual(expect.arrayContaining(['invoke_agent', 'chat', 'execute_tool']))
@@ -632,30 +659,77 @@ describe('护栏:重复调用、参数错误、停滞与预算', () => {
     // 内容不进 span:提示、回复、回执正文都不写
     expect(JSON.stringify(spans)).not.toContain('做一个短片')
   })
+})
 
-  it('trace 归档:旧轮次搬进 archive,当前文件只留这一轮,恢复不受影响', async () => {
+describe('轮次:库里的行是状态的权威', () => {
+  it('一轮一行,编号接在最后一轮后面;撤销掉的轮次不复用编号,分片文件留着', async () => {
+    const loop = agent([final('第一轮'), final('第二轮'), final('第三轮')])
+    await loop.send('第一句')
+    await loop.send('第二句')
+    expect(workspace.record.rounds().map((row) => [row.round, row.status])).toEqual([
+      [1, 'committed'],
+      [2, 'committed'],
+    ])
+    // 撤销最后一轮:文件回到这一轮之前,库里那一行标成撤销,分片文件不动
+    expect(loop.undo()).toEqual({ kind: 'snapshot', id: 2, label: '第二句' })
+    expect(workspace.record.rounds().map((row) => row.status)).toEqual(['committed', 'voided'])
+    expect(existsSync(join(dir, '.state/conversation/0002.jsonl'))).toBe(true)
+    expect(loop.history.map((message) => message.content)).toEqual(['第一句', '第一轮'])
+    // 再发一轮:编号接着往下走,新一轮不会与被撤销的那一轮撞号
+    await loop.send('第三句')
+    expect(workspace.record.rounds().map((row) => [row.round, row.status])).toEqual([
+      [1, 'committed'],
+      [2, 'voided'],
+      [3, 'committed'],
+    ])
+    expect(existsSync(join(dir, '.state/conversation/0003.jsonl'))).toBe(true)
+    // 序号全片自增:第三轮接着前两轮往下走
+    expect(readShard(dir, 3)[0]!.seq).toBeGreaterThan(readShard(dir, 2).at(-1)!.seq)
+  })
+
+  it('重开对话:所有轮次标成撤销,历史清空;片子文件与状态不动', async () => {
     const loop = agent([final('第一轮'), final('第二轮')])
     await loop.send('第一句')
     await loop.send('第二句')
-    const file = join(dir, '.state/trace.jsonl')
-    const before = readFileSync(file, 'utf8').trim().split('\n').length
-    const log = new TraceLog(dir)
-    const archived = log.archive(2)
-    expect(archived.moved).toBeGreaterThan(0)
-    expect(String(archived.file)).toContain('archive')
-    const after = readFileSync(file, 'utf8').trim().split('\n').map((line) => JSON.parse(line) as Record<string, any>)
-    expect(after.every((event) => event.round >= 2)).toBe(true)
-    expect(before).toBeGreaterThan(after.length)
-    // 归档不是删除:旧轮次的原文还在
-    expect(existsSync(String(archived.file))).toBe(true)
-    // 恢复读完整事件流(归档 + 当前文件):归档之前的对话也回得来
-    const restored = log.state()
-    expect(restored.messages.at(-1)).toMatchObject({ role: 'assistant', content: '第二轮' })
-    expect(restored.messages[0]).toMatchObject({ role: 'user', content: '第一句' })
-    // 序号接着归档里的最大序号往下走,不会从头编号
-    const next = new TraceLog(dir)
-    next.append({ type: 'user', round: 3, text: '第三句' })
-    expect(readFileSync(file, 'utf8').trim().split('\n').map((line) => JSON.parse(line) as Record<string, any>).at(-1)!.seq).toBeGreaterThan(after.at(-1)!.seq)
+    expect(loop.hasHistory).toBe(true)
+    loop.reset()
+    expect(loop.history).toEqual([])
+    expect(loop.pending).toBeNull()
+    expect(workspace.record.rounds().every((row) => row.status === 'voided')).toBe(true)
+    // 分片留着:撤销只改状态,内容不去碰它
+    expect(existsSync(join(dir, '.state/conversation/0001.jsonl'))).toBe(true)
+    expect(existsSync(join(dir, '.state/conversation/0002.jsonl'))).toBe(true)
+  })
+
+  it('上一轮停在半路(进程崩过):重启后由分片补上状态,用量从分片重算', () => {
+    const round = seedRound(
+      [
+        line(1, 'user', { text: '做一个短片' }),
+        line(2, 'response', { content: '做好了', toolCalls: [] }),
+        line(3, 'usage', { requests: 2, promptTokens: 2200, completionTokens: 150, cachedTokens: 1700, totalTokens: 2350, elapsedMs: 12 }),
+        line(4, 'done', { status: 'done', text: '做好了' }),
+      ],
+      { running: true },
+    )
+    expect(workspace.record.rounds().at(-1)).toMatchObject({ round, status: 'running' })
+    const loop = agent([final('继续')])
+    expect(loop.history.map((message) => message.content)).toEqual(['做一个短片', '做好了'])
+    expect(workspace.record.rounds().at(-1)).toMatchObject({ status: 'committed', requests: 2, promptTokens: 2200, completionTokens: 150, cachedTokens: 1700, elapsedMs: 12 })
+    // 没在等答复:这一轮已经收尾,下一句会另开一轮
+    expect(loop.currentRound).toBe(round)
+    expect(loop.pending).toBeNull()
+  })
+
+  it('停在挂起的那一轮重启后接着答:答复属于同一次问答,不另开一轮', async () => {
+    const ask = { role: 'assistant' as const, content: null, tool_calls: [toolCall('q', 'ask_user', { question: '用什么色调?' })] }
+    const first = agent([ask])
+    expect((await first.send('做一个短片')).status).toBe('paused')
+    expect(workspace.record.rounds().map((row) => [row.round, row.status])).toEqual([[1, 'running']])
+    // 进程重启:那一行还停在 running,挂起的问题从分片里找回来
+    const again = agent([final('好')])
+    expect(again.pending?.pause.question).toBe('用什么色调?')
+    expect((await again.answer('暖色')).status).toBe('done')
+    expect(workspace.record.rounds().map((row) => [row.round, row.status])).toEqual([[1, 'committed']])
   })
 })
 
@@ -669,35 +743,14 @@ describe('对话从事件流重建:恢复不丢消息', () => {
     const first = agent(steps)
     await first.send('做一个短片')
     const before = first.history
-    // 新实例 = 工作台重启 / 命令行接手:从 trace 重建
+    // 新实例 = 工作台重启 / 命令行接手:从分片重建
     const again = agent([final('继续')])
     expect(again.history).toEqual(before)
     expect(again.history[0]).toMatchObject({ role: 'user', content: '做一个短片' })
     expect(again.history.filter((message) => message.role === 'tool')).toHaveLength(6)
   })
 
-  it('旧 trace 的 request 带着压缩视图:有逐条事件时不用它,不会把被折叠的对话当成事实', async () => {
-    // 模拟一支被压缩视图污染过的 trace:request 里的 messages 缺首条用户消息、回执是占位符
-    const file = join(dir, '.state/trace.jsonl')
-    mkdirSync(join(dir, '.state'), { recursive: true })
-    const event = (seq: number, body: Record<string, unknown>): string => JSON.stringify({ v: 1, seq, at: '2026-01-01T00:00:00.000Z', pid: 1, round: 1, ...body })
-    writeFileSync(
-      file,
-      [
-        event(1, { type: 'user', text: '做一个短片' }),
-        event(2, { type: 'request', step: 0, system: 'sha256:x', tools: [], messages: [{ role: 'tool', tool_call_id: 'c0', content: '{"ok":true,"note":"较早的回执已从对话里收起,全文在 trace"}' }] }),
-        event(3, { type: 'response', step: 0, content: null, toolCalls: [{ id: 'c0', type: 'function', function: { name: 'read_file', arguments: '{"file":"a.js"}' } }] }),
-        event(4, { type: 'tool', step: 0, toolCallId: 'c0', name: 'read_file', ok: true, result: '{"ok":true,"text":"真实内容"}' }),
-      ].join('\n') + '\n',
-    )
-    const restored = new TraceLog(dir).state()
-    expect(restored.messages[0]).toMatchObject({ role: 'user', content: '做一个短片' })
-    expect(restored.messages.at(-1)).toMatchObject({ role: 'tool', tool_call_id: 'c0', content: '{"ok":true,"text":"真实内容"}' })
-    // 视图里的占位符没有被当成对话
-    expect(JSON.stringify(restored.messages)).not.toContain('已从对话里收起')
-  })
-
-  it('系统注入的消息也进 trace:纠偏、返修提醒与挂起的结算结果恢复后还在', async () => {
+  it('系统注入的消息也进分片:纠偏、返修提醒与挂起的结算结果恢复后还在', async () => {
     const ask = { role: 'assistant' as const, content: null, tool_calls: [toolCall('q', 'ask_user', { question: '用什么色调?' })] }
     const first = agent([ask])
     expect((await first.send('做一个短片')).status).toBe('paused')
@@ -708,66 +761,17 @@ describe('对话从事件流重建:恢复不丢消息', () => {
     expect(again2.history.filter((message) => message.role === 'tool').map((message) => message.tool_call_id)).toEqual(['q'])
   })
 
-  it('最后一批调用没跑完就中止:恢复时补上"没做完",每个调用都有结果,请求不会被接口拒掉', async () => {
-    const file = join(dir, '.state/trace.jsonl')
-    mkdirSync(join(dir, '.state'), { recursive: true })
-    const event = (seq: number, body: Record<string, unknown>): string => JSON.stringify({ v: 1, seq, at: '2026-01-01T00:00:00.000Z', pid: 1, round: 1, ...body })
-    writeFileSync(
-      file,
-      [
-        event(1, { type: 'user', text: '做一个短片' }),
-        event(2, {
-          type: 'response',
-          step: 0,
-          content: null,
-          toolCalls: [
-            { id: 'c0', type: 'function', function: { name: 'read_file', arguments: '{"file":"a.js"}' } },
-            { id: 'c1', type: 'function', function: { name: 'write_file', arguments: '{"file":"b.js","content":"x"}' } },
-          ],
-        }),
-        event(3, { type: 'tool', step: 0, toolCallId: 'c0', name: 'read_file', ok: true, result: '{"ok":true,"text":"真实内容"}' }),
-        event(4, { type: 'done', step: 0, status: 'aborted', text: '已停下' }),
-      ].join('\n') + '\n',
-    )
-    const restored = new TraceLog(dir).state()
-    expect(restored.messages.filter((message) => message.role === 'tool').map((message) => message.tool_call_id)).toEqual(['c0', 'c1'])
-    expect(String(restored.messages.at(-1)!.content)).toContain('没有留下结果')
-  })
-
-  it('正等答复的调用不补:恢复出来还是挂起,答复后才有结果', async () => {
-    const file = join(dir, '.state/trace.jsonl')
-    mkdirSync(join(dir, '.state'), { recursive: true })
-    const event = (seq: number, body: Record<string, unknown>): string => JSON.stringify({ v: 1, seq, at: '2026-01-01T00:00:00.000Z', pid: 1, round: 1, ...body })
-    writeFileSync(
-      file,
-      [
-        event(1, { type: 'user', text: '做一个短片' }),
-        event(2, { type: 'response', step: 0, content: null, toolCalls: [{ id: 'q', type: 'function', function: { name: 'ask_user', arguments: '{"question":"用什么色调?"}' } }] }),
-        event(3, { type: 'pause', step: 0, toolCallId: 'q', pause: { kind: 'question', question: '用什么色调?' } }),
-      ].join('\n') + '\n',
-    )
-    const restored = new TraceLog(dir).state()
-    expect(restored.pending?.id).toBe('q')
-    expect(restored.messages.filter((message) => message.role === 'tool')).toHaveLength(0)
-  })
-
-  it('工具产出的图片也进 trace:重启后模型侧还看得到那一步的图,文件没了就整条丢掉', async () => {
-    const file = join(dir, '.state/trace.jsonl')
-    mkdirSync(join(dir, '.state'), { recursive: true })
+  it('工具产出的图片也进分片:重启后模型侧还看得到那一步的图,文件没了就整条丢掉', async () => {
     const png = join(dir, 'shot.png')
     writeFileSync(png, Buffer.from('89504e470d0a1a0a', 'hex'))
-    const event = (seq: number, body: Record<string, unknown>): string => JSON.stringify({ v: 1, seq, at: '2026-01-01T00:00:00.000Z', pid: 1, round: 1, ...body })
-    writeFileSync(
-      file,
-      [
-        event(1, { type: 'user', text: '做一个短片' }),
-        event(2, { type: 'response', step: 0, content: null, toolCalls: [{ id: 'c0', type: 'function', function: { name: 'render_stills', arguments: '{}' } }] }),
-        event(3, { type: 'tool', step: 0, toolCallId: 'c0', name: 'render_stills', ok: true, result: '{"ok":true}', images: [png] }),
-        event(4, { type: 'images', step: 0, paths: [png] }),
-      ].join('\n') + '\n',
-    )
-    // trace 只记路径,不记 base64:事件流不会因为几张图放大几十倍
-    expect(readFileSync(file, 'utf8')).not.toContain('base64')
+    const round = seedRound([
+      line(1, 'user', { text: '做一个短片' }),
+      line(2, 'response', { content: null, toolCalls: [{ id: 'c0', type: 'function', function: { name: 'render_stills', arguments: '{}' } }] }),
+      line(3, 'tool', { toolCallId: 'c0', name: 'render_stills', ok: true, result: '{"ok":true}', images: [png] }),
+      line(4, 'images', { step: 0, paths: [png] }),
+    ])
+    // 分片只记路径,不记 base64:事件流不会因为几张图放大几十倍
+    expect(readFileSync(join(dir, '.state/conversation', `${String(round).padStart(4, '0')}.jsonl`), 'utf8')).not.toContain('base64')
     const again = agent([final('继续')])
     const image = again.history.at(-1)!
     expect(image.role).toBe('user')
@@ -779,54 +783,10 @@ describe('对话从事件流重建:恢复不丢消息', () => {
     const gone = agent([final('继续')])
     expect(gone.history.some((message) => Array.isArray(message.content))).toBe(false)
   })
-
-  it('撤销的目标是最后一句用户说的话:注入的提醒与图片消息都不算', () => {
-    const file = join(dir, '.state/trace.jsonl')
-    mkdirSync(join(dir, '.state'), { recursive: true })
-    const event = (seq: number, round: number, body: Record<string, unknown>): string => JSON.stringify({ v: 1, seq, at: '2026-01-01T00:00:00.000Z', pid: 1, round, ...body })
-    writeFileSync(
-      file,
-      [
-        event(1, 1, { type: 'user', text: '第一句' }),
-        event(2, 1, { type: 'done', step: 0, status: 'done', text: '好' }),
-        event(3, 2, { type: 'user', text: '第二句' }),
-        // 这一轮里注入的纠偏与图片消息都是 user 角色,但不是用户说的话
-        event(4, 2, { type: 'inject', message: { role: 'user', content: '已经连续多步片子没有变化' } }),
-        event(5, 2, { type: 'images', step: 0, paths: [join(dir, 'missing.png')] }),
-      ].join('\n') + '\n',
-    )
-    expect(new TraceLog(dir).state().undoTarget).toBe(2)
-  })
-
-  it('只有旧对话投影的片子:迁进 trace 时按用户消息分轮,带图的回喂不占轮次也不丢', () => {
-    mkdirSync(join(dir, '.state'), { recursive: true })
-    writeFileSync(
-      join(dir, '.state/conversation.json'),
-      JSON.stringify({
-        messages: [
-          { role: 'user', content: '第一句' },
-          { role: 'assistant', content: null, tool_calls: [{ id: 'c0', type: 'function', function: { name: 'render_stills', arguments: '{}' } }] },
-          { role: 'tool', tool_call_id: 'c0', content: '{"ok":true}' },
-          { role: 'user', content: [{ type: 'text', text: '上一步工具产出的图片(按顺序):' }] },
-          { role: 'assistant', content: '做好了' },
-          { role: 'user', content: '第二句' },
-          { role: 'assistant', content: '改好了' },
-        ],
-      }),
-    )
-    const loop = agent([final('继续')])
-    // 两句用户说的话各占一轮:撤销才知道该丢掉哪一轮起
-    expect(loop.currentRound).toBe(2)
-    expect(new TraceLog(dir).state().undoTarget).toBe(2)
-    // 带图的回喂消息留着(不占轮次),调用与回执仍然成对
-    expect(loop.history.filter((message) => message.role === 'user')).toHaveLength(3)
-    expect(loop.history.filter((message) => message.role === 'tool').map((message) => message.tool_call_id)).toEqual(['c0'])
-    expect(loop.history.at(-1)).toMatchObject({ role: 'assistant', content: '改好了' })
-  })
 })
 
 describe('每轮用量与耗时', () => {
-  it('收尾前发一次用量:多次请求相加,含缓存命中与耗时,并写进 trace', async () => {
+  it('收尾前发一次用量:多次请求相加,含缓存命中与耗时,并写进分片与库', async () => {
     // 两种网关口径的前缀缓存:OpenAI 兼容回 cached_tokens,Anthropic 回 cache_read_input_tokens
     const usages: LLMUsage[] = [
       { model: 'm', promptTokens: 1000, completionTokens: 100, totalTokens: 1100, cachedTokens: 800 },
@@ -852,9 +812,10 @@ describe('每轮用量与耗时', () => {
     expect(usage!.usage!.elapsedMs).toBeGreaterThanOrEqual(0)
     // 用量先于 done 到:界面才能把它接在这一轮最后一段话后面
     expect(events.findIndex((event) => event.type === 'usage')).toBeLessThan(events.findIndex((event) => event.type === 'done'))
-    // trace 里也留一条:工作台重启后还查得到这一轮花了多少
-    const traced = readFileSync(join(dir, '.state/trace.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line) as Record<string, unknown>)
-    expect(traced.find((event) => event.type === 'usage')).toMatchObject({ requests: 2, totalTokens: 2350, cachedTokens: 1700 })
+    // 分片里也留一条:这一轮花掉多少跟着对话走
+    expect(shardLines().find((event) => event.type === 'usage')!.payload).toMatchObject({ requests: 2, totalTokens: 2350, cachedTokens: 1700 })
+    // 库里那一行是权威:工作台按轮取用量读它,重启后也在
+    expect(workspace.record.rounds().at(-1)).toMatchObject({ status: 'committed', requests: 2, promptTokens: 2200, completionTokens: 150, cachedTokens: 1700 })
   })
 
   it('接口没回 usage 也不炸:用量记成 0,一轮只发一次', async () => {
@@ -871,16 +832,16 @@ describe('一步里的调用上限与请求超时', () => {
     const calls = Array.from({ length: 10 }, (_, i) => toolCall(`c${i}`, 'log_decision', { category: 'c', subject: `s${i}`, choice: 'x' }))
     const loop = agent([{ role: 'assistant', content: null, tool_calls: calls }, final('完成')])
     await loop.send('做一个短片')
-    const traced = readFileSync(join(dir, '.state/trace.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line) as Record<string, any>)
+    const lines = shardLines()
     // 只执行了前 8 个
-    expect(traced.filter((event) => event.type === 'tool')).toHaveLength(8)
+    expect(lines.filter((event) => event.type === 'tool')).toHaveLength(8)
     // 第 9、10 个当场就有回执:说清楚是超出每步上限,不是"同批在等答复"
-    const receipts = traced.filter((event) => event.type === 'inject' && String(event.message?.content).includes('too_many_calls'))
-    expect(receipts.map((event) => event.message.tool_call_id)).toEqual(['c8', 'c9'])
-    expect(String(receipts[0]?.message.content)).toContain('这一步最多执行 8 个调用')
+    const receipts = lines.filter((event) => event.type === 'inject' && String(event.payload.message?.content).includes('too_many_calls'))
+    expect(receipts.map((event) => event.payload.message.tool_call_id)).toEqual(['c8', 'c9'])
+    expect(String(receipts[0]!.payload.message.content)).toContain('这一步最多执行 8 个调用')
     // 每个 tool_call 都有结果:恢复出来的对话不会缺一半
-    const answered = new Set(traced.filter((event) => event.type === 'tool').map((event) => event.toolCallId))
-    for (const call of calls) expect(answered.has(call.id) || receipts.some((event) => event.message.tool_call_id === call.id), call.id).toBe(true)
+    const answered = new Set(lines.filter((event) => event.type === 'tool').map((event) => event.payload.toolCallId))
+    for (const call of calls) expect(answered.has(call.id) || receipts.some((event) => event.payload.message.tool_call_id === call.id), call.id).toBe(true)
   })
 
   it('模型请求超时:这一步没做成,告诉模型把活拆小,这一轮接着做', async () => {
@@ -893,20 +854,20 @@ describe('一步里的调用上限与请求超时', () => {
     }
     const loop = new Agent({ llm, capabilities: createCapabilities({ env: {}, fetchImpl }), workspace })
     await expect(loop.send('做一个短片')).resolves.toMatchObject({ status: 'done' })
-    const traced = readFileSync(join(dir, '.state/trace.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line) as Record<string, any>)
-    // 超时照样记进 trace;模型侧收到一句"拆小再继续"
-    expect(traced.some((event) => event.type === 'error' && String(event.message).includes('超时'))).toBe(true)
-    const nudge = traced.find((event) => event.type === 'inject' && String(event.message?.content).includes('拆小再继续'))
-    expect(String(nudge?.message.content)).toContain('一次回复最多写 3–5 个镜头页')
+    const lines = shardLines()
+    // 超时照样记进分片;模型侧收到一句"拆小再继续"
+    expect(lines.some((event) => event.type === 'error' && String(event.payload.message).includes('超时'))).toBe(true)
+    const nudge = lines.find((event) => event.type === 'inject' && String(event.payload.message?.content).includes('拆小再继续'))
+    expect(String(nudge!.payload.message.content)).toContain('一次回复最多写 3–5 个镜头页')
   })
 
   it('一直超时:容许两次,第三次就停下来,不会无限重试', async () => {
     const llm: LLM = { chat: async () => { throw new LLMTimeoutError('LLM 请求超时(180000ms):请求超时') } }
     const loop = new Agent({ llm, capabilities: createCapabilities({ env: {}, fetchImpl }), workspace })
     await expect(loop.send('做一个短片')).rejects.toThrow('超时')
-    const traced = readFileSync(join(dir, '.state/trace.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line) as Record<string, any>)
-    expect(traced.filter((event) => event.type === 'request')).toHaveLength(3)
+    const lines = shardLines()
+    expect(lines.filter((event) => event.type === 'request')).toHaveLength(3)
     // 三次请求各自记一条;send() 收尾时还会再记一条不带 step 的
-    expect(traced.filter((event) => event.type === 'error' && event.step !== undefined)).toHaveLength(3)
+    expect(lines.filter((event) => event.type === 'error' && event.payload.step !== undefined)).toHaveLength(3)
   })
 })

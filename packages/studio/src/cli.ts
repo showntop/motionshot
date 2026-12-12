@@ -10,7 +10,6 @@ import { libraryRoot, listWorkspaces } from '@motionshot/protocol'
 import { libraryService, openLibraryDatabase } from '@motionshot/store'
 import { SETTING_KEYS } from './settings.js'
 import { startStudioServer } from './server.js'
-import { usageLogger } from './usage.js'
 
 async function main(): Promise<void> {
   const { values } = parseArgs({
@@ -32,8 +31,7 @@ async function main(): Promise<void> {
     // 没有 .env 时继续用进程环境变量
   }
   const root = libraryRoot(values.root ?? 'films')
-  const recordUsage = usageLogger(root)
-  const llm = llmFromEnv(process.env, recordUsage) ?? undefined
+  const llm = llmFromEnv(process.env) ?? undefined
   const capabilities = createCapabilities({ audioSources: audioSources() })
   // 空库也要有入口:一个工作区都没有时先建默认工作区,顶栏下拉不会空着
   if (listWorkspaces(root).length === 0) {

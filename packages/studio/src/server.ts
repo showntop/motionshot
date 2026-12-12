@@ -7,12 +7,11 @@ import { spawn } from 'node:child_process'
 import { copyFileSync, createReadStream, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { dirname, extname, join, resolve } from 'node:path'
-import { Agent, FilmWorkspace, audioSources, fillOpenClips, llmFromEnv, readConversation, readFullTrace, readPending, referenceNote, replayConversation, runChapters, storeReferences, toolNote, undoWithoutAgent, workspaceScopeTools, workspaceSystemPrompt, type AgentEvent, type AgentOutcome, type ConversationItem, type LLM, type LLMMessage, type Pause, type RoundUsage, type StoredReference } from '@motionshot/agent'
+import { Agent, FilmWorkspace, audioSources, fillOpenClips, llmFromEnv, readPending, readViews, referenceNote, runChapters, shardFile, storeReferences, undoWithoutAgent, workspaceScopeTools, workspaceSystemPrompt, type AgentEvent, type AgentOutcome, type ConversationItem, type LLM, type Pause, type RoundUsage, type StoredReference } from '@motionshot/agent'
 import { capabilitySummary, createCapabilities, selectTts, type Capabilities } from '@motionshot/capabilities'
 import { lemoPackInfo, listReferences, type ReferenceOptions } from '@motionshot/guides'
 import { filmKey, pruneSegmentCache, renderFilmSmart, renderStills } from '@motionshot/render'
 import { SETTING_GROUPS, SETTING_KEYS, SettingsError, formatEnvValue, settingsView, updateEnv, validateSettings } from './settings.js'
-import { usageLogger } from './usage.js'
 import { filmRecord, humanDecisions, libraryService, openLibraryDatabase, workspaceRecord, type FilmRow, type FilmStatus, type HumanDecisions, type WorkspaceRow } from '@motionshot/store'
 import { ffmpegPath, grabFrame, probe, review } from '@motionshot/review'
 import {
@@ -186,7 +185,7 @@ interface Session {
   workspaceSlug: string
   filmSlug: string | null
   /**
-   * 构造 agent 要重放整条 trace,首屏与列表不该付这个钱:会话先建着,agent 等真的要发消息时再造。
+   * 构造 agent 要读回对话分片,首屏与列表不该付这个钱:会话先建着,agent 等真的要发消息时再造。
    * 没有配模型时返回 null。
    */
   makeAgent: () => Agent | null
@@ -538,7 +537,6 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
     library.sync()
     return library.findWorkspace(workspace)
   }
-  const recordUsage = usageLogger(root)
   const web = join(import.meta.dirname, '..', 'web')
   const sessions = new Map<string, Session>()
   /**
@@ -760,7 +758,7 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
     const outName = workspace.cache().film?.out ?? workspace.outName()
     library.library.refreshFilm(row.id, {
       label: readFilmMeta(workspace.home).label ?? null,
-      status: statusOf(workspace, doc, existsSync(workspace.path(outName)), pendingOf(workspace.home)),
+      status: statusOf(workspace, doc, existsSync(workspace.path(outName)), pendingOf(workspace.home, aliveRounds(workspace))),
       seconds: doc ? filmDuration(doc) : null,
       thumb: workspace.images()[0]?.ref ?? null,
     })
@@ -798,92 +796,68 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
     return result
   }
 
+  /** 还活着的轮次:库里的行说了算,分片文件只按这几轮读 */
+  const aliveRounds = (workspace: FilmWorkspace): number[] =>
+    workspace.record
+      .rounds()
+      .filter((row) => row.status !== 'voided')
+      .map((row) => row.round)
+
   /**
-   * 人侧对话:读 conversation.jsonl(只追加:人话 + 裁剪过的工具行)。
-   * 文件缺失、有坏行或序号有缺口才从 trace 重放(trace 是修复源);同一份文件只读一次,轮询不反复解析。
+   * 人侧对话:每轮一个分片文件,只读还活着的那几轮;每行里给人看的 view 就是气泡的内容。
+   * 分片只追加,旧轮的文件不会再变:按文件各自缓存,轮询时只重新解析正在写的那一轮。
    */
-  const conversationCache = new Map<string, { key: string; items: ConversationItem[] }>()
-  const conversationItemsOf = (home: string, file: string): ConversationItem[] => {
-    const key = statKey(file)
-    const cached = conversationCache.get(file)
-    if (cached && cached.key === key) return cached.items
-    const read = readConversation(file)
-    let items = read.items
-    if (!read.complete) {
-      const events = readFullTrace(home)
-      if (events.length > 0) items = replayConversation(events)
-    }
-    conversationCache.set(file, { key, items })
-    return items
-  }
+  const MAX_VIEW_CACHE = 2_000
+  const viewCache = new Map<string, { key: string; items: ConversationItem[] }>()
+  const conversationItemsOf = (home: string, rounds: number[]): ConversationItem[] =>
+    rounds.flatMap((round) => {
+      const file = shardFile(home, round)
+      const key = statKey(file)
+      const cached = viewCache.get(file)
+      if (cached && cached.key === key) return cached.items
+      const items = readViews(home, [round])
+      // 分片只追加:缓存清掉之后下次读到的还是同样的内容,淘汰不丢东西
+      if (viewCache.size >= MAX_VIEW_CACHE) viewCache.clear()
+      viewCache.set(file, { key, items })
+      return items
+    })
 
-  /** 执行轨迹变了没有:当前文件与归档一起看,读出来的结果按它缓存 */
-  const traceKey = (home: string): string => {
-    const archive = join(home, `${STATE_DIR}/trace/archive`)
-    const names = existsSync(archive) ? readdirSync(archive).sort() : []
-    return [statKey(join(home, `${STATE_DIR}/trace.jsonl`)), ...names.map((name) => `${name}:${statKey(join(archive, name))}`)].join('|')
-  }
-
-  /** 正等用户答复的问题:挂起只有执行轨迹记着,从那里读;只看尾部,不重放整条轨迹 */
+  /** 正等用户答复的问题:挂起只有分片记着,从最后一轮的尾部读,不重放全部事件 */
   const pendingCache = new Map<string, { key: string; pending: Pause | null }>()
-  const pendingOf = (home: string): Pause | null => {
-    const key = traceKey(home)
+  const pendingOf = (home: string, rounds: number[]): Pause | null => {
+    // 旧轮次的分片不会再变:轮次没变、最后一轮的文件没变,答案就不会变
+    const last = rounds.at(-1)
+    const key = `${rounds.join(',')}|${last === undefined ? '-' : statKey(shardFile(home, last))}`
     const cached = pendingCache.get(home)
     if (cached && cached.key === key) return cached.pending
-    const restored = readPending(home)
+    const restored = readPending(home, rounds)
     const pending: Pause | null = restored ? (restored.pause as unknown as Pause) : null
     pendingCache.set(home, { key, pending })
     return pending
   }
 
   /**
-   * 每轮的 token 用量与耗时:trace 里每轮收尾前记一条 usage,按轮给出。
-   * 顶栏不再摆这一串——它属于某一轮对话,界面接在那一轮最后一条消息下面。
+   * 每轮的 token 用量与耗时:库里那一行是权威(撤销掉的不算),工作台重启后也在。
+   * 表里不存合计,按输入 + 输出算。概览页的用量区块与对话小字的累计都读它。
    */
-  const usageCache = new Map<string, { key: string; byRound: Map<number, RoundUsage> }>()
-  const usageByRound = (home: string): Map<number, RoundUsage> => {
-    const key = traceKey(home)
-    const cached = usageCache.get(home)
-    if (cached && cached.key === key) return cached.byRound
-    const num = (value: unknown): number => (typeof value === 'number' && Number.isFinite(value) ? value : 0)
+  const usageByRound = (workspace: FilmWorkspace): Map<number, RoundUsage> => {
     const byRound = new Map<number, RoundUsage>()
-    for (const event of readFullTrace(home)) {
-      if (event.type !== 'usage') continue
-      byRound.set(event.round ?? 0, {
-        requests: num(event.requests),
-        promptTokens: num(event.promptTokens),
-        completionTokens: num(event.completionTokens),
-        cachedTokens: num(event.cachedTokens),
-        totalTokens: num(event.totalTokens),
-        elapsedMs: num(event.elapsedMs),
+    for (const row of workspace.record.rounds()) {
+      if (row.status === 'voided') continue
+      byRound.set(row.round, {
+        requests: row.requests,
+        promptTokens: row.promptTokens,
+        completionTokens: row.completionTokens,
+        cachedTokens: row.cachedTokens,
+        totalTokens: row.promptTokens + row.completionTokens,
+        elapsedMs: row.elapsedMs,
       })
     }
-    usageCache.set(home, { key, byRound })
     return byRound
   }
 
-  /**
-   * 每轮用量按轮次从旧到新,只算对话里还在的轮次(撤销掉的不计)。
-   * 概览页的用量区块与对话小字的累计都读它:trace 是事实源,工作台重启后也在。
-   */
-  const usageRounds = (home: string, items: ConversationItem[]): Array<{ round: number; usage: RoundUsage }> => {
-    const alive = new Set(items.map((item) => item.round))
-    return [...usageByRound(home)]
-      .filter(([round]) => alive.has(round))
-      .map(([round, usage]) => ({ round, usage }))
-      .sort((a, b) => a.round - b.round)
-  }
-
-  /** 旧片子只有对话投影(conversation.json)没有 trace:只读兜底,新写入一律走 conversation.jsonl */
-  const legacyMessages = (file: string): LLMMessage[] => {
-    if (!existsSync(file)) return []
-    try {
-      const saved = JSON.parse(readFileSync(file, 'utf8')) as { messages?: LLMMessage[] }
-      return Array.isArray(saved.messages) ? saved.messages : []
-    } catch {
-      return []
-    }
-  }
+  /** 每轮用量按轮次从旧到新 */
+  const usageRounds = (usages: Map<number, RoundUsage>): Array<{ round: number; usage: RoundUsage }> => [...usages].map(([round, usage]) => ({ round, usage }))
 
   const stateOf = (ws: string, film: string): Record<string, unknown> | null => {
     const session = sessionOf(ws, film)
@@ -909,12 +883,12 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
     const files = workspace.sourceFileStats()
     const savedAt = files.length ? Math.max(...files.map((file) => file.mtimeMs)) : null
     const agent = session.agent
-    // 对话读人侧日志;一轮进行中只给这一轮之前的(这一轮的进展走事件,免得重复)
-    const conversationFile = join(dir, `${STATE_DIR}/conversation.jsonl`)
-    const items = conversationItemsOf(workspace.home, conversationFile)
+    // 对话读分片里给人看的那一半;一轮进行中只给这一轮之前的(这一轮的进展走事件,免得重复)
+    const rounds = aliveRounds(workspace)
+    const items = conversationItemsOf(workspace.home, rounds)
     const shown = session.busy ? items.filter((item) => item.round <= session.roundBefore) : items
-    const pending = agent?.pending?.pause ?? pendingOf(workspace.home)
-    const legacy = !existsSync(conversationFile) && !existsSync(join(workspace.home, `${STATE_DIR}/trace.jsonl`))
+    const pending = agent?.pending?.pause ?? pendingOf(workspace.home, rounds)
+    const usages = usageByRound(workspace)
     const delivered = outExists && !failed && (read?.issues ?? []).every((issue) => issue.level !== 'error')
     const meta = readFilmMeta(workspace.home)
     const images = workspace.images()
@@ -972,10 +946,10 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
       pending,
       /** 托管开关:界面上每轮可切,关掉就回到每个挂起都停下来等用户 */
       autopilot: session.autopilot,
-      /** 每轮的 token 用量与耗时:上一轮与累计(进程内累计);界面按轮从 trace 取,这里留作状态接口的原始值 */
+      /** 每轮的 token 用量与耗时:上一轮与累计(进程内累计);界面按轮从库里取,这里留作状态接口的原始值 */
       usage: session.usage,
       /** 每轮用量按轮次从旧到新:概览页的用量区块与对话小字的累计读它 */
-      roundUsage: usageRounds(workspace.home, items),
+      roundUsage: usageRounds(usages),
       /** 最近一条事件的序号:订阅方断线后对不上号(比如工作台重启过),就知道这一轮不会再有下文 */
       seq: session.seq,
       humanOverrides: workspace.overrides(),
@@ -991,7 +965,7 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
         /** 没写起止(#t=)的片段:按整段素材播,时长要量素材才知道,整片时长因此算不出来 */
         openClips: openClipsOf(read?.project.film ?? null),
       },
-      conversation: legacy ? chatOf(ws, film, workspace, legacyMessages(join(dir, `${STATE_DIR}/conversation.json`))) : chatOfItems(ws, film, workspace, shown),
+      conversation: chatOfItems(ws, film, workspace, shown, usages),
     }
   }
 
@@ -1001,12 +975,12 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
     const entry = listWorkspaces(root).find((item) => item.name === workspace)
     if (!session || !entry) return null
     const agent = session.agent
-    // 对话读人侧日志;一轮进行中只给这一轮之前的
-    const conversationFile = join(entry.dir, `${STATE_DIR}/conversation.jsonl`)
-    const items = conversationItemsOf(entry.dir, conversationFile)
+    // 对话读分片里给人看的那一半;一轮进行中只给这一轮之前的
+    const rounds = aliveRounds(session.workspace)
+    const items = conversationItemsOf(session.workspace.home, rounds)
     const shown = session.busy ? items.filter((item) => item.round <= session.roundBefore) : items
-    const pending = agent?.pending?.pause ?? pendingOf(entry.dir)
-    const legacy = !existsSync(conversationFile) && !existsSync(join(entry.dir, `${STATE_DIR}/trace.jsonl`))
+    const pending = agent?.pending?.pause ?? pendingOf(session.workspace.home, rounds)
+    const usages = usageByRound(session.workspace)
     // 打开工作区:它现在算出来的标题与描述写回库里
     indexWorkspace(workspace)
     return {
@@ -1014,25 +988,24 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
       films: filmRowsOf(workspace).map((row) => filmView(workspace, row)),
       busy: session.busy,
       llm: Boolean(llm),
-      conversation: legacy ? chatOf(workspace, '', session.workspace, legacyMessages(join(entry.dir, `${STATE_DIR}/conversation.json`))) : chatOfItems(workspace, '', session.workspace, shown),
+      conversation: chatOfItems(workspace, '', session.workspace, shown, usages),
       pending,
       autopilot: session.autopilot,
-      /** 每轮的 token 用量与耗时:上一轮与累计(进程内累计);界面按轮从 trace 取,这里留作状态接口的原始值 */
+      /** 每轮的 token 用量与耗时:上一轮与累计(进程内累计);界面按轮从库里取,这里留作状态接口的原始值 */
       usage: session.usage,
       /** 每轮用量按轮次从旧到新:对话小字的累计读它 */
-      roundUsage: usageRounds(entry.dir, items),
+      roundUsage: usageRounds(usages),
       seq: session.seq,
     }
   }
 
   /**
-   * 人侧对话日志 → 聊天气泡:用户气泡、agent 的文字,工具行挂在最近一条 agent 气泡下。
+   * 分片里给人看的那一半 → 聊天气泡:用户气泡、agent 的文字,工具行挂在最近一条 agent 气泡下。
    * 工具行的参数与结果在落盘时已经裁剪过,这里只负责把图片路径换成可访问的地址。
    * 每轮的用量接在这一轮最后一条气泡上:它属于这一轮,不该占顶栏。
    */
-  const chatOfItems = (ws: string, film: string, workspace: FilmWorkspace, items: ConversationItem[]): ChatItem[] => {
+  const chatOfItems = (ws: string, film: string, workspace: FilmWorkspace, items: ConversationItem[], usages: Map<number, RoundUsage>): ChatItem[] => {
     const out: ChatItem[] = []
-    const usages = usageByRound(workspace.home)
     /** 这一轮在 out 里从哪一条开始:只有这一轮真留下了气泡,才把用量接上去 */
     let roundStart = 0
     for (const [index, item] of items.entries()) {
@@ -1063,54 +1036,6 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
       }
     }
     return out
-  }
-
-  /** 聊天记录:用户气泡、agent 的文字与工具行(旧投影 conversation.json 的只读兜底) */
-  const chatOf = (ws: string, film: string, workspace: FilmWorkspace, messages: LLMMessage[]): ChatItem[] => {
-    const items: ChatItem[] = []
-    for (const [index, message] of messages.entries()) {
-      if (message.role === 'user') {
-        // 带图片的 user 消息是工具产出回喂给模型看的,不是用户说的话
-        if (typeof message.content !== 'string' || !message.content.trim()) continue
-        // 发给模型的第一条前面会拼工作区描述和已有记忆;对话栏里只显示用户自己写的那句
-        const text = message.content.replace(/^【已有记忆】[\s\S]*?【已有记忆完】\n\n/, '').replace(/^【工作区描述】[\s\S]*?\n\n/, '')
-        if (!text.trim()) continue
-        items.push({ kind: 'user', text })
-      } else if (message.role === 'assistant') {
-        const item: ChatItem = { kind: 'agent', text: typeof message.content === 'string' ? message.content : '', tools: [] }
-        const replies: string[] = []
-        for (const call of message.tool_calls ?? []) {
-          // 对应的结果在后面的 tool 消息里;挂起的那一次还没有结果
-          const reply = messages.slice(index + 1).find((candidate) => candidate.role === 'tool' && candidate.tool_call_id === call.id)
-          let args: unknown
-          try {
-            args = JSON.parse(call.function.arguments)
-          } catch {
-            args = call.function.arguments
-          }
-          let result: Record<string, unknown> = {}
-          try {
-            result = reply ? (JSON.parse(String(reply.content)) as Record<string, unknown>) : {}
-          } catch {
-            // 结果不是 JSON 时只显示调用本身
-          }
-          const images = [result.image, result.sheet].flatMap((path) => (typeof path === 'string' ? [imageUrl(ws, film, workspace, workspace.path(path))] : []))
-          item.tools!.push({
-            name: call.function.name,
-            args,
-            ok: !reply || result.ok !== false,
-            note: !reply ? '等你答复' : result.ok === false && call.function.name !== 'request_approval' ? `出错:${String(result.error ?? '').split('\n')[0]}` : toolNote(call.function.name, result),
-            images: images.filter((url): url is string => url !== null),
-          })
-          // 用户对提问、批准申请的答复在记录里只是工具结果;对话里还原成用户说的话
-          if (call.function.name === 'ask_user' && typeof result.answer === 'string') replies.push(result.answer)
-          if (call.function.name === 'request_approval' && reply) replies.push(result.approved === true ? '批准' : `不批准:${String(result.error ?? '').replace(/^用户没有批准:/, '').replace(/\(无说明\)$/, '') || ''}`)
-        }
-        if (item.text || item.tools!.length) items.push(item)
-        for (const text of replies) items.push({ kind: 'user', text })
-      }
-    }
-    return items
   }
 
   const SSE_HEADERS = { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache', connection: 'keep-alive', 'x-accel-buffering': 'no' }
@@ -1411,7 +1336,7 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
         // 它们的事件连接一并收掉,页面会重新订阅
         for (const session of sessions.values()) for (const viewer of session.viewers) viewer.res.end()
         sessions.clear()
-        llm = llmFromEnv(process.env, recordUsage)
+        llm = llmFromEnv(process.env)
         capabilities = createCapabilities({ audioSources: audioSources() })
         modelsCache = null
         return json(res, 200, { ok: true, envFile: settings.envFile, ...settingsView(process.env, settings.fromShell) })
@@ -1456,7 +1381,7 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
         // 换模型和改设置一样:已有的会话还攥着旧模型,全部重建(状态都在磁盘上),页面会重新订阅
         for (const session of sessions.values()) for (const viewer of session.viewers) viewer.res.end()
         sessions.clear()
-        llm = llmFromEnv(process.env, recordUsage)
+        llm = llmFromEnv(process.env)
         modelsCache = null
         return json(res, 200, { ok: true, model, persisted: settings.envFile !== null })
       }
@@ -1862,7 +1787,7 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
         }
         if (action === 'undo') {
           // 草稿没合并:对话以落盘的为准;已合并的一轮:文件和对话一起回到之前。
-          // 没有活跃 agent 时也要把回滚点记进 trace,不然从事件流重建会把撤掉的那一轮找回来
+          // 没有活跃 agent 时也要把库里那一轮标成撤销,不然重启后会把撤掉的那一轮又找回来
           const agent = agentOf(session)
           const undone = agent ? agent.undo() : undoWithoutAgent(session.workspace)
           if (!undone) return json(res, 404, { error: '没有可撤销的一轮' })

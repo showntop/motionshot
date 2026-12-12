@@ -1,4 +1,4 @@
-// @motionshot/agent — 上下文工程:发给模型的是从完整对话派生出来的视图,完整对话与工具回执留在 trace。
+// @motionshot/agent — 上下文工程:发给模型的是从完整对话派生出来的视图,完整对话与工具回执留在对话分片。
 // 三层:钉住(首条用户消息:目标与约束,永不折叠) / 工作集(最近若干条完整) / 折叠区(更早的回执留摘要与句柄)。
 // 折叠只丢"过程"(读到的全文、失败尝试),不丢"事实"(配音时长、剪辑单、素材清单)——事实另有落盘与索引。
 import { existsSync } from 'node:fs'
@@ -367,7 +367,7 @@ function digestOf(name: string, body: Record<string, unknown>): Record<string, u
 
 /**
  * read_file 折叠后留下的结构骨架:模型知道自己读过什么,才判断得出值不值得重读。
- * 只留符号名与规模,不留正文 —— 骨架进上下文,全文在 trace。
+ * 只留符号名与规模,不留正文 —— 骨架进上下文,全文在对话分片。
  */
 function skeletonOf(text: string): { lines: number; symbols: string[] } {
   const symbols: string[] = []
@@ -390,7 +390,7 @@ function skeletonOf(text: string): { lines: number; symbols: string[] } {
 
 /**
  * 一条被折叠的工具回执:留工具名、长度、事实摘要、正文开头与取回地址。
- * seq 必须带上:占位符说"全文在 trace"却不给地址,模型只能靠猜工具名去 recall,取不回来就再调一次工具。
+ * seq 必须带上:占位符说"全文在对话分片"却不给地址,模型只能靠猜工具名去 recall,取不回来就再调一次工具。
  * head 两条路径都要给:以前只有 JSON 解析失败才留开头,合法 JSON 走 digest 分支就没有,
  * 于是模型知道自己读过 assets/scenes.js 却不知道里面有什么,只能再 read_file 一遍。
  */
@@ -424,7 +424,7 @@ function foldTool(name: string, content: string, seq?: number): string {
 
 function foldNote(seq?: number): string {
   const address = seq === undefined ? '用 recall 按工具名取回' : `用 recall(seq=${seq}) 取回`
-  return `较早的回执已折叠,全文在 trace:${address};要最新内容重新调用工具,不要凭记忆复述。`
+  return `较早的回执已折叠,全文在对话分片:${address};要最新内容重新调用工具,不要凭记忆复述。`
 }
 
 /**
@@ -437,7 +437,7 @@ export function shrinkArgs(raw: string): string {
   try {
     const parsed = JSON.parse(raw) as unknown
     const walk = (value: unknown): unknown => {
-      if (typeof value === 'string') return value.length > 200 ? `${value.slice(0, 120)}…(共 ${value.length} 字,全文在 trace)` : value
+      if (typeof value === 'string') return value.length > 200 ? `${value.slice(0, 120)}…(共 ${value.length} 字,全文在对话分片)` : value
       if (Array.isArray(value)) return value.slice(0, 20).map(walk)
       if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, walk(item)]))
       return value
@@ -448,7 +448,7 @@ export function shrinkArgs(raw: string): string {
   }
 }
 
-/** 工具调用 id → 它在 trace 里的 seq;给不出地址时返回 undefined */
+/** 工具调用 id → 它在分片里的 seq;给不出地址时返回 undefined */
 export type SeqOf = (toolCallId: string) => number | undefined
 
 const noSeq: SeqOf = () => undefined
@@ -574,7 +574,7 @@ export interface ContextStats {
 
 /**
  * 发给模型的消息与这次视图的规模。不改传入的数组。
- * seqOf 给出工具调用 id 在 trace 里的序号:折叠占位符靠它给出"全文在哪"的地址。
+ * seqOf 给出工具调用 id 在分片里的序号:折叠占位符靠它给出"全文在哪"的地址。
  * overheadChars 是系统提示与工具定义的字符数:它们每一步都在请求里,必须先从预算里扣掉,
  * 不然对话视图看着没超,整次请求早就超了。
  */
@@ -781,7 +781,7 @@ export function projectForModel(name: string, result: unknown, images: string[])
       truncated: true,
       totalChars: text.length,
       head,
-      note: `回执共 ${text.length} 字,只留了开头 ${head.length} 字。全文在 trace:用 recall 取回,或用 read_file 的 offset 接着读。`,
+      note: `回执共 ${text.length} 字,只留了开头 ${head.length} 字。全文在对话分片:用 recall 取回,或用 read_file 的 offset 接着读。`,
     }),
     images,
   }

@@ -1,42 +1,54 @@
-// @motionshot/agent — 人侧对话日志:append-only,一行一条"人看得到的东西"。
-// trace.jsonl 是 agent 的执行轨迹(模型怎么用);这里是对话(人怎么看):用户说的话、agent 对人说的整段话、
-// 裁剪过的工具行、用户对挂起的答复,以及撤销与重置标记。
-// 只追加不改写:撤销是追加一条标记,读时截断。每行带 round 与来源的 trace seq,坏了好从 trace 重放。
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
-import { dirname } from 'node:path'
+// @motionshot/agent — 对话分片:一轮一个文件(.state/conversation/<轮次>.jsonl),一行一条事件。
+// 每行同时带完整原文 payload(模型怎么用的)与裁剪后的人侧内容 view(null = 这条不给人看);
+// 同一行同源,不需要跨文件对齐,也不需要"坏了好重放"。
+// 库里的 conversation 表是状态的权威(哪一轮还活着、用量多少、哪一轮被撤销了);分片是内容的权威。
+// 撤销不改文件:库里的那一轮标成 voided,读的时候不读它。
+import { createHash } from 'node:crypto'
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, statSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import { STATE_DIR } from '@motionshot/protocol'
 import { shrinkArgs } from './context.js'
+import { localImageMessage, userImageMessage, type LLMMessage } from './llm.js'
 import { toolNote, type Pause } from './tools/index.js'
-import type { TraceEvent } from './trace.js'
+import type { RoundUsage } from './agent.js'
 
-export const CONVERSATION_FILE = `${STATE_DIR}/conversation.jsonl`
+export const CONVERSATION_DIR = `${STATE_DIR}/conversation`
+/** 系统提示按内容寻址存一次,事件里只留 hash:完整又不会每步重复几 KB */
+const PROMPT_DIR = `${CONVERSATION_DIR}/prompts`
 
-interface ConversationBase {
+export type EventType = 'user' | 'answer' | 'request' | 'response' | 'tool' | 'images' | 'inject' | 'pause' | 'done' | 'usage' | 'error'
+
+/** 给人看的裁剪结果 */
+export type ConversationView =
+  | { kind: 'user'; text: string }
+  | { kind: 'agent'; text: string; status?: 'done' | 'max_steps' | 'aborted'; draft?: 'committed' | 'kept' | null }
+  | { kind: 'tool'; name: string; args: unknown; ok: boolean; note: string | null; images: string[]; pending?: boolean }
+  | { kind: 'answer'; text: string; choice?: string | null; auto?: boolean }
+
+export interface ShardLine {
   v: 1
-  /** 文件内自增序号:缺口说明文件被截断或手改过,该从 trace 重放 */
+  /** 全片自增的序号:recall 与折叠占位符按它取回原文 */
   seq: number
   at: string
-  /** 属于哪一轮(用户发一句话起一轮) */
-  round: number
-  /** 这一行来自哪条 trace 事件;重放与对齐靠它 */
-  traceSeq?: number
+  type: EventType
+  /** 完整原文:这一条事件的所有字段 */
+  payload: Record<string, unknown>
+  /** 给人看的裁剪结果;null 表示这条不给人看(模型请求、注入的消息、空文本的回复) */
+  view: ConversationView | null
 }
 
-export type ConversationItem = ConversationBase &
-  (
-    | { kind: 'user'; text: string }
-    | { kind: 'agent'; text: string; status?: 'done' | 'max_steps' | 'aborted'; draft?: 'committed' | 'kept' | null }
-    | { kind: 'tool'; name: string; args: unknown; ok: boolean; note: string | null; images: string[]; pending?: boolean }
-    | { kind: 'answer'; text: string; choice?: string | null; auto?: boolean }
-    /** 撤销:读时丢掉 round >= target 的行;撤销前的记录仍在文件里 */
-    | { kind: 'undo'; target: number }
-    | { kind: 'reset' }
-  )
+/** 读出来的事件,带上它属于哪一轮 */
+export type ShardEvent = ShardLine & { round: number }
 
-type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never
-export type ConversationEntry = DistributiveOmit<ConversationItem, 'v' | 'seq' | 'at'>
-/** 追加时不用自己带轮次:缺省跟当前这一轮 */
-export type ConversationAppend = DistributiveOmit<ConversationItem, 'v' | 'seq' | 'at' | 'round'> & { round?: number }
+/** 对话栏里的一条:分片里的 view,加上轮次、序号与时间 */
+export type ConversationItem = ConversationView & { round: number; seq: number; at: string }
+
+/** 从事件重建出来的模型侧状态 */
+export interface Restored {
+  messages: LLMMessage[]
+  /** 正等用户答复的问题:挂起的那个工具调用 id 与它的内容 */
+  pending: { id: string; pause: Record<string, unknown> } | null
+}
 
 /** 用户自己写的那句:发给模型时前面会拼工作区描述与已有记忆,对话里只留人话 */
 export function plainUserText(text: string): string {
@@ -44,70 +56,6 @@ export function plainUserText(text: string): string {
     .replace(/^【已有记忆】[\s\S]*?【已有记忆完】\n\n/, '')
     .replace(/^【工作区描述】[\s\S]*?\n\n/, '')
     .replace(/\n\n【参考视频】[\s\S]*$/, '')
-}
-
-function parse(text: string): { items: ConversationItem[]; broken: boolean } {
-  const items: ConversationItem[] = []
-  let broken = false
-  for (const line of text.split('\n')) {
-    if (!line.trim()) continue
-    try {
-      const item = JSON.parse(line) as ConversationItem
-      if (item && item.v === 1 && typeof item.seq === 'number' && typeof item.kind === 'string') items.push(item)
-      else broken = true
-    } catch {
-      // 写了一半的那一行:记成缺口,读的时候走重放
-      broken = true
-    }
-  }
-  return { items, broken }
-}
-
-/** 撤销与重置是标记而不是对话:读时按它们截断,标记行本身不进结果 */
-export function applyMarkers(items: ConversationItem[]): ConversationItem[] {
-  let out: ConversationItem[] = []
-  for (const item of items) {
-    if (item.kind === 'undo') out = out.filter((kept) => kept.round < item.target)
-    else if (item.kind === 'reset') out = []
-    else out.push(item)
-  }
-  return out
-}
-
-/** 读人侧对话。complete=false 表示文件缺失、有坏行或序号有缺口:该从 trace 重放 */
-export function readConversation(file: string): { items: ConversationItem[]; complete: boolean } {
-  if (!existsSync(file)) return { items: [], complete: false }
-  const { items, broken } = parse(readFileSync(file, 'utf8'))
-  const contiguous = items.every((item, index) => item.seq === index + 1)
-  return { items: applyMarkers(items), complete: !broken && contiguous }
-}
-
-/** 修复用:整体重写(先写临时文件再改名,中途崩了不会留半截) */
-export function rewriteConversation(file: string, items: ConversationItem[]): void {
-  mkdirSync(dirname(file), { recursive: true })
-  const temp = `${file}.tmp`
-  writeFileSync(temp, items.map((item) => JSON.stringify(item)).join('\n') + (items.length > 0 ? '\n' : ''))
-  renameSync(temp, file)
-}
-
-/** 追加器:每条一行 JSON;写不进去不影响这一轮 */
-export class ConversationLog {
-  private seq: number
-
-  constructor(readonly file: string) {
-    this.seq = existsSync(file) ? (parse(readFileSync(file, 'utf8')).items.at(-1)?.seq ?? 0) : 0
-  }
-
-  append(entry: ConversationEntry): ConversationItem {
-    const item = { v: 1, seq: ++this.seq, at: new Date().toISOString(), ...entry } as ConversationItem
-    try {
-      mkdirSync(dirname(this.file), { recursive: true })
-      appendFileSync(this.file, `${JSON.stringify(item)}\n`)
-    } catch {
-      // 对话日志写不进去不能打断这一轮;下次读会发现缺口并从 trace 重放
-    }
-    return item
-  }
 }
 
 /** 给人看的工具参数:保留键与形状,长字符串与长数组收成标记(几千字正文不进对话) */
@@ -119,82 +67,274 @@ export function humanArgs(value: unknown): unknown {
   }
 }
 
-function parseBody(text: unknown): Record<string, unknown> | null {
-  if (typeof text !== 'string') return null
-  try {
-    const body = JSON.parse(text) as unknown
-    return body && typeof body === 'object' ? (body as Record<string, unknown>) : null
-  } catch {
-    return null
-  }
-}
-
 export function pauseTool(pause: Pause): string {
   if (pause.kind === 'approval') return 'request_approval'
   if (pause.kind === 'options') return 'propose_options'
   return 'ask_user'
 }
 
-/**
- * 从执行轨迹重放人侧对话:兜底与修复用,正常路径只读 conversation.jsonl。
- * 系统注入的消息(纠偏、返修提醒、停滞提醒)不进对话:那是给模型看的,不是人说的。
- */
-export function replayConversation(events: TraceEvent[]): ConversationItem[] {
-  const items: ConversationItem[] = []
-  let seq = 0
-  let lastUserRound = 0
-  /** 没有工具调用的那条回复:正常由这一轮的 done 记;崩在半路没 done 时,最后补一条 */
-  let carry: { event: TraceEvent; round: number; text: string } | null = null
-  const push = (event: TraceEvent, entry: ConversationAppend): void => {
-    items.push({ v: 1, seq: ++seq, at: event.at, traceSeq: event.seq, round: event.round ?? 0, ...entry } as ConversationItem)
-  }
-  for (const event of events) {
-    const round = event.round ?? 0
-    if (event.type === 'user') {
-      if (typeof event.text !== 'string') continue
-      lastUserRound = round
-      push(event, { kind: 'user', text: typeof event.displayText === 'string' ? event.displayText : plainUserText(event.text) })
-    } else if (event.type === 'response') {
-      const text = typeof event.content === 'string' ? event.content : ''
-      const calls = Array.isArray(event.toolCalls) ? event.toolCalls : []
-      // 边调工具边说的话记一行;没有工具调用的那句就是交付,由 done 记
-      if (calls.length > 0 && text.trim()) push(event, { kind: 'agent', text })
-      else if (calls.length === 0 && text.trim()) carry = { event, round, text }
-    } else if (event.type === 'tool') {
-      const name = String(event.name ?? 'tool')
-      const body = parseBody(event.result)
-      push(event, {
-        kind: 'tool',
-        name,
-        args: humanArgs(event.args),
-        ok: event.ok !== false,
-        note: body ? toolNote(name, body) : null,
-        images: Array.isArray(event.images) ? (event.images as string[]) : [],
-      })
-    } else if (event.type === 'pause') {
-      const pause = (event.pause ?? { kind: 'question', question: '' }) as Pause
-      push(event, { kind: 'tool', name: pauseTool(pause), args: pause, ok: true, note: null, images: [], pending: true })
-    } else if (event.type === 'answer') {
-      push(event, {
-        kind: 'answer',
-        text: String(event.text ?? ''),
-        ...(typeof event.choice === 'string' ? { choice: event.choice } : {}),
-        ...(event.auto === true ? { auto: true } : {}),
-      })
-    } else if (event.type === 'done') {
-      if (carry && carry.round === round) carry = null
-      const text = typeof event.text === 'string' ? event.text : ''
-      if (!text.trim()) continue
-      const status = event.status === 'max_steps' || event.status === 'aborted' ? event.status : 'done'
-      push(event, { kind: 'agent', text, status, draft: (event.draft as 'committed' | 'kept' | null | undefined) ?? null })
-    } else if (event.type === 'undo') {
-      // 旧 trace 的 undo 带着完整对话快照(没有 target):按"丢掉最后一条用户消息起的那一轮"处理
-      const target = Array.isArray(event.messages) ? lastUserRound : round
-      if (target > 0) push(event, { kind: 'undo', target })
-    } else if (event.type === 'reset') {
-      push(event, { kind: 'reset' })
+export function shardFile(home: string, round: number): string {
+  return join(home, CONVERSATION_DIR, `${String(round).padStart(4, '0')}.jsonl`)
+}
+
+/** 解析事件行;半截的最后一行(崩溃时写了一半)跳过,不让坏行毁掉前面全部记录 */
+function parseLines(text: string): ShardLine[] {
+  const lines: ShardLine[] = []
+  for (const line of text.split('\n')) {
+    if (!line.trim()) continue
+    try {
+      const parsed = JSON.parse(line) as ShardLine
+      if (parsed && parsed.v === 1 && typeof parsed.seq === 'number') lines.push(parsed)
+    } catch {
+      // 写了一半的那一行:跳过
     }
   }
-  if (carry) push(carry.event, { kind: 'agent', text: carry.text })
-  return applyMarkers(items)
+  return lines
+}
+
+/** 某一轮分片里的全部事件;还没有这个文件就是空 */
+export function readShard(home: string, round: number): ShardLine[] {
+  const file = shardFile(home, round)
+  return existsSync(file) ? parseLines(readFileSync(file, 'utf8')) : []
+}
+
+/** 这几轮的事件,按轮次从旧到新 */
+export function readRounds(home: string, rounds: number[]): ShardEvent[] {
+  return rounds.flatMap((round) => readShard(home, round).map((line) => ({ ...line, round })))
+}
+
+/** 目录里现存的轮次(文件名的数字),从旧到新 */
+export function shardRounds(home: string): number[] {
+  const dir = join(home, CONVERSATION_DIR)
+  if (!existsSync(dir)) return []
+  return readdirSync(dir)
+    .filter((name) => /^\d+\.jsonl$/.test(name))
+    .map((name) => Number(name.slice(0, -'.jsonl'.length)))
+    .sort((a, b) => a - b)
+}
+
+/** 文件末尾的完整事件行;第一行可能被截断,丢掉 */
+function tailLines(file: string, bytes: number): ShardLine[] {
+  const size = statSync(file).size
+  const from = Math.max(0, size - bytes)
+  const buffer = Buffer.alloc(size - from)
+  const handle = openSync(file, 'r')
+  try {
+    readSync(handle, buffer, 0, buffer.length, from)
+  } finally {
+    closeSync(handle)
+  }
+  let text = buffer.toString('utf8')
+  if (from > 0) {
+    const newline = text.indexOf('\n')
+    text = newline === -1 ? '' : text.slice(newline + 1)
+  }
+  return parseLines(text)
+}
+
+/** 全片最大的事件序号:分片里的序号接着它往下走,新一轮不会与旧轮撞号 */
+export function maxSeq(home: string): number {
+  let max = 0
+  for (const round of shardRounds(home)) {
+    const file = shardFile(home, round)
+    if (!existsSync(file)) continue
+    const tail = tailLines(file, 64 * 1024)
+    max = Math.max(max, tail.at(-1)?.seq ?? 0)
+  }
+  return max
+}
+
+/**
+ * 补齐没有回执的工具调用:那一轮被中止、进程被杀,或分片只记了调用没记回执。
+ * 模型接口要求每个 tool_call 都有对应的 tool 消息,缺一条整次请求就会被拒;
+ * 对话里留着"这次调用没做完",模型也不会把它当成做过了。
+ * keepOpen 是正等用户答复的那个调用:它本来就还没有结果,不能补。
+ */
+function closeOpenCalls(messages: LLMMessage[], keepOpen?: string): LLMMessage[] {
+  const out: LLMMessage[] = []
+  let open: string[] = []
+  const close = (): void => {
+    for (const id of open) {
+      if (id === keepOpen) continue
+      out.push({ role: 'tool', tool_call_id: id, content: JSON.stringify({ ok: false, error: '这次调用没有留下结果(那一轮被中止或没跑完)' }) })
+    }
+    open = []
+  }
+  for (const message of messages) {
+    if (message.role === 'tool') {
+      open = open.filter((id) => id !== message.tool_call_id)
+      out.push(message)
+      continue
+    }
+    // 新的 assistant / user / 注入消息:上一批调用到此为止,没回执的补上
+    close()
+    out.push(message)
+    if (message.role === 'assistant') open = (message.tool_calls ?? []).map((call) => call.id)
+  }
+  close()
+  return out
+}
+
+/**
+ * 从事件重建模型侧的对话与挂起的问题。事实源是分片里的事件,不是"当时发给模型的视图":
+ * - user / response / tool / images / inject 逐条拼回对话;inject 是系统注入的消息(纠偏、返修提醒、结算结果);
+ * - pause 之后没有 answer / tool / response 的,说明正等用户答复。
+ */
+export function rebuild(events: ShardEvent[]): Restored {
+  const messages: LLMMessage[] = []
+  let pending: Restored['pending'] = null
+  for (const event of events) {
+    const { payload } = event
+    if (event.type === 'user') {
+      if (typeof payload.text !== 'string') continue
+      const paths = Array.isArray(payload.images) ? (payload.images as unknown[]).filter((path): path is string => typeof path === 'string') : []
+      messages.push(paths.length > 0 ? userImageMessage(payload.text, paths) : { role: 'user', content: payload.text })
+    } else if (event.type === 'response') {
+      messages.push({
+        role: 'assistant',
+        content: typeof payload.content === 'string' ? payload.content : null,
+        ...(Array.isArray(payload.toolCalls) && payload.toolCalls.length > 0 ? { tool_calls: payload.toolCalls as LLMMessage['tool_calls'] } : {}),
+      })
+      pending = null
+    } else if (event.type === 'tool') {
+      messages.push({ role: 'tool', tool_call_id: String(payload.toolCallId ?? ''), content: typeof payload.result === 'string' ? payload.result : JSON.stringify(payload.result ?? {}) })
+      pending = null
+    } else if (event.type === 'images') {
+      // 工具产出的图片贴回对话:分片只记路径,发请求前再读成 data URL(读不到就整条丢掉)
+      const paths = Array.isArray(payload.paths) ? (payload.paths as unknown[]).filter((path): path is string => typeof path === 'string') : []
+      if (paths.length > 0) messages.push(localImageMessage(paths))
+      pending = null
+    } else if (event.type === 'inject') {
+      const message = payload.message as LLMMessage | undefined
+      if (message && typeof message === 'object' && typeof message.role === 'string') messages.push(message)
+    } else if (event.type === 'pause') {
+      pending = { id: String(payload.toolCallId ?? ''), pause: (payload.pause ?? {}) as Record<string, unknown> }
+    } else if (event.type === 'request' || event.type === 'answer' || event.type === 'done' || event.type === 'error') {
+      pending = null
+    }
+  }
+  // 调用与回执必须成对:中止、崩溃留下的缺口在这里补上,恢复出来的对话直接能发给模型
+  return { messages: closeOpenCalls(messages, pending?.id), pending }
+}
+
+/**
+ * 决定挂起状态的事件:pause 置位,其余清空。取值与 `rebuild` 逐条对应,
+ * 改一处必须改另一处——`readPending` 只看尾部,靠的就是这张表。
+ */
+const DECISIVE_EVENTS: ReadonlySet<EventType> = new Set(['pause', 'response', 'tool', 'images', 'request', 'answer', 'done', 'error'])
+
+/** 只读尾部时一次最多读多少字节:决定性事件几乎总是最后一行,64 KiB 足够覆盖一条超长工具回执之外的常见情况 */
+const TAIL_BYTES = 64 * 1024
+
+/**
+ * 正等用户答复的问题:只看最后一轮分片的尾部,不重放全部事件。
+ * 挂起由**最后一条**决定性事件决定,从末尾往回找到第一条就够了;尾部一段里一条都没有时
+ * (文件很小或全是注入/用量)退回全量重放,结论与 `rebuild` 完全一致。
+ */
+export function readPending(home: string, rounds: number[]): Restored['pending'] {
+  const last = rounds.at(-1)
+  if (last !== undefined) {
+    const file = shardFile(home, last)
+    if (existsSync(file)) {
+      const tail = tailLines(file, TAIL_BYTES)
+      for (let index = tail.length - 1; index >= 0; index--) {
+        const line = tail[index]!
+        if (!DECISIVE_EVENTS.has(line.type)) continue
+        return line.type === 'pause' ? { id: String(line.payload.toolCallId ?? ''), pause: (line.payload.pause ?? {}) as Record<string, unknown> } : null
+      }
+    }
+  }
+  return rebuild(readRounds(home, rounds)).pending
+}
+
+/** 给人看的对话:这几轮里 view 不为空的事件,按先后 */
+export function readViews(home: string, rounds: number[]): ConversationItem[] {
+  const items: ConversationItem[] = []
+  for (const round of rounds) {
+    for (const line of readShard(home, round)) {
+      if (line.view) items.push({ ...line.view, round, seq: line.seq, at: line.at })
+    }
+  }
+  return items
+}
+
+/** 每轮的用量:分片里的 usage 事件;一轮里续跑的几段加在一起 */
+export function readUsage(home: string, rounds: number[]): Map<number, RoundUsage> {
+  const byRound = new Map<number, RoundUsage>()
+  for (const event of readRounds(home, rounds)) {
+    if (event.type !== 'usage') continue
+    const num = (value: unknown): number => (typeof value === 'number' && Number.isFinite(value) ? value : 0)
+    const before = byRound.get(event.round)
+    const usage: RoundUsage = {
+      requests: (before?.requests ?? 0) + num(event.payload.requests),
+      promptTokens: (before?.promptTokens ?? 0) + num(event.payload.promptTokens),
+      completionTokens: (before?.completionTokens ?? 0) + num(event.payload.completionTokens),
+      cachedTokens: (before?.cachedTokens ?? 0) + num(event.payload.cachedTokens),
+      totalTokens: (before?.totalTokens ?? 0) + num(event.payload.totalTokens),
+      elapsedMs: (before?.elapsedMs ?? 0) + num(event.payload.elapsedMs),
+    }
+    byRound.set(event.round, usage)
+  }
+  return byRound
+}
+
+/** 追加器:每条事件一行 JSON,写进它所属那一轮的分片;写不进去不影响这一轮 */
+export class ConversationShard {
+  private seq: number
+
+  constructor(readonly home: string) {
+    this.seq = maxSeq(home)
+  }
+
+  append(round: number, entry: { type: EventType; payload: Record<string, unknown>; view?: ConversationView | null }): ShardLine {
+    const line: ShardLine = { v: 1, seq: ++this.seq, at: new Date().toISOString(), type: entry.type, payload: { pid: process.pid, ...entry.payload }, view: entry.view ?? null }
+    try {
+      const file = shardFile(this.home, round)
+      mkdirSync(dirname(file), { recursive: true })
+      appendFileSync(file, `${JSON.stringify(line)}\n`)
+    } catch {
+      // 分片写不进去不能打断这一轮;库里那一行才是状态的权威
+    }
+    return line
+  }
+
+  /**
+   * 记一次模型请求:system 按内容寻址存一次;消息本体不存——对话从事件重建,
+   * 存一份完整的 messages 会让分片按步数线性放大二十倍以上。只记这次视图的规模,排障够用。
+   */
+  request(round: number, input: { step: number; model?: string; label?: string; system: string; tools: string[]; view: { chars: number; messages: number; folded: number; dropped: number; tokens?: number } }): void {
+    this.append(round, {
+      type: 'request',
+      payload: {
+        step: input.step,
+        ...(input.model ? { model: input.model } : {}),
+        ...(input.label ? { label: input.label } : {}),
+        system: putPrompt(this.home, input.system),
+        tools: input.tools,
+        view: input.view,
+      },
+    })
+  }
+}
+
+function putPrompt(home: string, text: string): string {
+  const hash = createHash('sha256').update(text).digest('hex').slice(0, 16)
+  const file = join(home, PROMPT_DIR, `${hash}.txt`)
+  if (!existsSync(file)) {
+    mkdirSync(dirname(file), { recursive: true })
+    writeFileSync(file, text)
+  }
+  return `sha256:${hash}`
+}
+
+/** 工具回执里给人看的一句人话:工具名 + 结果 */
+export function toolLine(name: string, args: unknown, result: Record<string, unknown>, images: string[]): ConversationView {
+  return {
+    kind: 'tool',
+    name,
+    args: humanArgs(args),
+    ok: result.ok !== false,
+    note: result.ok !== false ? toolNote(name, result) : (String(result.error ?? '').split('\n')[0] ?? ''),
+    images: [...images],
+  }
 }

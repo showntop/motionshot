@@ -4,6 +4,7 @@
 export * from './database.js'
 export * from './decision-store.js'
 export * from './dialect.js'
+export * from './conversation-store.js'
 export * from './driver.js'
 export * from './library-store.js'
 export * from './library.js'

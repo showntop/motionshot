@@ -170,9 +170,21 @@ describe('返修草稿', () => {
   })
 })
 
+/** 先有一轮"首次制作"的对话,下一条才算返修:库里一行,加一份分片 */
+function seedRound(): void {
+  const row = workspace.record.beginRound()
+  workspace.record.commitRound(row.id)
+  mkdirSync(join(dir, '.state/conversation'), { recursive: true })
+  const lines = [
+    { v: 1, seq: 1, at: '2026-01-01T00:00:00.000Z', type: 'user', payload: { text: '第一次做' }, view: { kind: 'user', text: '第一次做' } },
+    { v: 1, seq: 2, at: '2026-01-01T00:00:00.000Z', type: 'response', payload: { content: '做好了', toolCalls: [] }, view: null },
+    { v: 1, seq: 3, at: '2026-01-01T00:00:00.000Z', type: 'done', payload: { status: 'done', text: '做好了' }, view: { kind: 'agent', text: '做好了', status: 'done', draft: null } },
+  ]
+  writeFileSync(join(dir, '.state/conversation', `${String(row.round).padStart(4, '0')}.jsonl`), `${lines.map((line) => JSON.stringify(line)).join('\n')}\n`)
+}
+
 function loop(responses: LLMMessage[], events: unknown[] = []): Agent {
-  // 先有一轮"首次制作"的对话,下一条才算返修
-  workspace.writeJson('conversation.json', { messages: [{ role: 'user', content: '第一次做' }, final('做好了')], pending: null })
+  seedRound()
   return new Agent({
     llm: new ScriptedLLM(responses),
     capabilities: createCapabilities({ env: {}, fetchImpl }),
@@ -196,14 +208,18 @@ describe('agent 循环里的草稿', () => {
     expect(events.at(-1)).toMatchObject({ type: 'done', draft: 'committed' })
     expect(text('shots/one.html')).toContain('duration: 3')
     expect(workspace.snapshots()).toHaveLength(1)
-    expect(existsSync(join(dir, '.state/conversation.json'))).toBe(true)
+    // 对话分片只住在真正的文件夹里:草稿合并、撤销都不搬它
+    expect(existsSync(join(dir, '.state/conversation/0002.jsonl'))).toBe(true)
+    expect(existsSync(join(dir, '.state/drafts/1/.state/conversation'))).toBe(false)
 
     // 撤销已合并的一轮:文件和对话都回到这一轮之前,模型不会以为改过
     expect(agent.history.map((message) => message.content)).toEqual(['第一次做', '做好了', '换个时长', null, expect.any(String), '改好了'])
     expect(agent.undo()).toEqual({ kind: 'snapshot', id: 1, label: '换个时长' })
     expect(text('shots/one.html')).toBe(PAGE)
     expect(agent.history.map((message) => message.content)).toEqual(['第一次做', '做好了'])
-    expect(JSON.parse(readFileSync(join(dir, '.state/conversation.json'), 'utf8')).messages).toHaveLength(2)
+    // 撤销只改库里的状态:那一轮标成 voided,分片文件留着
+    expect(workspace.record.rounds().map((row) => row.status)).toEqual(['committed', 'voided'])
+    expect(existsSync(join(dir, '.state/conversation/0002.jsonl'))).toBe(true)
     expect(agent.undo()).toBeNull()
   })
 
