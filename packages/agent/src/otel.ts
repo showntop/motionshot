@@ -7,8 +7,10 @@ import { dirname, join } from 'node:path'
 import { STATE_DIR } from '@motionshot/protocol'
 
 export const SPAN_SCHEMA = 'opentelemetry-genai-1.37.0'
-const SPAN_FILE = `${STATE_DIR}/spans.jsonl`
-/** 超过这个大小就归档成 spans.1.jsonl:归档不删除 */
+export const SPAN_FILE = `${STATE_DIR}/spans.jsonl`
+/** span 的文件名:正在写的那份与它的归档(spans.<n>.jsonl);保留策略按它认 span 文件 */
+export const isSpanFile = (name: string): boolean => /^spans(\.\d+)?\.jsonl$/.test(name)
+/** 超过这个大小就归档成 spans.1.jsonl;归档什么时候删由保留策略说了算(见 retention.ts) */
 const MAX_BYTES = 20 * 1024 * 1024
 
 export type SpanAttributes = Record<string, unknown>

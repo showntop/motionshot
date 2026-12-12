@@ -89,6 +89,8 @@ export interface JournalStore {
   resolve(id: number): void
   /** 这一轮的变更不再回滚(重开对话时作废):整轮清掉 */
   discard(conversationId: string): void
+  /** agent 上一次写这个文件的时间(变更集里最新的一行);没写过、或者那次写入已经回滚销掉了,就是 null */
+  lastWriteAt(filmId: string, path: string): string | null
   /** 标成了撤销却还留着变更的轮次:文件没回滚完,下次打开片子时接着做 */
   pendingRollbacks(filmId: string): Array<{ conversationId: string; round: number }>
   /** 这部片子的变更集还在引用的改前内容(去重):objects/ 里其余的文件没人要了 */

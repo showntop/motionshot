@@ -76,9 +76,9 @@ const FOLDED_HEAD_CHARS = 240
 const MEMORY_FILE = 'memory.json'
 /** 配音事实索引:generate_voice 落盘,上下文与 recall 都能查 */
 export const VOICE_INDEX_FILE = 'voice-index.json'
-const KINDS = new Set(['term', 'technique', 'promise'])
+const KINDS = new Set(['term', 'style', 'technique', 'promise'])
 
-export type MemoryKind = 'term' | 'technique' | 'promise'
+export type MemoryKind = 'term' | 'style' | 'technique' | 'promise'
 
 export interface MemoryEntry {
   id: string
@@ -148,7 +148,7 @@ export function addMemory(
     const existing = entries.find((entry) => entry.id === id)
     if (!existing) return { error: `没有这条记忆:${id}` }
     if (input.status === 'kept') {
-      if (existing.kind !== 'promise') return { error: `${id} 不是承诺,不能标成已兑现。术语和手法要改就另写一条,并带 supersedes。` }
+      if (existing.kind !== 'promise') return { error: `${id} 不是承诺,不能标成已兑现。术语、风格锚和手法要改就另写一条,并带 supersedes。` }
       existing.status = 'kept'
       existing.at = new Date().toISOString()
       save(workspace, entries)
@@ -156,7 +156,7 @@ export function addMemory(
     }
     return { error: '已有的记忆不能改措辞。要改说法就另写一条,并带 supersedes。' }
   }
-  if (!KINDS.has(input.kind ?? '')) return { error: 'kind 只能是 term、technique、promise' }
+  if (!KINDS.has(input.kind ?? '')) return { error: 'kind 只能是 term、style、technique、promise' }
   const text = input.text?.trim() ?? ''
   if (!text) return { error: 'text 不能为空' }
   if (text.length > MEMORY_TEXT_LIMIT) return { error: `text 超过 ${MEMORY_TEXT_LIMIT} 字:记结论,不要记正文` }
@@ -182,10 +182,12 @@ export function memoryBrief(workspace: FilmWorkspace): string {
   const sections: string[] = []
   const entries = load(workspace)
   const terms = entries.filter((entry) => entry.kind === 'term')
+  const styles = entries.filter((entry) => entry.kind === 'style')
   const techniques = entries.filter((entry) => entry.kind === 'technique').slice(-30)
   const promises = entries.filter((entry) => entry.kind === 'promise' && entry.status !== 'kept')
   const lines = [
     ...terms.map((entry) => `- 术语:${entry.text}`),
+    ...styles.map((entry) => `- 风格锚:${entry.text}`),
     ...techniques.map((entry) => `- 手法:${entry.text}`),
     ...promises.map((entry) => `- 还没兑现:${entry.text}`),
   ]

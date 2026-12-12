@@ -16,6 +16,10 @@ export interface LibraryRecord {
   checkpoints(): CheckpointRow[]
   /** 手改补丁:片段 id → 这个片段上的手改 */
   overrides(): Record<string, Override[]>
+  /** 手改补丁的原始行:带每一行的写入时间,合并时按时间判断谁的意图更新 */
+  overrideRows(): OverrideRow[]
+  /** agent 上一次写这个文件的时间;没写过就是 null(手改补丁按它判断自己是不是最新的意图) */
+  lastAgentWriteAt(path: string): string | null
   /** 决策审计,从旧到新 */
   decisions(): DecisionRow[]
   /** 决策审计只追加 */
@@ -76,8 +80,9 @@ export interface HumanDecisions {
 }
 
 /** 手改按「定位到哪个元素」分行:at 选择器就是 field,片段自身(没有 at)用空串 */
-const fieldOf = (entry: Override): string => entry.at ?? ''
-const toEntry = (row: OverrideRow): Override => (row.field ? { at: row.field, ...(row.value as Override) } : (row.value as Override))
+export const overrideField = (entry: Override): string => entry.at ?? ''
+/** 库里的一行 → 剪辑单里的一条手改 */
+export const overrideEntry = (row: OverrideRow): Override => (row.field ? { at: row.field, ...(row.value as Override) } : (row.value as Override))
 
 export function filmRecord(driver: SqlDriver, filmId: string): LibraryRecord {
   const assets = assetStore(driver)
@@ -90,9 +95,11 @@ export function filmRecord(driver: SqlDriver, filmId: string): LibraryRecord {
     checkpoints: () => decisions.checkpoints(filmId),
     overrides: () => {
       const out: Record<string, Override[]> = {}
-      for (const row of decisions.overrides(filmId)) (out[row.clipId] ??= []).push(toEntry(row))
+      for (const row of decisions.overrides(filmId)) (out[row.clipId] ??= []).push(overrideEntry(row))
       return out
     },
+    overrideRows: () => decisions.overrides(filmId),
+    lastAgentWriteAt: (path) => journal.lastWriteAt(filmId, path),
     decisions: () => decisions.decisions(owner),
     appendDecision: (payload) => decisions.appendDecision(owner, payload),
     reviewRounds: () => library.findFilmById(filmId)?.reviewRounds ?? 0,
@@ -139,6 +146,8 @@ export function workspaceRecord(driver: SqlDriver, workspaceId: string): Library
   return {
     checkpoints: () => [],
     overrides: () => ({}),
+    overrideRows: () => [],
+    lastAgentWriteAt: () => null,
     decisions: () => decisions.decisions(owner),
     appendDecision: (payload) => decisions.appendDecision(owner, payload),
     reviewRounds: () => 0,
@@ -181,7 +190,7 @@ export function humanDecisions(driver: SqlDriver, filmId: string): HumanDecision
 
     setOverrides: (clipId, overrides) =>
       driver.transaction(() => {
-        const wanted = new Map(overrides.map((entry) => [fieldOf(entry), entry]))
+        const wanted = new Map(overrides.map((entry) => [overrideField(entry), entry]))
         for (const row of decisions.overrides(filmId)) {
           if (row.clipId === clipId && !wanted.has(row.field)) decisions.clearOverride(filmId, clipId, row.field)
         }

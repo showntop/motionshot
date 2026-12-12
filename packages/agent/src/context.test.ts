@@ -41,17 +41,19 @@ const page = (id: string): FilmDoc['tracks'][number]['clips'][number] => ({
 })
 
 describe('短记忆', () => {
-  it('追加术语、手法和承诺;读得回', () => {
+  it('追加术语、风格锚、手法和承诺;读得回', () => {
     const film = workspace()
     expect(addMemory(film, { kind: 'term', text: '产品名用 Motionshot' })).toMatchObject({ id: 'm1', total: 1 })
     expect(addMemory(film, { kind: 'technique', text: '字符落位成地平线', chapter: 'ch-01' })).toMatchObject({ id: 'm2' })
     expect(addMemory(film, { kind: 'promise', text: '结尾回扣开场的三个数字' })).toMatchObject({ id: 'm3', status: 'open' })
-    expect(readMemory(film).entries.map((entry) => entry.text)).toEqual(['产品名用 Motionshot', '字符落位成地平线', '结尾回扣开场的三个数字'])
+    expect(addMemory(film, { kind: 'style', text: '暗色底、一束焦点光,全片沿用' })).toMatchObject({ id: 'm4' })
+    expect(readMemory(film).entries.map((entry) => entry.text)).toEqual(['产品名用 Motionshot', '字符落位成地平线', '结尾回扣开场的三个数字', '暗色底、一束焦点光,全片沿用'])
+    expect(readMemory(film, { kind: 'style' }).entries.map((entry) => entry.kind)).toEqual(['style'])
   })
 
-  it('类型只能是那三个;一句话超过 80 字拒绝;已有术语不能改措辞', () => {
+  it('类型只能是那四个;一句话超过 80 字拒绝;已有术语不能改措辞', () => {
     const film = workspace()
-    expect(addMemory(film, { kind: 'style', text: '底色用黑' })).toEqual({ error: expect.stringContaining('term、technique、promise') })
+    expect(addMemory(film, { kind: 'mood', text: '底色用黑' })).toEqual({ error: expect.stringContaining('term、style、technique、promise') })
     expect(addMemory(film, { kind: 'term', text: '名'.repeat(81) })).toEqual({ error: expect.stringContaining('80') })
     addMemory(film, { kind: 'term', text: '产品名用 Motionshot' })
     expect(addMemory(film, { id: 'm1', kind: 'term', text: '改叫别的' })).toEqual({ error: expect.stringContaining('另写一条') })
@@ -76,10 +78,11 @@ describe('开工摘要', () => {
   it('拼上记忆、事实条数、镜数和画面引擎;已兑现的承诺不出现', () => {
     const film = workspace()
     addMemory(film, { kind: 'term', text: '产品名用 Motionshot' })
+    addMemory(film, { kind: 'style', text: '暗色底、一束焦点光,全片沿用' })
     addMemory(film, { kind: 'technique', text: '字符落位成地平线' })
     addMemory(film, { kind: 'promise', text: '结尾回扣开场的三个数字' })
     addMemory(film, { kind: 'promise', text: '片头先出标题' })
-    addMemory(film, { id: 'm4', status: 'kept' })
+    addMemory(film, { id: 'm5', status: 'kept' })
     film.writeJson('research.json', { entries: [{ id: 'r1', status: 'unsourced' }, { id: 'r2', status: 'sourced' }] })
     writeFilm(film.home, {
       width: 1280,
@@ -92,6 +95,7 @@ describe('开工摘要', () => {
     writeFileSync(join(film.home, 'assets/engine.js'), 'export const ink = "#111"\n')
     const brief = memoryBrief(film)
     expect(brief).toContain('产品名用 Motionshot')
+    expect(brief).toContain('风格锚:暗色底、一束焦点光,全片沿用')
     expect(brief).toContain('字符落位成地平线')
     expect(brief).toContain('结尾回扣开场的三个数字')
     expect(brief).not.toContain('片头先出标题')

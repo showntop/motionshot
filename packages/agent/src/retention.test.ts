@@ -1,10 +1,10 @@
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { STATE_DIR } from '@motionshot/protocol'
 import { maxSeq, readShard, readViews, roundLabel, shardFile } from './conversation.js'
-import { compactShards, keepRoundsFromEnv, pruneObjects } from './retention.js'
+import { compactShards, keepRoundsFromEnv, pruneObjects, pruneSpans, spanKeepDaysFromEnv } from './retention.js'
 
 let dir = ''
 beforeEach(() => {
@@ -52,6 +52,24 @@ describe('分片保留策略', () => {
     writeRound(1, '{"v":1,"seq":15,"at":"2026-01-01T00:00:00.000Z","type":"too')
     expect(compactShards(dir, [2], { keepRounds: 1 })).toEqual([1])
     expect(readShard(dir, 1).map((event) => event.seq)).toEqual([10, 14])
+  })
+
+  it('压成首末两行时认不出的行版本原样留着并告警一次', () => {
+    const warn = vi.spyOn(process, 'emitWarning').mockImplementation(() => {})
+    try {
+      writeRound(1)
+      const future = JSON.stringify({ v: 2, seq: 15, at: '2026-01-01T00:00:00.000Z', type: 'tool', payload: {}, view: null })
+      appendFileSync(shardFile(dir, 1), `${future}\n`)
+      expect(compactShards(dir, [2], { keepRounds: 1 })).toEqual([1])
+      expect(readShard(dir, 1).map((event) => event.type)).toEqual(['user', 'done'])
+      expect(readFileSync(shardFile(dir, 1), 'utf8')).toContain(future)
+      expect(warn).toHaveBeenCalledTimes(1)
+      // 读得懂的只剩两行了:再压一次不动,那一行还在
+      expect(compactShards(dir, [2], { keepRounds: 1 })).toEqual([])
+      expect(readFileSync(shardFile(dir, 1), 'utf8')).toContain(future)
+    } finally {
+      warn.mockRestore()
+    }
   })
 
   it('保留轮数从环境变量读;没配或配错按缺省的 20 轮', () => {
@@ -106,5 +124,45 @@ describe('改前内容的保留策略', () => {
 
   it('没有 objects/ 目录时什么都不做', () => {
     expect(pruneObjects(dir, [])).toEqual([])
+  })
+})
+
+describe('执行 span 的保留策略', () => {
+  const state = (): string => join(dir, STATE_DIR)
+
+  /** 放一个状态文件,把它最后写的时间挪到 daysAgo 天前 */
+  const put = (name: string, daysAgo: number): void => {
+    mkdirSync(state(), { recursive: true })
+    const file = join(state(), name)
+    writeFileSync(file, '{}\n')
+    const at = new Date(Date.now() - daysAgo * 86_400_000)
+    utimesSync(file, at, at)
+  }
+
+  it('mtime 早于保留天数的 span 删掉(正在写的那份与归档一样算);别的状态文件不动', () => {
+    put('spans.jsonl', 20)
+    put('spans.1.jsonl', 20)
+    put('spans.2.jsonl', 1)
+    put('memory.json', 20)
+    put('spans.jsonl.bak', 20)
+    expect(pruneSpans(dir).sort()).toEqual(['spans.1.jsonl', 'spans.jsonl'])
+    expect(readdirSync(state()).sort()).toEqual(['memory.json', 'spans.2.jsonl', 'spans.jsonl.bak'])
+  })
+
+  it('保留天数从环境变量读;没配或配错按缺省的 14 天;给了天数就按给的算', () => {
+    expect(spanKeepDaysFromEnv({})).toBe(14)
+    expect(spanKeepDaysFromEnv({ MOTIONSHOT_SPAN_KEEP_DAYS: '' })).toBe(14)
+    expect(spanKeepDaysFromEnv({ MOTIONSHOT_SPAN_KEEP_DAYS: '两周' })).toBe(14)
+    expect(spanKeepDaysFromEnv({ MOTIONSHOT_SPAN_KEEP_DAYS: '-1' })).toBe(14)
+    expect(spanKeepDaysFromEnv({ MOTIONSHOT_SPAN_KEEP_DAYS: '3' })).toBe(3)
+    expect(spanKeepDaysFromEnv({ MOTIONSHOT_SPAN_KEEP_DAYS: '0' })).toBe(0)
+
+    put('spans.jsonl', 5)
+    expect(pruneSpans(dir, { keepDays: 7 })).toEqual([])
+    expect(pruneSpans(dir, { keepDays: 3 })).toEqual(['spans.jsonl'])
+  })
+
+  it('没有状态目录时什么都不做', () => {
+    expect(pruneSpans(dir)).toEqual([])
   })
 })

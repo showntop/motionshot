@@ -64,6 +64,23 @@ describe('变更集', () => {
     expect(journal.entries(abandoned.id)).toEqual([])
   })
 
+  it('agent 上一次写这个文件的时间:最新那一行;销掉或作废之后往回退', () => {
+    const { conversations, journal, film } = setup()
+    expect(journal.lastWriteAt(film.id, 'film.html')).toBeNull()
+    const round = conversations.begin({ filmId: film.id })
+    const first = journal.record({ filmId: film.id, conversationId: round.id, path: 'film.html', beforeHash: 'b', afterHash: 'a1' })
+    const second = journal.record({ filmId: film.id, conversationId: round.id, path: 'film.html', beforeHash: 'a1', afterHash: 'a2' })
+    journal.record({ filmId: film.id, conversationId: round.id, path: 'shots/one.html', beforeHash: null, afterHash: 'x' })
+    expect(journal.lastWriteAt(film.id, 'film.html')).toBe(second.at)
+    // 没写过的文件没有时间
+    expect(journal.lastWriteAt(film.id, 'shots/two.html')).toBeNull()
+    // 回滚销掉最新那一行:上一次写入就是更早的那一行;整轮作废:没写过了
+    journal.resolve(second.id)
+    expect(journal.lastWriteAt(film.id, 'film.html')).toBe(first.at)
+    journal.discard(round.id)
+    expect(journal.lastWriteAt(film.id, 'film.html')).toBeNull()
+  })
+
   it('删片子:变更集跟着没', () => {
     const { conversations, journal, library, film } = setup()
     const round = conversations.begin({ filmId: film.id })

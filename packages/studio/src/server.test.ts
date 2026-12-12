@@ -240,8 +240,8 @@ describe('工作台:两级库', () => {
     expect(patched.workspace).toMatchObject({ title: '品牌', description: '一个工作区', background: '频道做给独立开发者', intent: null, goals: ['拉新'], platform: '横屏 16:9' })
     // 改了工作区信息,列表页下一回直接读到新标题
     expect((await get('/api/library')).workspaces[0].title).toBe('品牌')
-    // 用户手改过的字段记下来,agent 的 update_workspace 不再覆盖
-    expect(JSON.parse(readFileSync(join(root, 'brand/.state/workspace-human.json'), 'utf8'))).toEqual(['title', 'intent', 'platform', 'goals'])
+    // 用户手改过的字段上锁(和值在同一个文件里),agent 的 update_workspace 不再覆盖
+    expect((JSON.parse(readFileSync(join(root, 'brand/.state/workspace.json'), 'utf8')) as { human_locks?: string[] }).human_locks).toEqual(['title', 'intent', 'platform', 'goals'])
     expect((await patch({})).status).toBe(200)
     expect((await fetch(`${base}/api/workspaces/nope`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: '{}' })).status).toBe(404)
     expect(await post('/api/workspaces/brand/cover', { name: 'a.txt', data: 'eA==' })).toEqual({ error: '需要图片名(带扩展名)和 base64 的 data' })
@@ -1443,18 +1443,21 @@ describe('工作台:整体规划', () => {
   it('规划整份保存,改过的行与总述记成用户手改;工作区页与片子页都读得到', async () => {
     await post('/api/workspaces', { title: 'Series' })
     const saved = await patch('/api/workspaces/series', { plan: { note: '先做前三部', films: [{ title: '开场', say: '为什么做这件事', seconds: 60 }, { title: '核心概念', say: '代码即画面' }] } })
-    expect(saved.workspace.plan).toEqual({
+    expect(saved.workspace.plan).toMatchObject({
       note: '先做前三部',
       films: [
         { id: 'p-01', title: '开场', say: '为什么做这件事', seconds: 60 },
         { id: 'p-02', title: '核心概念', say: '代码即画面' },
       ],
     })
-    expect(JSON.parse(readFileSync(join(root, 'series/.state/plan-human.json'), 'utf8'))).toEqual({ note: true, rows: ['p-01', 'p-02'] })
+    // 锁跟着规划一起带出来(同一个文件里的 human_locks),界面上可以标出哪些是用户手改的
+    expect([...saved.workspace.plan.humanLocks].sort()).toEqual(['note', 'row:p-01', 'row:p-02'])
+    const locksOf = (): string[] => ((JSON.parse(readFileSync(join(root, 'series/.state/series.json'), 'utf8')) as { human_locks?: string[] }).human_locks ?? []).sort()
+    expect(locksOf()).toEqual(['note', 'row:p-01', 'row:p-02'])
     // 只改第二行:不再多记别的
     const again = await patch('/api/workspaces/series', { plan: { films: [{ id: 'p-01', title: '开场', say: '为什么做这件事', seconds: 60 }, { id: 'p-02', title: '核心概念', say: '代码即画面,配三个例子' }] } })
     expect(again.workspace.plan.films[1].say).toBe('代码即画面,配三个例子')
-    expect(JSON.parse(readFileSync(join(root, 'series/.state/plan-human.json'), 'utf8'))).toEqual({ note: true, rows: ['p-01', 'p-02'] })
+    expect(locksOf()).toEqual(['note', 'row:p-01', 'row:p-02'])
     expect((await get('/api/workspaces/series')).plan).toEqual(again.workspace.plan)
     // 行 id 重复直接拒绝
     const bad = await patch('/api/workspaces/series', { plan: { films: [{ id: 'p-01', title: 'a' }, { id: 'p-01', title: 'b' }] } })

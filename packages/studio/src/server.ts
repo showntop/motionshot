@@ -15,7 +15,7 @@ import { SETTING_GROUPS, SETTING_KEYS, SettingsError, formatEnvValue, settingsVi
 import { filmRecord, humanDecisions, libraryService, openLibraryDatabase, workspaceRecord, type FilmRow, type FilmStatus, type HumanDecisions, type WorkspaceRow } from '@motionshot/store'
 import { ffmpegPath, grabFrame, probe, review } from '@motionshot/review'
 import {
-  FILM_FILE, STATE_DIR, cleanFilmTitle, clipLength, filmDuration, findFilm, isCapabilityQuestion, isChitchat, isPureDirective, libraryRoot, listCases, listWorkspaces, markHumanPlan, markHumanWorkspaceFields, normalizePlan, parseFilm, readCase, readFilmMeta, readHumanWorkspaceFields, readPlan, readProject, readWorkspaceInfo, serializeFilm, slug, uniqueName, validName, writeFilmMeta, writePlan, writeWorkspaceInfo,
+  FILM_FILE, PLAN_NOTE_LOCK, STATE_DIR, cleanFilmTitle, clipLength, filmDuration, findFilm, isCapabilityQuestion, isChitchat, isPureDirective, libraryRoot, listCases, listWorkspaces, normalizePlan, parseFilm, planRowLock, prunePlanLocks, readCase, readFilmMeta, readPlan, readProject, readWorkspaceInfo, serializeFilm, slug, uniqueName, validName, writeFilmMeta, writePlan, writeWorkspaceInfo,
   type Clip, type FilmDoc, type Override, type WorkspaceEntry, type WorkspaceInfo, type WorkspacePlan,
 } from '@motionshot/protocol'
 
@@ -704,10 +704,10 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
       style: info?.style ?? null,
       cover: info?.cover ?? null,
       coverUrl: info?.cover ? `/api/workspaces/${name}/cover` : null,
-      /** 工作区层的整体规划:打算做哪些片子、每部表达什么。只是参考,不与片子绑定 */
+      /** 工作区层的整体规划:打算做哪些片子、每部表达什么。只是参考,不与片子绑定。humanLocks 跟着带出来:哪些是用户手改的 */
       plan: readPlan(dir),
-      /** 用户在工作台手改过的工作区字段:agent 不再覆盖,界面上标出来 */
-      humanFields: readHumanWorkspaceFields(dir),
+      /** 用户在工作台手改过的工作区字段:agent 不再覆盖,界面上标出来(锁在 workspace.json 的 human_locks 里) */
+      humanFields: info?.humanLocks ?? [],
     }
   }
 
@@ -1458,12 +1458,15 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
           else delete next.goals
         }
         if (!next.title) next.title = entry.name
+        // 手改过的字段上锁:agent 的 update_workspace 不再覆盖它们。锁和值在同一次原子写里落盘
+        const locks = new Set(info.humanLocks ?? [])
+        for (const key of ['title', 'description', 'background', 'intent', 'audience', 'platform', 'style', 'goals']) {
+          if (body[key] !== undefined) locks.add(key)
+        }
+        next.humanLocks = [...locks]
         writeWorkspaceInfo(entry.dir, next)
         indexWorkspace(entry.name)
-        // 用户手改过的字段记在工作区根:agent 的 update_workspace 不再覆盖它们(每部片子都读得到)
-        const touched = ['title', 'description', 'background', 'intent', 'audience', 'platform', 'style', 'goals'].filter((key) => body[key] !== undefined)
-        if (touched.length > 0) markHumanWorkspaceFields(entry.dir, touched)
-        // 整体规划:整份替换。改过的行与总述记在工作区根:agent 的 update_plan 不再覆盖它们
+        // 整体规划:整份替换。改过的行与总述上锁:agent 的 update_plan 不再覆盖它们
         if (body.plan !== undefined) {
           const before = readPlan(entry.dir)
           let plan: WorkspacePlan
@@ -1472,11 +1475,13 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
           } catch (error) {
             return json(res, 400, { error: error instanceof Error ? error.message : String(error) })
           }
+          const planLocks = new Set(before.humanLocks ?? [])
           const beforeRows = new Map(before.films.map((row) => [row.id, row]))
-          const rows = plan.films.filter((row) => JSON.stringify(beforeRows.get(row.id) ?? null) !== JSON.stringify(row)).map((row) => row.id)
-          const note = (plan.note ?? '') !== (before.note ?? '')
-          writePlan(entry.dir, plan)
-          if (rows.length > 0 || note) markHumanPlan(entry.dir, { ...(note ? { note: true } : {}), rows })
+          for (const row of plan.films) {
+            if (JSON.stringify(beforeRows.get(row.id) ?? null) !== JSON.stringify(row)) planLocks.add(planRowLock(row.id))
+          }
+          if ((plan.note ?? '') !== (before.note ?? '')) planLocks.add(PLAN_NOTE_LOCK)
+          writePlan(entry.dir, { ...plan, humanLocks: prunePlanLocks([...planLocks], plan.films) })
         }
         return json(res, 200, { workspace: workspaceView(entry.name, entry.dir) })
       }

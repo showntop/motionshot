@@ -1,7 +1,7 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ConversationShard, maxSeq, readPending, readRounds, readShard, readUsage, readViews, rebuild, shardFile, shardRounds } from './conversation.js'
 
 let home = ''
@@ -43,6 +43,23 @@ describe('分片:一轮一个文件', () => {
   it('写了一半的最后一行跳过:不让坏行毁掉前面全部记录', () => {
     writeShard(1, [line(1, 'user', { text: '做一支片' }), '{"v":1,"seq":2,"at":"2026'])
     expect(readShard(home, 1).map((event) => event.seq)).toEqual([1])
+  })
+
+  it('认不出的行版本不读它,但原样留着并告警一次', () => {
+    const warn = vi.spyOn(process, 'emitWarning').mockImplementation(() => {})
+    try {
+      const future = JSON.stringify({ v: 2, seq: 2, at: '2026-01-01T00:00:00.000Z', type: 'done', payload: { text: '以后才有的写法' }, view: null })
+      writeShard(1, [line(1, 'user', { text: '做一支片' }), `${future}\n`, line(3, 'done', { text: '好' })])
+      expect(readShard(home, 1).map((event) => event.seq)).toEqual([1, 3])
+      // 读一遍不该刷屏:同一个文件、同一个版本只告警一次
+      expect(readShard(home, 1).map((event) => event.seq)).toEqual([1, 3])
+      expect(warn).toHaveBeenCalledTimes(1)
+      expect(String(warn.mock.calls[0]![0])).toContain('v=2')
+      // 那一行还在文件里:读不懂不等于可以丢
+      expect(readFileSync(shardFile(home, 1), 'utf8')).toContain(future)
+    } finally {
+      warn.mockRestore()
+    }
   })
 
   it('追加器接着现有分片往下编号:换一轮、换个进程都不从头来', () => {

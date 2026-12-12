@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { readProject } from './project.js'
 import { LIBRARY_DIR, libraryRoot } from './paths.js'
-import { addFilm, createWorkspace, findFilm, listWorkspaces, workspaceOf, markHumanPlan, normalizePlan, readFilmMeta, readHumanPlan, readPlan, renameFilm, validName, writePlan } from './library.js'
+import { addFilm, createWorkspace, findFilm, listWorkspaces, workspaceOf, normalizePlan, readFilmMeta, readPlan, renameFilm, validName, writePlan } from './library.js'
 
 const FILM = `<!doctype html><html><head><meta charset="utf-8">
 <meta name="viewport" content="width=640, height=360"></head><body>
@@ -143,10 +143,12 @@ describe('库:工作区与片子的两级结构', () => {
     writePlan(workspace.dir, plan)
     expect(readPlan(workspace.dir)).toEqual(plan)
     expect(existsSync(join(workspace.dir, '.state/series.json'))).toBe(true)
-    expect(readHumanPlan(workspace.dir)).toEqual({ rows: [] })
-    markHumanPlan(workspace.dir, { rows: ['p-07'] })
-    markHumanPlan(workspace.dir, { note: true, rows: ['p-07', 'p-01'] })
-    expect(readHumanPlan(workspace.dir)).toEqual({ note: true, rows: ['p-07', 'p-01'] })
+    // 手改过的部分上锁:锁和内容在同一个文件里,一次写落盘
+    writePlan(workspace.dir, { ...plan, humanLocks: ['row:p-07'] })
+    expect(readPlan(workspace.dir).humanLocks).toEqual(['row:p-07'])
+    writePlan(workspace.dir, { ...plan, humanLocks: ['note', 'row:p-07', 'row:p-01'] })
+    expect(readPlan(workspace.dir).humanLocks).toEqual(['note', 'row:p-07', 'row:p-01'])
+    expect((JSON.parse(readFileSync(join(workspace.dir, '.state/series.json'), 'utf8')) as { human_locks?: string[] }).human_locks).toEqual(['note', 'row:p-07', 'row:p-01'])
     // 片子的主题与叙事记在片子自己的信息里
     const film = addFilm(root, 'brand', 'intro', { topic: '代码即画面', narrative: '先抛出问题' })
     expect(readFilmMeta(film.dir)).toMatchObject({ topic: '代码即画面', narrative: '先抛出问题' })

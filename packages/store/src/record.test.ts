@@ -79,6 +79,32 @@ describe('库里的记录', () => {
     expect(record.overrides()).toEqual({ s2: [{ fade: [0.2, 0.2] }] })
   })
 
+  it('手改补丁按时间合并要用的两样:每一行的写入时间,agent 上一次写文件的时间', () => {
+    const { driver, workspace, film, other } = setup()
+    const record = filmRecord(driver, film.id)
+    const human = humanDecisions(driver, film.id)
+    expect(record.overrideRows()).toEqual([])
+    expect(record.lastAgentWriteAt('film.html')).toBeNull()
+
+    human.setOverrides('s1', [{ at: '#title', text: '界面里改的' }])
+    const [row] = record.overrideRows()
+    expect(row).toMatchObject({ clipId: 's1', field: '#title', value: { text: '界面里改的' } })
+    expect(row!.updatedAt).toEqual(expect.any(String))
+
+    const round = record.beginRound()
+    const change = record.recordChange({ conversationId: round.id, path: 'film.html', beforeHash: 'b', afterHash: 'a' })
+    expect(record.lastAgentWriteAt('film.html')).toBe(change.at)
+    expect(record.lastAgentWriteAt('shots/one.html')).toBeNull()
+    // 手改先写、agent 后写:这一行比 agent 上一次写旧
+    expect(row!.updatedAt < change.at).toBe(true)
+
+    // 另一部片子与工作区层没有手改,也没有变更集
+    expect(filmRecord(driver, other.id).overrideRows()).toEqual([])
+    expect(filmRecord(driver, other.id).lastAgentWriteAt('film.html')).toBeNull()
+    expect(workspaceRecord(driver, workspace.id).overrideRows()).toEqual([])
+    expect(workspaceRecord(driver, workspace.id).lastAgentWriteAt('film.html')).toBeNull()
+  })
+
   it('决策审计只追加,从旧到新;审查轮次由 agent 记', () => {
     const { driver, film } = setup()
     const record = filmRecord(driver, film.id)

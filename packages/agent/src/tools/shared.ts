@@ -4,8 +4,9 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { join, resolve, sep } from 'node:path'
 import type { Capabilities } from '@motionshot/capabilities'
 import { listReferences, type Reference, type ReferenceOptions } from '@motionshot/guides'
-import { FILM_FILE, workspaceOf, readFilmMeta, readPage, readPlan, readProject, readWorkspaceInfo, serializeFilm, validName, type Clip, type FilmDoc, type Issue, type PlanOption, type StyleOption } from '@motionshot/protocol'
+import { FILM_FILE, parseFilm, workspaceOf, readFilmMeta, readPage, readPlan, readProject, readWorkspaceInfo, serializeFilm, validName, type Clip, type FilmDoc, type Issue, type Override, type PlanOption, type StyleOption } from '@motionshot/protocol'
 import { probe } from '@motionshot/review'
+import { overrideEntry, overrideField } from '@motionshot/store'
 import { FilmWorkspace, type Stage } from '../film-workspace.js'
 import { isReferenceSrc } from '../reference.js'
 import type { LLM } from '../llm.js'
@@ -359,19 +360,62 @@ export async function fillOpenClips(dir: string, doc: FilmDoc): Promise<OpenClip
   return { filled, unfilled }
 }
 
+/** 两个 JSON 值是不是同一个:键的顺序不算 */
+function sameJson(left: unknown, right: unknown): boolean {
+  if (left === right) return true
+  if (typeof left !== 'object' || typeof right !== 'object' || left === null || right === null) return false
+  if (Array.isArray(left) || Array.isArray(right)) {
+    return Array.isArray(left) && Array.isArray(right) && left.length === right.length && left.every((item, index) => sameJson(item, right[index]))
+  }
+  const a = left as Record<string, unknown>
+  const b = right as Record<string, unknown>
+  const keys = Object.keys(a)
+  return keys.length === Object.keys(b).length && keys.every((key) => key in b && sameJson(a[key], b[key]))
+}
+
+/**
+ * 把手改补丁盖回 agent 写出的剪辑单,按「谁的意图更新」逐格判断。
+ * 补丁记的是当时的值,不一定是最近的意图:用户后来直接在 film.html 里把同一格改成了新值,旧补丁不该在下次合并时盖回去。
+ * - 补丁比 agent 上一次写 film.html 新:它就是最新的意图,盖回去;
+ * - 更旧:只有文件里这一格还是补丁那个值时才盖(没人动过它);文件里已经不是那个值,说明用户后来自己改过,旧补丁不复活。
+ * before 是落盘前文件里的内容;没有文件(第一次写)时每一行都按「文件里没有这一格」算。
+ */
+function mergeHumanOverrides(workspace: FilmWorkspace, doc: FilmDoc, before: string | null): void {
+  const rows = workspace.overrideRows()
+  if (rows.length === 0) return
+  const lastAgentWrite = workspace.lastAgentWriteAt(FILM_FILE)
+  const onDisk = new Map<string, Map<string, Override>>()
+  for (const clip of before === null ? [] : parseFilm(before).doc.tracks.flatMap((track) => track.clips)) {
+    onDisk.set(clip.id, new Map(clip.overrides.map((entry) => [overrideField(entry), entry])))
+  }
+  const byClip = new Map<string, typeof rows>()
+  for (const row of rows) {
+    const list = byClip.get(row.clipId)
+    if (list) list.push(row)
+    else byClip.set(row.clipId, [row])
+  }
+  for (const clip of doc.tracks.flatMap((track) => track.clips)) {
+    const patch = byClip.get(clip.id)
+    if (!patch) continue
+    const disk = onDisk.get(clip.id)
+    for (const row of patch) {
+      const entry = overrideEntry(row)
+      const newest = lastAgentWrite === null || row.updatedAt > lastAgentWrite
+      if (!newest && !sameJson(disk?.get(row.field), entry)) continue
+      const at = clip.overrides.findIndex((item) => overrideField(item) === row.field)
+      if (at >= 0) clip.overrides[at] = entry
+      else clip.overrides.push(entry)
+    }
+  }
+}
+
 /**
  * 写入剪辑单:人工手改按片段 id 合并回来(agent 覆盖不掉),写完校验,不合规就回退到写入前的样子。
  * 写剪辑单的工具(put_film、mix_audio)都走这里。
  */
 export async function commitFilm(workspace: FilmWorkspace, doc: FilmDoc): Promise<{ ok: true; warnings: Issue[]; filled: string[] } | { ok: false; issues: Issue[] }> {
   const before = readText(workspace.path(FILM_FILE))
-  const human = workspace.overrides()
-  for (const track of doc.tracks) {
-    for (const clip of track.clips) {
-      const saved = human[clip.id]
-      if (saved) clip.overrides = saved
-    }
-  }
+  mergeHumanOverrides(workspace, doc, before)
   const stolen = doc.tracks.flatMap((track) => track.clips).find((clip) => isReferenceSrc(clip.src))
   if (stolen) return { ok: false, issues: [{ level: 'error', file: stolen.src, message: `参考文件不能放进剪辑单：${stolen.src}。参考只用来学版式、节奏和气质` }] }
   const ids = doc.tracks.flatMap((track) => track.clips.map((clip) => clip.id))

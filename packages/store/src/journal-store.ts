@@ -34,6 +34,8 @@ export function journalStore(driver: SqlDriver): JournalStore {
       driver.run('DELETE FROM journal WHERE conversation_id = ?', [conversationId])
     },
 
+    lastWriteAt: (filmId, path) => driver.get<{ at: string | null }>('SELECT MAX(at) AS "at" FROM journal WHERE film_id = ? AND path = ?', [filmId, path])?.at ?? null,
+
     pendingRollbacks: (filmId) =>
       driver.all<{ conversationId: string; round: number }>(
         `SELECT j.conversation_id AS "conversationId", c.round

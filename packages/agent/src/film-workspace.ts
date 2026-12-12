@@ -12,9 +12,9 @@ import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, rmdirSync, statSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
 import { FILM_FILE, STATE_DIR, createFilm, readProject, serializeFilm, type CheckpointDecision, type Issue, type Override } from '@motionshot/protocol'
-import type { JournalRow, LibraryRecord, RenderFailure } from '@motionshot/store'
+import type { JournalRow, LibraryRecord, OverrideRow, RenderFailure } from '@motionshot/store'
 import { writeAtomic } from './files.js'
-import { compactShards, pruneObjects } from './retention.js'
+import { compactShards, pruneObjects, pruneSpans } from './retention.js'
 
 const OBJECTS_DIR = `${STATE_DIR}/objects`
 /** 联系表的调用键前缀:镜头 id → 关键帧,记在库里的素材索引中 */
@@ -311,18 +311,18 @@ export class FilmWorkspace {
   }
 
   /**
-   * 保留策略:早于最近几轮的分片压成首末两行,没有任何变更集引用的改前内容删掉。
+   * 保留策略:早于最近几轮的分片压成首末两行,没有任何变更集引用的改前内容删掉,太久没写过的执行 span 删掉。
    * 每轮收尾与撤销之后调用,长期做下去不无限增长;做不成不影响这一轮,下次收尾再试。
    */
-  applyRetention(options: { keepRounds?: number } = {}): { shards: number[]; objects: string[] } {
+  applyRetention(options: { keepRounds?: number } = {}): { shards: number[]; objects: string[]; spans: string[] } {
     const alive = this.record
       .rounds()
       .filter((row) => row.status !== 'voided')
       .map((row) => row.round)
     try {
-      return { shards: compactShards(this.home, alive, options), objects: pruneObjects(this.home, this.record.referencedObjects()) }
+      return { shards: compactShards(this.home, alive, options), objects: pruneObjects(this.home, this.record.referencedObjects()), spans: pruneSpans(this.home) }
     } catch {
-      return { shards: [], objects: [] }
+      return { shards: [], objects: [], spans: [] }
     }
   }
 
@@ -417,6 +417,16 @@ export class FilmWorkspace {
   /** 人工手改:按片段 id;put_film 落盘时按片段合并回剪辑单,agent 覆盖不掉 */
   overrides(): Record<string, Override[]> {
     return this.record.overrides()
+  }
+
+  /** 人工手改的原始行:带每一行的写入时间,合并时按时间判断谁的意图更新 */
+  overrideRows(): OverrideRow[] {
+    return this.record.overrideRows()
+  }
+
+  /** agent 上一次写这个文件的时间(变更集里最新的一行);没写过就是 null */
+  lastAgentWriteAt(file: string): string | null {
+    return this.record.lastAgentWriteAt(file)
   }
 
   /** 门禁:阶段 → 是否被人批准、说明、用户在提案里选的那一版 */

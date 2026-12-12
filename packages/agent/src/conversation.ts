@@ -8,7 +8,7 @@ import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSyn
 import { dirname, join } from 'node:path'
 import { shrinkArgs } from './context.js'
 import { localImageMessage, userImageMessage, type LLMMessage } from './llm.js'
-import { CONVERSATION_DIR, shardFile, shardRounds } from './shards.js'
+import { CONVERSATION_DIR, SHARD_LINE_VERSION, readLine, shardFile, shardRounds, warnUnknownLine } from './shards.js'
 import { toolNote, type Pause } from './tools/index.js'
 import type { RoundUsage } from './agent.js'
 
@@ -27,7 +27,8 @@ export type ConversationView =
   | { kind: 'answer'; text: string; choice?: string | null; auto?: boolean }
 
 export interface ShardLine {
-  v: 1
+  /** 行版本:读得懂的旧版本照读,认不出的版本原样留着并告警(见 shards.ts) */
+  v: typeof SHARD_LINE_VERSION
   /** 全片自增的序号:recall 与折叠占位符按它取回原文 */
   seq: number
   at: string
@@ -74,17 +75,16 @@ export function pauseTool(pause: Pause): string {
   return 'ask_user'
 }
 
-/** 解析事件行;半截的最后一行(崩溃时写了一半)跳过,不让坏行毁掉前面全部记录 */
-function parseLines(text: string): ShardLine[] {
+/**
+ * 解析事件行;半截的最后一行(崩溃时写了一半)跳过,不让坏行毁掉前面全部记录。
+ * 认不出的行版本不读它,原样留在文件里并告警:读不懂不等于可以丢。
+ */
+function parseLines(text: string, file: string): ShardLine[] {
   const lines: ShardLine[] = []
   for (const line of text.split('\n')) {
-    if (!line.trim()) continue
-    try {
-      const parsed = JSON.parse(line) as ShardLine
-      if (parsed && parsed.v === 1 && typeof parsed.seq === 'number') lines.push(parsed)
-    } catch {
-      // 写了一半的那一行:跳过
-    }
+    const read = readLine(line)
+    if (read.kind === 'known') lines.push(read.row as unknown as ShardLine)
+    else if (read.kind === 'unknown') warnUnknownLine(file, read.row)
   }
   return lines
 }
@@ -92,7 +92,7 @@ function parseLines(text: string): ShardLine[] {
 /** 某一轮分片里的全部事件;还没有这个文件就是空 */
 export function readShard(home: string, round: number): ShardLine[] {
   const file = shardFile(home, round)
-  return existsSync(file) ? parseLines(readFileSync(file, 'utf8')) : []
+  return existsSync(file) ? parseLines(readFileSync(file, 'utf8'), file) : []
 }
 
 /** 这几轮的事件,按轮次从旧到新 */
@@ -116,7 +116,7 @@ function tailLines(file: string, bytes: number): ShardLine[] {
     const newline = text.indexOf('\n')
     text = newline === -1 ? '' : text.slice(newline + 1)
   }
-  return parseLines(text)
+  return parseLines(text, file)
 }
 
 /** 全片最大的事件序号:分片里的序号接着它往下走,新一轮不会与旧轮撞号 */
@@ -280,7 +280,7 @@ export class ConversationShard {
   }
 
   append(round: number, entry: { type: EventType; payload: Record<string, unknown>; view?: ConversationView | null }): ShardLine {
-    const line: ShardLine = { v: 1, seq: ++this.seq, at: new Date().toISOString(), type: entry.type, payload: { pid: process.pid, ...entry.payload }, view: entry.view ?? null }
+    const line: ShardLine = { v: SHARD_LINE_VERSION, seq: ++this.seq, at: new Date().toISOString(), type: entry.type, payload: { pid: process.pid, ...entry.payload }, view: entry.view ?? null }
     try {
       const file = shardFile(this.home, round)
       mkdirSync(dirname(file), { recursive: true })

@@ -2,7 +2,7 @@
 import { existsSync, readdirSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { capabilitySummary } from '@motionshot/capabilities'
-import { FILM_META_FILE, addFilm, cleanFilmTitle, normalizePlan, readFilmMeta, readHumanPlan, readHumanWorkspaceFields, readPlan, readWorkspaceInfo, slug, uniqueName, validName, writePlan, writeWorkspaceInfo, type PlanRow, type WorkspaceInfo, type WorkspacePlan } from '@motionshot/protocol'
+import { FILM_META_FILE, PLAN_NOTE_LOCK, PLAN_ROW_PREFIX, addFilm, cleanFilmTitle, normalizePlan, planRowLock, prunePlanLocks, readFilmMeta, readPlan, readWorkspaceInfo, slug, uniqueName, validName, writePlan, writeWorkspaceInfo, type PlanRow, type WorkspaceInfo, type WorkspacePlan } from '@motionshot/protocol'
 import type { FilmWorkspace, Stage } from '../film-workspace.js'
 import { isReferenceSrc } from '../reference.js'
 import { referenceTools } from './references.js'
@@ -96,6 +96,15 @@ function frameHazards(file: string, content: string): Array<{ line: number; text
   return out
 }
 
+/** 规划里被用户手改过的部分:总述与行的 id(锁在 series.json 的 human_locks 里,和内容一起落盘) */
+function lockedPlan(plan: WorkspacePlan): { note?: boolean; rows: string[] } {
+  const locks = plan.humanLocks ?? []
+  return {
+    ...(locks.includes(PLAN_NOTE_LOCK) ? { note: true } : {}),
+    rows: locks.filter((lock) => lock.startsWith(PLAN_ROW_PREFIX)).map((lock) => lock.slice(PLAN_ROW_PREFIX.length)),
+  }
+}
+
 export const workspaceTools: ToolDefinition[] = [
   {
     name: 'get_workspace',
@@ -111,9 +120,9 @@ export const workspaceTools: ToolDefinition[] = [
           scope: 'workspace',
           workspace: overview,
           /** 用户在工作台手改过的字段:不要覆盖 */
-          humanFields: readHumanWorkspaceFields(workspace.home),
+          humanFields: readWorkspaceInfo(workspace.home)?.humanLocks ?? [],
           /** 用户在工作台手改过的规划:总述与行的 id,不要覆盖 */
-          humanPlan: readHumanPlan(workspace.home),
+          humanPlan: lockedPlan(readPlan(workspace.home)),
           ...(overview && overview.films.length === 0 ? { note: '这个工作区还没有片子:先把工作区层的信息聊清楚,用户说要做了再用 create_film 开一部。' } : {}),
           capabilities: capabilitySummary(ctx.capabilities),
         })
@@ -454,7 +463,8 @@ export const workspaceTools: ToolDefinition[] = [
       const dir = ctx.scope === 'workspace' ? ctx.workspace.home : dirname(ctx.workspace.home)
       const info = readWorkspaceInfo(dir)
       if (!info) return fail('这个片子不在一个工作区里,没有工作区层信息可写')
-      const human = new Set(readHumanWorkspaceFields(dir))
+      // 锁和值在同一个文件里:覆盖了被锁的字段(force)就把锁摘掉,一次原子写落盘
+      const locks = new Set(info.humanLocks ?? [])
       const next: WorkspaceInfo = { ...info }
       const written: string[] = []
       const skipped: Array<{ field: string; reason: string }> = []
@@ -462,24 +472,27 @@ export const workspaceTools: ToolDefinition[] = [
         if (typeof args[field] !== 'string') continue
         const value = (args[field] as string).trim()
         if (!value) continue
-        if (human.has(field) && args.force !== true) {
+        if (locks.has(field) && args.force !== true) {
           skipped.push({ field, reason: '用户在工作台改过这一项' })
           continue
         }
         next[field] = value
+        locks.delete(field)
         written.push(field)
       }
       if (Array.isArray(args.goals)) {
         const goals = (args.goals as unknown[]).filter((goal): goal is string => typeof goal === 'string' && goal.trim() !== '').map((goal) => goal.trim())
         if (goals.length > 0) {
-          if (human.has('goals') && args.force !== true) skipped.push({ field: 'goals', reason: '用户在工作台改过这一项' })
+          if (locks.has('goals') && args.force !== true) skipped.push({ field: 'goals', reason: '用户在工作台改过这一项' })
           else {
             next.goals = goals
+            locks.delete('goals')
             written.push('goals')
           }
         }
       }
       if (written.length === 0) return done({ written, skipped, workspace: next, ...(skipped.length === 0 ? { note: '没有给出可写的字段' } : {}) })
+      next.humanLocks = [...locks]
       writeWorkspaceInfo(dir, next)
       return done({ written, skipped, workspace: next })
     },
@@ -610,7 +623,8 @@ const updatePlanTool: ToolDefinition = {
     if (ctx.scope !== 'workspace') return fail('规划只能在工作区层改;在片子的对话里只读它(get_workspace 的 workspace.plan)')
     const dir = ctx.workspace.home
     const before = readPlan(dir)
-    const human = readHumanPlan(dir)
+    // 锁和内容在同一个文件里:覆盖了被锁的行或总述(force)就把锁摘掉,一次原子写落盘
+    const locks = new Set(before.humanLocks ?? [])
     const force = args.force === true
     const note = typeof args.note === 'string' ? args.note.trim() : undefined
     if (args.films === undefined && (note === undefined || note === '')) return done({ plan: before, note: '没有给出可写的字段' })
@@ -625,21 +639,21 @@ const updatePlanTool: ToolDefinition = {
         return fail(error)
       }
       const existing = new Map(before.films.map((row) => [row.id, row]))
-      const humanRows = new Set(human.rows)
       const next: PlanRow[] = []
       for (const row of asked.films) {
         const old = existing.get(row.id)
-        if (old && humanRows.has(row.id) && !force) {
+        if (old && locks.has(planRowLock(row.id)) && !force) {
           next.push(old)
           if (JSON.stringify(old) !== JSON.stringify(row)) skipped.push({ row: row.id, reason: '用户在工作台改过这一行' })
           continue
         }
         next.push(row)
+        locks.delete(planRowLock(row.id))
       }
-      // 手改过的行删不掉:agent 漏掉的按它在原规划里的位置插回去
+      // 手改过的行删不掉:agent 漏掉的按它在原规划里的位置插回去;force 时随它删
       const placed = new Set(next.map((row) => row.id))
       for (const [index, row] of before.films.entries()) {
-        if (!humanRows.has(row.id) || placed.has(row.id)) continue
+        if (force || !locks.has(planRowLock(row.id)) || placed.has(row.id)) continue
         let at = 0
         for (let cursor = index - 1; cursor >= 0; cursor--) {
           const pos = next.findIndex((item) => item.id === before.films[cursor]!.id)
@@ -656,10 +670,14 @@ const updatePlanTool: ToolDefinition = {
     }
     let nextNote = before.note
     if (note !== undefined && note !== '') {
-      if (human.note === true && !force) skipped.push({ row: 'note', reason: '用户在工作台改过总述' })
-      else nextNote = note
+      if (locks.has(PLAN_NOTE_LOCK) && !force) skipped.push({ row: 'note', reason: '用户在工作台改过总述' })
+      else {
+        nextNote = note
+        locks.delete(PLAN_NOTE_LOCK)
+      }
     }
-    const plan: WorkspacePlan = { ...(nextNote ? { note: nextNote } : {}), films }
+    // 行没了,锁也不留
+    const plan: WorkspacePlan = { ...(nextNote ? { note: nextNote } : {}), films, humanLocks: prunePlanLocks([...locks], films) }
     writePlan(dir, plan)
     return done({ plan, ...(skipped.length > 0 ? { skipped } : {}), ...(kept.length > 0 ? { kept } : {}) })
   },

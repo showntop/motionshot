@@ -13,13 +13,9 @@ import { STATE_DIR } from './paths.js'
 import { createFilm, writeFileInProject } from './project.js'
 
 export const WORKSPACE_FILE = `${STATE_DIR}/workspace.json`
-/** 用户在工作台手改过的工作区层字段 */
-export const WORKSPACE_HUMAN_FILE = `${STATE_DIR}/workspace-human.json`
 export const FILM_META_FILE = `${STATE_DIR}/film.json`
 /** 工作区层的整体规划:打算做哪些片子、每部表达什么 */
 export const WORKSPACE_PLAN_FILE = `${STATE_DIR}/series.json`
-/** 用户在工作台手改过的规划:总述与行的 id */
-export const PLAN_HUMAN_FILE = `${STATE_DIR}/plan-human.json`
 /** 片子里开变体、fork 案例时不复制的东西 */
 const SKIP_DIRS = new Set(['.openfilm', STATE_DIR, '.git', 'node_modules', 'assets'])
 const SKIP_FILE = /\.(mp4|mov|webm|tmp-\d+)$/
@@ -46,6 +42,8 @@ export interface WorkspaceInfo {
   /** 封面图文件名,存在工作区根 */
   cover?: string
   createdAt: string
+  /** 用户在工作台手改过的字段:agent 的 update_workspace 不覆盖它们。锁和值在同一次原子写里落盘(文件里写作 human_locks) */
+  humanLocks?: string[]
 }
 
 export interface FilmMeta {
@@ -84,12 +82,8 @@ export interface WorkspacePlan {
   /** 总述:这份规划怎么来的、要注意什么 */
   note?: string
   films: PlanRow[]
-}
-
-/** 用户在工作台手改过的规划部分:agent 的 update_plan 不覆盖它们 */
-export interface PlanHuman {
-  note?: boolean
-  rows: string[]
+  /** 用户在工作台手改过的部分:总述是 note,行是 row:<id>;agent 的 update_plan 不覆盖它们(文件里写作 human_locks) */
+  humanLocks?: string[]
 }
 
 export interface FilmEntry {
@@ -130,6 +124,23 @@ function readJson<T>(path: string, fallback: T): T {
   } catch {
     return fallback
   }
+}
+
+/** 规划里的锁:总述是 note,某一行的锁是 row:<id> */
+export const PLAN_NOTE_LOCK = 'note'
+export const PLAN_ROW_PREFIX = 'row:'
+export const planRowLock = (id: string): string => `${PLAN_ROW_PREFIX}${id}`
+
+/** 行已经不在规划里,它的锁也不留 */
+export function prunePlanLocks(locks: string[], films: PlanRow[]): string[] {
+  const alive = new Set(films.map((row) => row.id))
+  return locks.filter((lock) => !lock.startsWith(PLAN_ROW_PREFIX) || alive.has(lock.slice(PLAN_ROW_PREFIX.length)))
+}
+
+/** 文件里的 human_locks:是字符串数组才算数,去重;空的就当没有 */
+function locksOf(raw: unknown): string[] | undefined {
+  const list = Array.isArray(raw) ? raw.filter((item): item is string => typeof item === 'string' && item !== '') : []
+  return list.length > 0 ? [...new Set(list)] : undefined
 }
 
 const hasWorkspaceFile = (workspaceDir: string): boolean => existsSync(join(workspaceDir, WORKSPACE_FILE))
@@ -191,21 +202,10 @@ export function workspaceOf(filmDir: string): WorkspaceEntry | null {
 
 export function readWorkspaceInfo(workspaceDir: string): WorkspaceInfo | null {
   const path = join(workspaceDir, WORKSPACE_FILE)
-  return existsSync(path) ? readJson<WorkspaceInfo>(path, { name: basename(workspaceDir), createdAt: '' }) : null
-}
-
-/** 用户在工作台手改过的工作区层字段:agent 的 update_workspace 不覆盖它们 */
-export function readHumanWorkspaceFields(workspaceDir: string): string[] {
-  return readJson<string[]>(join(workspaceDir, WORKSPACE_HUMAN_FILE), [])
-}
-
-export function markHumanWorkspaceFields(workspaceDir: string, fields: string[]): void {
-  const file = join(workspaceDir, WORKSPACE_HUMAN_FILE)
-  mkdirSync(dirname(file), { recursive: true })
-  const next = [...new Set([...readHumanWorkspaceFields(workspaceDir), ...fields])]
-  const temp = `${file}.tmp-${process.pid}`
-  writeFileSync(temp, `${JSON.stringify(next, null, 2)}\n`)
-  renameSync(temp, file)
+  if (!existsSync(path)) return null
+  const { human_locks: raw, ...info } = readJson<WorkspaceInfo & { human_locks?: unknown }>(path, { name: basename(workspaceDir), createdAt: '' })
+  const humanLocks = locksOf(raw)
+  return { ...info, ...(humanLocks ? { humanLocks } : {}) }
 }
 
 const PLAN_ID = /^[a-z0-9][a-z0-9-]{0,63}$/
@@ -215,7 +215,7 @@ const PLAN_ID = /^[a-z0-9][a-z0-9-]{0,63}$/
  * strict 时行 id 重复直接报错(写的时候用);读的时候不 strict,重复的行只留第一条。
  */
 function toPlan(input: unknown, strict: boolean): WorkspacePlan {
-  const source = (input ?? {}) as { note?: unknown; films?: unknown }
+  const source = (input ?? {}) as { note?: unknown; films?: unknown; human_locks?: unknown }
   const note = typeof source.note === 'string' ? source.note.trim() : ''
   const rows = Array.isArray(source.films) ? (source.films as unknown[]).map((item) => (item ?? {}) as Record<string, unknown>) : []
   const explicit = new Set<string>()
@@ -252,7 +252,8 @@ function toPlan(input: unknown, strict: boolean): WorkspacePlan {
       ...(Number.isFinite(seconds) && seconds > 0 ? { seconds: Math.round(seconds) } : {}),
     })
   }
-  return { ...(note ? { note } : {}), films }
+  const humanLocks = locksOf(source.human_locks)
+  return { ...(note ? { note } : {}), films, ...(humanLocks ? { humanLocks } : {}) }
 }
 
 /** 把一份规划整理成能落盘的形状;行 id 重复会报错 */
@@ -271,41 +272,23 @@ export function readPlan(workspaceDir: string): WorkspacePlan {
   }
 }
 
+/** 规划与锁在同一次原子写里落盘:锁跟着内容走,不存在两份文件对不上的中间态 */
 export function writePlan(workspaceDir: string, plan: WorkspacePlan): void {
   mkdirSync(dirname(join(workspaceDir, WORKSPACE_PLAN_FILE)), { recursive: true })
   const target = join(workspaceDir, WORKSPACE_PLAN_FILE)
+  const { humanLocks, ...rest } = plan
   const temp = `${target}.tmp-${process.pid}`
-  writeFileSync(temp, `${JSON.stringify(plan, null, 2)}\n`)
+  writeFileSync(temp, `${JSON.stringify({ ...rest, ...(humanLocks?.length ? { human_locks: humanLocks } : {}) }, null, 2)}\n`)
   renameSync(temp, target)
 }
 
-/** 用户在工作台手改过的规划:总述与行的 id */
-export function readHumanPlan(workspaceDir: string): PlanHuman {
-  const raw = readJson<{ note?: unknown; rows?: unknown }>(join(workspaceDir, PLAN_HUMAN_FILE), {})
-  return {
-    ...(raw.note === true ? { note: true } : {}),
-    rows: Array.isArray(raw.rows) ? raw.rows.filter((id): id is string => typeof id === 'string') : [],
-  }
-}
-
-export function markHumanPlan(workspaceDir: string, human: { note?: boolean; rows?: string[] }): void {
-  const file = join(workspaceDir, PLAN_HUMAN_FILE)
-  mkdirSync(dirname(file), { recursive: true })
-  const before = readHumanPlan(workspaceDir)
-  const next: PlanHuman = {
-    ...(before.note === true || human.note === true ? { note: true } : {}),
-    rows: [...new Set([...before.rows, ...(human.rows ?? [])])],
-  }
-  const temp = `${file}.tmp-${process.pid}`
-  writeFileSync(temp, `${JSON.stringify(next, null, 2)}\n`)
-  renameSync(temp, file)
-}
-
+/** 工作区约束与锁在同一次原子写里落盘 */
 export function writeWorkspaceInfo(workspaceDir: string, info: WorkspaceInfo): void {
   mkdirSync(dirname(join(workspaceDir, WORKSPACE_FILE)), { recursive: true })
   const target = join(workspaceDir, WORKSPACE_FILE)
+  const { humanLocks, ...rest } = info
   const temp = `${target}.tmp-${process.pid}`
-  writeFileSync(temp, `${JSON.stringify(info, null, 2)}\n`)
+  writeFileSync(temp, `${JSON.stringify({ ...rest, ...(humanLocks?.length ? { human_locks: humanLocks } : {}) }, null, 2)}\n`)
   renameSync(temp, target)
 }
 

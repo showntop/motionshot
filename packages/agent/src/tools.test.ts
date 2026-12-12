@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createAudioRegistry, createCapabilities, type AudioSource, type Capabilities } from '@motionshot/capabilities'
-import { addFilm, createWorkspace, libraryRoot, markHumanPlan, markHumanWorkspaceFields, readFilmMeta, readHumanWorkspaceFields, readPlan, readProject, readWorkspaceInfo, writeFilm, type FilmDoc } from '@motionshot/protocol'
+import { FILM_FILE, addFilm, createWorkspace, libraryRoot, readFilmMeta, readPlan, readProject, readWorkspaceInfo, serializeFilm, writeFilm, writePlan, writeWorkspaceInfo, type FilmDoc } from '@motionshot/protocol'
 import { defaultOut, filmKey } from '@motionshot/render'
 import { ffmpegPath } from '@motionshot/review'
 import { filmRecord, humanDecisions, libraryStore, openDatabase, openSqlite, workspaceRecord, type HumanDecisions } from '@motionshot/store'
@@ -994,8 +994,8 @@ describe('片子文件', () => {
       expect(readWorkspaceInfo(join(root, 'brand'))).toMatchObject({ background: '频道做给独立开发者', intent: '拉新', goals: ['3 秒内说清'], audience: '独立开发者' })
       // 开工时读得到
       expect((await inBrand('get_workspace')).result.workspace).toMatchObject({ background: '频道做给独立开发者', intent: '拉新' })
-      // 用户在工作台改过受众:agent 不再覆盖
-      markHumanWorkspaceFields(join(root, 'brand'), ['audience'])
+      // 用户在工作台改过受众:agent 不再覆盖(锁在 workspace.json 的 human_locks 里)
+      writeWorkspaceInfo(join(root, 'brand'), { ...readWorkspaceInfo(join(root, 'brand'))!, humanLocks: ['audience'] })
       const blocked = await inBrand('update_workspace', { audience: '改成别人', intent: '换意图' })
       expect(blocked.result).toMatchObject({ written: ['intent'], skipped: [{ field: 'audience', reason: '用户在工作台改过这一项' }] })
       expect(readWorkspaceInfo(join(root, 'brand'))?.audience).toBe('独立开发者')
@@ -1481,6 +1481,58 @@ describe('剪辑单与门禁', () => {
     expect(read.project.film.tracks[0]!.clips[0]!.overrides).toEqual([{ at: '#title', text: '用户改的标题' }])
   })
 
+  it('手改补丁按时间合并:比 agent 上一次写新就盖回去;更旧时文件里这一格没人动过才盖', async () => {
+    await run('write_file', { file: 'shots/one.html', content: PAGE })
+    const overridesOf = (id: string) => readProject(dir).project.film.tracks.flatMap((track) => track.clips).find((clip) => clip.id === id)!.overrides
+
+    // 第一轮:agent 写了 film.html
+    openRound()
+    await run('put_film', { film: film() })
+    closeRound()
+    // 用户在工作台手改:补丁比 agent 上一次写新,盖回去
+    human.setOverrides('shot-one', [{ at: '#title', text: '界面里改的标题' }])
+    openRound()
+    await run('put_film', { film: film() })
+    closeRound()
+    expect(overridesOf('shot-one')).toEqual([{ at: '#title', text: '界面里改的标题' }])
+
+    // 再一轮:补丁已经比 agent 上一次写旧了,但文件里这一格还是它的值(没人动过)→ 照样盖回去,agent 覆盖不掉
+    openRound()
+    await run('put_film', { film: film() })
+    closeRound()
+    expect(overridesOf('shot-one')).toEqual([{ at: '#title', text: '界面里改的标题' }])
+  })
+
+  it('手改补丁按时间合并:用户后来直接在 film.html 里改了同一格,旧补丁不再盖回去', async () => {
+    await run('write_file', { file: 'shots/one.html', content: PAGE })
+    await run('write_file', { file: 'shots/two.html', content: PAGE })
+    const overridesOf = (id: string) => readProject(dir).project.film.tracks.flatMap((track) => track.clips).find((clip) => clip.id === id)!.overrides
+
+    human.setOverrides('shot-one', [{ at: '#title', text: '界面里改的标题' }])
+    openRound()
+    await run('put_film', { film: film() })
+    closeRound()
+    expect(overridesOf('shot-one')).toEqual([{ at: '#title', text: '界面里改的标题' }])
+
+    // 用户自己在编辑器里把同一格改成了新值:人写的,不记变更集
+    const edited = readProject(dir).project.film
+    edited.tracks[0]!.clips[0]!.overrides = [{ at: '#title', text: '编辑器里改的标题' }]
+    workspace.writeHuman(FILM_FILE, serializeFilm(edited))
+
+    // 下一轮 agent 只动别的片段:这一格保持用户在编辑器里的新值,旧补丁不复活
+    openRound()
+    const patched = await run('patch_film', { upsert: [{ id: 'shot-two', kind: 'page', src: 'shots/two.html', at: 4, start: 0, end: 4, shot: 'two' }] })
+    closeRound()
+    expect(patched.result.ok, JSON.stringify(patched.result)).toBe(true)
+    expect(overridesOf('shot-one')).toEqual([{ at: '#title', text: '编辑器里改的标题' }])
+
+    // agent 整份重写(片段上没写手改):旧补丁同样不盖回去
+    openRound()
+    await run('put_film', { film: film() })
+    closeRound()
+    expect(overridesOf('shot-one')).toEqual([])
+  })
+
   it('决策日志只追加', async () => {
     await run('log_decision', { category: 'style', subject: '全片', choice: 'keynote' })
     await run('log_decision', { category: 'style', subject: '全片', choice: 'paper' })
@@ -1920,18 +1972,22 @@ describe('工作区层的对话', () => {
     const written = await wsRun('update_workspace', { background: '频道做给独立开发者', goals: ['拉新', ' '] })
     expect(written.result.written).toEqual(['background', 'goals'])
     expect(readWorkspaceInfo(wsDir)).toMatchObject({ background: '频道做给独立开发者', goals: ['拉新'] })
-    markHumanWorkspaceFields(wsDir, ['audience'])
+    writeWorkspaceInfo(wsDir, { ...readWorkspaceInfo(wsDir)!, humanLocks: ['audience'] })
     const blocked = await wsRun('update_workspace', { audience: '别人', intent: '预热' })
     expect(blocked.result).toMatchObject({ written: ['intent'], skipped: [{ field: 'audience', reason: '用户在工作台改过这一项' }] })
-    expect(readHumanWorkspaceFields(wsDir)).toEqual(['audience'])
+    expect(readWorkspaceInfo(wsDir)?.humanLocks).toEqual(['audience'])
+    // force 覆盖之后锁摘掉:这一项从此跟着 agent 走
+    await wsRun('update_workspace', { audience: '别人', force: true })
+    expect(readWorkspaceInfo(wsDir)).toMatchObject({ audience: '别人' })
+    expect(readWorkspaceInfo(wsDir)?.humanLocks).toBeUndefined()
   })
 
   it('update_plan 写回整体规划:手改过的行不覆盖也删不掉,force 才覆盖;片子层不能改', async () => {
     const wrote = await wsRun('update_plan', { note: '先做前三部', films: [{ id: 'p-01', title: '开场', say: '为什么做这件事', seconds: 60 }, { id: 'p-02', title: '核心概念', say: '代码即画面' }] })
     expect(wrote.result.plan).toMatchObject({ note: '先做前三部', films: [{ id: 'p-01', title: '开场', say: '为什么做这件事', seconds: 60 }, { id: 'p-02', title: '核心概念', say: '代码即画面' }] })
     expect((await wsRun('get_workspace')).result.workspace).toMatchObject({ plan: { films: [{ id: 'p-01' }, { id: 'p-02' }] } })
-    // 用户在工作台改过第二行:agent 改不动
-    markHumanPlan(wsDir, { rows: ['p-02'] })
+    // 用户在工作台改过第二行:agent 改不动(锁在 series.json 的 human_locks 里)
+    writePlan(wsDir, { ...readPlan(wsDir), humanLocks: ['row:p-02'] })
     const blocked = await wsRun('update_plan', { films: [{ id: 'p-01', title: '开场', say: '换个说法' }, { id: 'p-02', title: '核心概念', say: 'agent 想改' }] })
     expect(blocked.result.skipped).toEqual([{ row: 'p-02', reason: '用户在工作台改过这一行' }])
     expect(readPlan(wsDir).films).toMatchObject([{ say: '换个说法' }, { say: '代码即画面' }])
@@ -1939,9 +1995,10 @@ describe('工作区层的对话', () => {
     const dropped = await wsRun('update_plan', { films: [{ id: 'p-03', title: '结尾' }] })
     expect(dropped.result.kept).toEqual(['p-02'])
     expect(readPlan(wsDir).films.map((row) => row.id)).toEqual(['p-02', 'p-03'])
-    // force 才覆盖
+    // force 才覆盖;覆盖之后那一行的锁摘掉
     await wsRun('update_plan', { films: [{ id: 'p-02', title: '核心概念', say: '按我说的改' }], force: true })
     expect(readPlan(wsDir).films[0]).toMatchObject({ say: '按我说的改' })
+    expect(readPlan(wsDir).humanLocks).toBeUndefined()
     // 规划只在工作区层改
     const asFilm = await executeTool('update_plan', { films: [] }, { ...wsCtx(), scope: 'film' }, workspaceScopeTools)
     expect(asFilm.result.ok).toBe(false)
