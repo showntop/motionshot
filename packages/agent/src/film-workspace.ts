@@ -579,9 +579,13 @@ export class FilmWorkspace {
   /** 片子里的图片(留存的静帧与海报):相对路径,新的在前 */
   images(): Array<{ ref: string; mtimeMs: number }> {
     const found: Array<{ ref: string; mtimeMs: number }> = []
+    // 每个文件只 stat 一次:列表页要把几十部片子的静帧都过一遍,多一次系统调用就是多一倍时间
     const add = (ref: string): void => {
-      const full = join(this.dir, ref)
-      if (existsSync(full)) found.push({ ref, mtimeMs: statSync(full).mtimeMs })
+      try {
+        found.push({ ref, mtimeMs: statSync(join(this.dir, ref)).mtimeMs })
+      } catch {
+        // 列出来之后被删掉的:不算这部片子的图片
+      }
     }
     const stills = join(this.stateDir, 'stills')
     if (existsSync(stills)) for (const name of readdirSync(stills)) add(`${STATE_DIR}/stills/${name}`)

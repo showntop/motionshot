@@ -3,7 +3,7 @@
 // 系统注入的消息、挂起、交付与异常。对话从事件流重建;发给模型的压缩视图是派生品,不是事实源。
 // conversation.json 只是从这里投影出来的缓存,给对话框和模型上下文快速读取。
 import { createHash } from 'node:crypto'
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { stripStateMessages } from './context.js'
 import { localImageMessage, userImageMessage, type LLMMessage } from './llm.js'
@@ -65,6 +65,53 @@ function parseEvents(text: string): TraceEvent[] {
 export function readTrace(home: string): TraceEvent[] {
   const file = join(home, TRACE_FILE)
   return existsSync(file) ? parseEvents(readFileSync(file, 'utf8')) : []
+}
+
+/**
+ * 决定挂起状态的事件:pause 置位,其余清空。取值与 `rebuild` 逐条对应,
+ * 改一处必须改另一处——`readPending` 只看尾部,靠的就是这张表。
+ */
+const DECISIVE_EVENTS: ReadonlySet<TraceEvent['type']> = new Set(['pause', 'response', 'tool', 'images', 'request', 'answer', 'done', 'error', 'undo', 'reset'])
+
+/** 只读尾部时一次最多读多少字节:决定性事件几乎总是最后一行,64 KiB 足够覆盖一条超长工具回执之外的常见情况 */
+const TAIL_BYTES = 64 * 1024
+
+/** 文件末尾的完整事件行;第一行可能被截断,丢掉 */
+function tailEvents(file: string, bytes: number): TraceEvent[] {
+  const size = statSync(file).size
+  const from = Math.max(0, size - bytes)
+  const buffer = Buffer.alloc(size - from)
+  const handle = openSync(file, 'r')
+  try {
+    readSync(handle, buffer, 0, buffer.length, from)
+  } finally {
+    closeSync(handle)
+  }
+  let text = buffer.toString('utf8')
+  if (from > 0) {
+    const newline = text.indexOf('\n')
+    text = newline === -1 ? '' : text.slice(newline + 1)
+  }
+  return parseEvents(text)
+}
+
+/**
+ * 正等用户答复的问题:只读 trace 尾部,不重放整条事件流。
+ * 挂起由**最后一条**决定性事件决定,而它一定在当前文件里(归档只搬旧轮次),
+ * 所以从末尾往回找到第一条决定性事件就够了;尾部一段里一条都没有时(文件很小或全是注入/用量)
+ * 退回全量重放,结论与 `rebuild` 完全一致。
+ */
+export function readPending(home: string): TraceState['pending'] {
+  const file = join(home, TRACE_FILE)
+  if (existsSync(file)) {
+    const tail = tailEvents(file, TAIL_BYTES)
+    for (let index = tail.length - 1; index >= 0; index--) {
+      const event = tail[index]!
+      if (!DECISIVE_EVENTS.has(event.type)) continue
+      return event.type === 'pause' ? { id: String(event.toolCallId ?? ''), pause: (event.pause ?? {}) as Record<string, unknown> } : null
+    }
+  }
+  return rebuild(readFullTrace(home)).pending
 }
 
 /**

@@ -7,7 +7,7 @@ import { spawn } from 'node:child_process'
 import { copyFileSync, createReadStream, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { dirname, extname, join, resolve } from 'node:path'
-import { Agent, FilmWorkspace, TraceLog, audioSources, fillOpenClips, llmFromEnv, readConversation, readFullTrace, referenceNote, replayConversation, runChapters, storeReferences, toolNote, undoWithoutAgent, workspaceScopeTools, workspaceSystemPrompt, type AgentEvent, type AgentOutcome, type ConversationItem, type LLM, type LLMMessage, type Pause, type RoundUsage, type StoredReference } from '@motionshot/agent'
+import { Agent, FilmWorkspace, audioSources, fillOpenClips, llmFromEnv, readConversation, readFullTrace, readPending, referenceNote, replayConversation, runChapters, storeReferences, toolNote, undoWithoutAgent, workspaceScopeTools, workspaceSystemPrompt, type AgentEvent, type AgentOutcome, type ConversationItem, type LLM, type LLMMessage, type Pause, type RoundUsage, type StoredReference } from '@motionshot/agent'
 import { capabilitySummary, createCapabilities, selectTts, type Capabilities } from '@motionshot/capabilities'
 import { lemoPackInfo, listReferences, type ReferenceOptions } from '@motionshot/guides'
 import { filmKey, pruneSegmentCache, renderFilmSmart, renderStills } from '@motionshot/render'
@@ -178,6 +178,12 @@ interface Viewer {
 }
 
 interface Session {
+  key: string
+  /**
+   * 构造 agent 要重放整条 trace,首屏与列表不该付这个钱:会话先建着,agent 等真的要发消息时再造。
+   * 没有配模型时返回 null。
+   */
+  makeAgent: () => Agent | null
   agent: Agent | null
   workspace: FilmWorkspace
   busy: boolean
@@ -335,18 +341,37 @@ export interface ChatItem {
 
 const clipsOf = (doc: FilmDoc | null): Clip[] => (doc?.tracks ?? []).flatMap((track) => track.clips)
 
+/** 文件状态指纹:大小与修改时间;内容没变就可以复用上一份解析结果 */
+const statKey = (file: string): string => {
+  try {
+    const stat = statSync(file)
+    return `${stat.size}:${stat.mtimeMs}`
+  } catch {
+    return '-'
+  }
+}
+
 /**
  * 只解析剪辑单本身,不读页面也不做校验:列表与缩略图只需要「有哪些片段」,
  * 全量校验(读每个页面、比对契约)留给真正要看片子的时候。
+ * 结果按文件状态缓存:首页要把几十部片子的 film.html 都解析一遍,这是首屏最大的一笔开销。
+ * 调用方只读不改,所以缓存的是同一个对象。
  */
+const filmDocCache = new Map<string, { key: string; doc: FilmDoc | null }>()
 function readFilmDoc(dir: string): FilmDoc | null {
   const file = join(dir, FILM_FILE)
   if (!existsSync(file)) return null
+  const key = statKey(file)
+  const cached = filmDocCache.get(file)
+  if (cached && cached.key === key) return cached.doc
+  let doc: FilmDoc | null = null
   try {
-    return parseFilm(readFileSync(file, 'utf8')).doc
+    doc = parseFilm(readFileSync(file, 'utf8')).doc
   } catch {
-    return null
+    doc = null
   }
+  filmDocCache.set(file, { key, doc })
+  return doc
 }
 
 /**
@@ -490,8 +515,39 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
   const recordUsage = usageLogger(root)
   const web = join(import.meta.dirname, '..', 'web')
   const sessions = new Map<string, Session>()
+  /**
+   * 淘汰会话不能丢的进程内状态:托管开关与每轮用量累计。
+   * 会话本身可以随时按磁盘重建,这两样不行,所以单独留着。
+   */
+  const sticky = new Map<string, { autopilot: boolean; usage: UsageView | null }>()
+  /** 同时保留的会话数;超出时按最久未用淘汰空闲的 */
+  const MAX_SESSIONS = 32
   /** 参考图在调 ffmpeg 转码期间防重入，避免并发请求在 session.busy 置位前踩掉参考视频 */
   const preparing = new WeakSet<Session>()
+  /** 没人看着、也没有一轮在跑的会话:可以随时丢掉,下次按磁盘重建 */
+  const isIdle = (session: Session): boolean => !session.busy && !session.directing && session.viewers.size === 0 && session.emit === null && !preparing.has(session)
+  const remember = (session: Session): void => {
+    sticky.set(session.key, { autopilot: session.autopilot, usage: session.usage })
+  }
+  /** 会话表按最近使用排序:取用时挪到队尾,超限时从队头淘汰 */
+  const touch = (key: string, session: Session): Session => {
+    sessions.delete(key)
+    sessions.set(key, session)
+    return session
+  }
+  const evictSessions = (): void => {
+    for (const [key, session] of sessions) {
+      if (sessions.size <= MAX_SESSIONS) break
+      if (!isIdle(session)) continue
+      remember(session)
+      sessions.delete(key)
+    }
+  }
+  /** 会话里的 agent:第一次真要用时才造 */
+  const agentOf = (session: Session): Agent | null => {
+    session.agent ??= session.makeAgent()
+    return session.agent
+  }
   // 模型与能力是"现在生效的":在设置里改了就换新的(见 /api/settings)
   let llm: LLM | null = options.llm ?? null
   // 模型列表问一次接口就缓存一分钟:切换模型、清设置时作废
@@ -502,23 +558,44 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
   /** 每部片子一个会话:同一个 FilmWorkspace 实例,草稿状态才对得上 */
   const sessionOf = (ws: string, film: string): Session | null => {
     const entry = findFilm(root, ws, film)
-    if (!entry) return null
+    return entry ? sessionFor(ws, film, entry.dir) : null
+  }
+
+  /** 调用方已经知道片子目录时走这里:`findFilm` 每次都要整扫一遍全库,列表里不能这么用 */
+  const sessionFor = (ws: string, film: string, dir: string): Session => {
     const key = `${ws}/${film}`
     const existing = sessions.get(key)
-    if (existing) return existing
-    const workspace = new FilmWorkspace(entry.dir)
-    const session: Session = { agent: null, workspace, busy: false, directing: false, directNote: null, roundBefore: 0, events: [], seq: 0, viewers: new Set(), emit: null, autopilot: false, usage: null }
-    if (llm) {
-      session.agent = new Agent({
-        llm,
-        capabilities,
-        workspace,
-        references: { casesDir, ...(options.references ?? {}) },
-        ...(options.maxSteps ? { maxSteps: options.maxSteps } : {}),
-        onEvent: (event) => session.emit?.(decorate(ws, film, workspace)(event)),
-      })
+    if (existing) return touch(key, existing)
+    const workspace = new FilmWorkspace(dir)
+    const kept = sticky.get(key)
+    const session: Session = {
+      key,
+      makeAgent: () =>
+        llm
+          ? new Agent({
+              llm,
+              capabilities,
+              workspace,
+              references: { casesDir, ...(options.references ?? {}) },
+              ...(options.maxSteps ? { maxSteps: options.maxSteps } : {}),
+              onEvent: (event) => session.emit?.(decorate(ws, film, workspace)(event)),
+            })
+          : null,
+      agent: null,
+      workspace,
+      busy: false,
+      directing: false,
+      directNote: null,
+      roundBefore: 0,
+      events: [],
+      seq: 0,
+      viewers: new Set(),
+      emit: null,
+      autopilot: kept?.autopilot ?? false,
+      usage: kept?.usage ?? null,
     }
     sessions.set(key, session)
+    evictSessions()
     return session
   }
 
@@ -531,32 +608,49 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
     if (!entry) return null
     const key = `workspace:${workspace}`
     const existing = sessions.get(key)
-    if (existing) return existing
+    if (existing) return touch(key, existing)
     const space = new FilmWorkspace(entry.dir)
-    const session: Session = { agent: null, workspace: space, busy: false, directing: false, directNote: null, roundBefore: 0, events: [], seq: 0, viewers: new Set(), emit: null, autopilot: false, usage: null }
-    if (llm) {
-      session.agent = new Agent({
-        llm,
-        capabilities,
-        workspace: space,
-        references: { casesDir, ...(options.references ?? {}) },
-        ...(options.maxSteps ? { maxSteps: options.maxSteps } : {}),
-        scope: 'workspace',
-        tools: workspaceScopeTools,
-        draft: false,
-        system: () => {
-          const pack = lemoPackInfo({ casesDir, ...(options.references ?? {}) })
-          return (
-            workspaceSystemPrompt({
-              references: listReferences({ casesDir, ...(options.references ?? {}), filmDir: entry.dir }, '').map(({ id, kind, title, description, source }) => ({ id, kind, title, description, source })),
-              externalStyles: pack ? { count: pack.styles, indexId: pack.indexId } : null,
-            }) + `\n\n可用能力:${JSON.stringify(capabilitySummary(capabilities))}`
-          )
-        },
-        onEvent: (event) => session.emit?.(decorate(workspace, '', space)(event)),
-      })
+    const kept = sticky.get(key)
+    const session: Session = {
+      key,
+      makeAgent: () =>
+        llm
+          ? new Agent({
+              llm,
+              capabilities,
+              workspace: space,
+              references: { casesDir, ...(options.references ?? {}) },
+              ...(options.maxSteps ? { maxSteps: options.maxSteps } : {}),
+              scope: 'workspace',
+              tools: workspaceScopeTools,
+              draft: false,
+              system: () => {
+                const pack = lemoPackInfo({ casesDir, ...(options.references ?? {}) })
+                return (
+                  workspaceSystemPrompt({
+                    references: listReferences({ casesDir, ...(options.references ?? {}), filmDir: entry.dir }, '').map(({ id, kind, title, description, source }) => ({ id, kind, title, description, source })),
+                    externalStyles: pack ? { count: pack.styles, indexId: pack.indexId } : null,
+                  }) + `\n\n可用能力:${JSON.stringify(capabilitySummary(capabilities))}`
+                )
+              },
+              onEvent: (event) => session.emit?.(decorate(workspace, '', space)(event)),
+            })
+          : null,
+      agent: null,
+      workspace: space,
+      busy: false,
+      directing: false,
+      directNote: null,
+      roundBefore: 0,
+      events: [],
+      seq: 0,
+      viewers: new Set(),
+      emit: null,
+      autopilot: kept?.autopilot ?? false,
+      usage: kept?.usage ?? null,
     }
     sessions.set(key, session)
+    evictSessions()
     return session
   }
 
@@ -613,7 +707,7 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
       name: dir.split('/').pop(),
       title: meta.label ?? dir.split('/').pop(),
       variantOf: meta.variantOf ?? null,
-      status: session.busy ? 'busy' : session.agent?.pending ? 'waiting' : workspace.inDraft ? 'draft' : existsSync(workspace.path(outName)) ? 'ready' : doc && clipsOf(doc).length > 0 ? 'cut' : 'empty',
+      status: session.busy ? 'busy' : pendingOf(workspace.home) ? 'waiting' : workspace.inDraft ? 'draft' : existsSync(workspace.path(outName)) ? 'ready' : doc && clipsOf(doc).length > 0 ? 'cut' : 'empty',
       seconds: doc ? filmDuration(doc) : null,
       thumb: thumb ? fileUrl(ws, dir.split('/').pop()!, thumb) : null,
     }
@@ -641,14 +735,6 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
    * 文件缺失、有坏行或序号有缺口才从 trace 重放(trace 是修复源);同一份文件只读一次,轮询不反复解析。
    */
   const conversationCache = new Map<string, { key: string; items: ConversationItem[] }>()
-  const statKey = (file: string): string => {
-    try {
-      const stat = statSync(file)
-      return `${stat.size}:${stat.mtimeMs}`
-    } catch {
-      return '-'
-    }
-  }
   const conversationItemsOf = (home: string, file: string): ConversationItem[] => {
     const key = statKey(file)
     const cached = conversationCache.get(file)
@@ -670,14 +756,14 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
     return [statKey(join(home, '.motionshot/trace.jsonl')), ...names.map((name) => `${name}:${statKey(join(archive, name))}`)].join('|')
   }
 
-  /** 正等用户答复的问题:挂起只有执行轨迹记着,从那里读 */
+  /** 正等用户答复的问题:挂起只有执行轨迹记着,从那里读;只看尾部,不重放整条轨迹 */
   const pendingCache = new Map<string, { key: string; pending: Pause | null }>()
   const pendingOf = (home: string): Pause | null => {
     const key = traceKey(home)
     const cached = pendingCache.get(home)
     if (cached && cached.key === key) return cached.pending
-    const restored = new TraceLog(home).state()
-    const pending: Pause | null = restored.pending ? (restored.pending.pause as unknown as Pause) : null
+    const restored = readPending(home)
+    const pending: Pause | null = restored ? (restored.pause as unknown as Pause) : null
     pendingCache.set(home, { key, pending })
     return pending
   }
@@ -774,10 +860,7 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
       voice: meta.voice ?? null,
       workspace: {
         ...workspaceView(entryWorkspace),
-        films: entryWorkspace.films.flatMap((item) => {
-          const session = sessionOf(ws, item.name)
-          return session ? [{ name: item.name, ...summaryOf(ws, item.dir, session) }] : []
-        }),
+        films: entryWorkspace.films.map((item) => ({ name: item.name, ...summaryOf(ws, item.dir, sessionFor(ws, item.name, item.dir)) })),
       },
       /** 同工作区里的其它片子:新建变体时选来源 */
       siblings: entryWorkspace.films.filter((item) => item.dir !== workspace.home).map((item) => ({ name: item.name, title: readFilmMeta(item.dir).label ?? item.name })),
@@ -855,10 +938,7 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
     const legacy = !existsSync(conversationFile) && !existsSync(join(entry.dir, '.motionshot/trace.jsonl'))
     return {
       ...workspaceView(entry),
-      films: entry.films.flatMap((item) => {
-        const filmSession = sessionOf(workspace, item.name)
-        return filmSession ? [{ name: item.name, ...summaryOf(workspace, item.dir, filmSession) }] : []
-      }),
+      films: entry.films.map((item) => ({ name: item.name, ...summaryOf(workspace, item.dir, sessionFor(workspace, item.name, item.dir)) })),
       busy: session.busy,
       llm: Boolean(llm),
       conversation: legacy ? chatOf(workspace, '', session.workspace, legacyMessages(join(entry.dir, '.motionshot/conversation.json'))) : chatOfItems(workspace, '', session.workspace, shown),
@@ -991,7 +1071,8 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
    * res 给出时:streamResponse 的连接自己收完这一轮的全部事件再关,否则立刻回一句"已开始"。
    */
   const startRound = (session: Session | null, res: ServerResponse | null, streamResponse: boolean, message: string, task: (session: Session) => Promise<AgentOutcome>, autopilot?: boolean): void => {
-    if (!session?.agent) {
+    const agent = session ? agentOf(session) : null
+    if (!session || !agent) {
       if (res) json(res, 503, { error: '没有配置 LLM:只能浏览,不能创作' })
       return
     }
@@ -1001,7 +1082,8 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
     }
     // 托管开关每轮可切:这一轮开始时按界面上传来的设一次,轮内不再改
     if (autopilot !== undefined) session.autopilot = autopilot
-    session.agent.setAutopilot(session.autopilot)
+    agent.setAutopilot(session.autopilot)
+    remember(session)
     session.busy = true
     session.events = []
     // 这一轮的第一条事件是用户说的话:订阅的人(刷新回来的页面、另一个标签页)重放时对话是完整的
@@ -1017,6 +1099,7 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
         const prev = session.usage
         const total = prev ? plusUsage(prev.total, event.usage) : { ...event.usage }
         session.usage = { last: event.usage, rounds: (prev?.rounds ?? 0) + 1, total }
+        remember(session)
         publish(session, { type: 'usage', usage: event.usage, rounds: session.usage.rounds, total })
         return
       }
@@ -1028,7 +1111,7 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
       }
     }
     // 这一轮之前的最后一轮是第几轮:进行中给界面的对话只到这一轮,这一轮的进展走事件
-    const roundBefore = session.agent.currentRound
+    const roundBefore = agent.currentRound
     const running = task(session)
     session.roundBefore = roundBefore
     running
@@ -1169,10 +1252,7 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
   const library = () => ({
     workspaces: listWorkspaces(root).map((workspace) => ({
       ...workspaceView(workspace),
-      films: workspace.films.flatMap((film) => {
-        const session = sessionOf(workspace.name, film.name)
-        return session ? [summaryOf(workspace.name, film.dir, session)] : []
-      }),
+      films: workspace.films.map((film) => summaryOf(workspace.name, film.dir, sessionFor(workspace.name, film.name, film.dir))),
     })),
     llm: Boolean(llm),
     capabilities: capabilitySummary(capabilities),
@@ -1483,6 +1563,7 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
         // 先断开还开着的订阅,再删文件夹:留着的事件流会去读一个已经不在的目录
         for (const viewer of session?.viewers ?? []) viewer.res.end()
         sessions.delete(`${ws}/${film}`)
+        sticky.delete(`${ws}/${film}`)
         rmSync(entry.dir, { recursive: true, force: true })
         return json(res, 200, { ok: true })
       }
@@ -1556,9 +1637,10 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
             return json(res, 400, { error: error instanceof Error ? error.message : String(error) })
           }
           if (!message && files.length === 0) return json(res, 400, { error: '内容不能为空' })
-          if (!session.agent) return json(res, 503, { error: '没有配置 LLM:只能浏览,不能创作' })
+          const agent = agentOf(session)
+          if (!agent) return json(res, 503, { error: '没有配置 LLM:只能浏览,不能创作' })
           if (session.busy || preparing.has(session)) return json(res, 409, { error: '这部片子正有一轮在进行,请等它结束' })
-          if (session.agent.pending && files.length > 0) return json(res, 400, { error: '先回答当前的问题,参考等下一句再附' })
+          if (agent.pending && files.length > 0) return json(res, 400, { error: '先回答当前的问题,参考等下一句再附' })
           let attached: StoredReference[] = []
           if (files.length > 0) {
             preparing.add(session)
@@ -1648,6 +1730,7 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
           session.directing = true
           session.directNote = null
           if (typeof body.autopilot === 'boolean') session.autopilot = body.autopilot
+          remember(session)
           void runChapters({
             filmDir: session.workspace.home,
             llm,
@@ -1694,7 +1777,8 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
         if (action === 'undo') {
           // 草稿没合并:对话以落盘的为准;已合并的一轮:文件和对话一起回到之前。
           // 没有活跃 agent 时也要把回滚点记进 trace,不然从事件流重建会把撤掉的那一轮找回来
-          const undone = session.agent ? session.agent.undo() : undoWithoutAgent(session.workspace)
+          const agent = agentOf(session)
+          const undone = agent ? agent.undo() : undoWithoutAgent(session.workspace)
           if (!undone) return json(res, 404, { error: '没有可撤销的一轮' })
           return json(res, 200, { ok: true, undone, state: stateOf(ws, film) })
         }
