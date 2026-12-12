@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -8,6 +8,7 @@ import { filmRecord, humanDecisions, libraryStore, openDatabase, openSqlite, typ
 import { Agent } from './agent.js'
 import { ScriptedLLM, toolCall, type LLMMessage } from './llm.js'
 import { FilmWorkspace } from './film-workspace.js'
+import { readShard } from './conversation.js'
 
 const FILM = `<!doctype html><html><head><meta charset="utf-8">
 <meta name="viewport" content="width=640, height=360"></head><body>
@@ -500,5 +501,50 @@ describe('状态文件跟着变更集走', () => {
     closeRound(id)
     workspace.undoLastRound()
     expect(workspace.approved('look')).toBe(true)
+  })
+})
+
+describe('保留策略', () => {
+  /** 给某一轮写一份分片:用户问一句、模型答一句、收尾 */
+  const writeShard = (round: number): void => {
+    mkdirSync(join(dir, '.state/conversation'), { recursive: true })
+    const lines = [
+      { v: 1, seq: round * 10, at: '2026-01-01T00:00:00.000Z', type: 'user', payload: {}, view: { kind: 'user', text: `第 ${round} 轮` } },
+      { v: 1, seq: round * 10 + 1, at: '2026-01-01T00:00:00.000Z', type: 'response', payload: {}, view: null },
+      { v: 1, seq: round * 10 + 2, at: '2026-01-01T00:00:00.000Z', type: 'done', payload: {}, view: { kind: 'agent', text: '好了', status: 'done' } },
+    ]
+    writeFileSync(join(dir, `.state/conversation/${String(round).padStart(4, '0')}.jsonl`), `${lines.map((line) => JSON.stringify(line)).join('\n')}\n`)
+  }
+
+  it('早于最近几轮的分片压成首末两行;还可能被撤销的改前内容留着', () => {
+    const first = openRound()
+    workspace.write('shots/one.html', PAGE.replace('2', '3'))
+    closeRound(first)
+    const second = openRound()
+    workspace.write('shots/two.html', PAGE)
+    closeRound(second)
+    for (const round of [1, 2]) writeShard(round)
+
+    expect(workspace.applyRetention({ keepRounds: 1 })).toMatchObject({ shards: [1] })
+    expect(readShard(dir, 1).map((event) => event.type)).toEqual(['user', 'done'])
+    expect(readShard(dir, 2)).toHaveLength(3)
+    // 两轮的变更集都还在:改前内容留着,两轮都撤得回去
+    expect(readdirSync(join(dir, '.state/objects'))).toHaveLength(1)
+    expect(workspace.undoLastRound()).toEqual({ round: 2, restored: 1, kept: [] })
+    expect(workspace.undoLastRound()).toEqual({ round: 1, restored: 1, kept: [] })
+    expect(text('shots/one.html')).toBe(PAGE)
+    expect(existsSync(join(dir, 'shots/two.html'))).toBe(false)
+  })
+
+  it('每轮收尾顺手做保留策略:旧轮的分片压成首末两行,这一轮的完整过程留着', async () => {
+    const agent = loop([final('改好了')])
+    process.env.MOTIONSHOT_CONVERSATION_KEEP_ROUNDS = '1'
+    try {
+      expect(await agent.send('返修')).toEqual({ status: 'done', text: '改好了' })
+    } finally {
+      delete process.env.MOTIONSHOT_CONVERSATION_KEEP_ROUNDS
+    }
+    expect(readShard(dir, 1).map((event) => event.type)).toEqual(['user', 'done'])
+    expect(readShard(dir, 2).length).toBeGreaterThan(2)
   })
 })

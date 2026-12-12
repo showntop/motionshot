@@ -1786,6 +1786,8 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
           // 用户在这一轮里手改过的文件保留。对话按库里的行重读,撤掉的那一轮不再出现
           const undone = session.workspace.undoLastRound()
           if (!undone) return json(res, 404, { error: '没有可撤销的一轮' })
+          // 这一轮的变更集销掉了:顺手做一次保留策略,没人再要的改前内容与旧轮分片清掉
+          session.workspace.applyRetention()
           session.agent?.reload()
           return json(res, 200, { ok: true, undone, state: stateOf(ws, film) })
         }

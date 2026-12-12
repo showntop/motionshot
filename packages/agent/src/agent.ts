@@ -322,6 +322,8 @@ export class Agent {
     this.workspace.record.commitRound(this.roundId, this.roundTotal)
     this.workspace.endChanges()
     this.roundId = null
+    // 收尾顺手做保留策略:旧轮的分片压成首末两行,没人引用的改前内容删掉
+    this.workspace.applyRetention()
   }
 
   /** 对话历史(只读):模型侧的完整消息序列 */
@@ -360,6 +362,8 @@ export class Agent {
       if (row.status !== 'voided') this.workspace.record.abandonRound(row.id)
     }
     this.load()
+    // 变更集都作废了:改前内容没人要了,分片也都成了没人读的旧轮
+    this.workspace.applyRetention()
   }
 
   private get context(): ToolContext {

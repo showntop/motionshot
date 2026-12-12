@@ -43,5 +43,10 @@ export function journalStore(driver: SqlDriver): JournalStore {
   ORDER BY c.round`,
         [filmId],
       ),
+
+    referencedHashes: (filmId) =>
+      driver
+        .all<{ hash: string }>('SELECT DISTINCT before_hash AS "hash" FROM journal WHERE film_id = ? AND before_hash IS NOT NULL ORDER BY before_hash', [filmId])
+        .map((row) => row.hash),
   }
 }

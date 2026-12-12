@@ -9,10 +9,12 @@
 //   credits.json     第三方素材与许可
 //   objects/         变更集引用的改前内容,按 sha256 命名
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, rmdirSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, rmdirSync, statSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
 import { FILM_FILE, STATE_DIR, createFilm, readProject, serializeFilm, type CheckpointDecision, type Issue, type Override } from '@motionshot/protocol'
 import type { JournalRow, LibraryRecord, RenderFailure } from '@motionshot/store'
+import { writeAtomic } from './files.js'
+import { compactShards, pruneObjects } from './retention.js'
 
 const OBJECTS_DIR = `${STATE_DIR}/objects`
 /** 联系表的调用键前缀:镜头 id → 关键帧,记在库里的素材索引中 */
@@ -88,14 +90,6 @@ const SOURCE_EXTENSIONS = /\.(html|js|css|md|txt|json|vtt|srt|wav|mp3|ogg|png|jp
  * 工具落的素材不在其中:旁白与配乐是 mp3/vtt/wav,图片视频是 png/jpg/mp4,库与字体在 assets/lib 与 assets/fonts。
  */
 const AUTHORED_ASSET_EXTENSIONS = /\.(html?|m?js|css|json|svg|txt|md)$/i
-
-/** 先写临时文件再改名:读到一半的文件不会出现 */
-function writeAtomic(target: string, bytes: Uint8Array): void {
-  mkdirSync(dirname(target), { recursive: true })
-  const temp = `${target}.tmp-${process.pid}`
-  writeFileSync(temp, bytes)
-  renameSync(temp, target)
-}
 
 /** 内容的 hash:变更集与对象库按它认内容(完整的 sha256,不做截断) */
 function hashOf(bytes: Uint8Array): string {
@@ -314,6 +308,22 @@ export class FilmWorkspace {
   createdInRound(rel: string): boolean {
     if (this.roundId === null) return false
     return this.record.changesOf(this.roundId).some((change) => change.path === rel && change.beforeHash === null)
+  }
+
+  /**
+   * 保留策略:早于最近几轮的分片压成首末两行,没有任何变更集引用的改前内容删掉。
+   * 每轮收尾与撤销之后调用,长期做下去不无限增长;做不成不影响这一轮,下次收尾再试。
+   */
+  applyRetention(options: { keepRounds?: number } = {}): { shards: number[]; objects: string[] } {
+    const alive = this.record
+      .rounds()
+      .filter((row) => row.status !== 'voided')
+      .map((row) => row.round)
+    try {
+      return { shards: compactShards(this.home, alive, options), objects: pruneObjects(this.home, this.record.referencedObjects()) }
+    } catch {
+      return { shards: [], objects: [] }
+    }
   }
 
   /** 状态文件;写了标记但还没有这个文件时返回缺省值 */

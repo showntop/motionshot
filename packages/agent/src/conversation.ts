@@ -4,15 +4,16 @@
 // 库里的 conversation 表是状态的权威(哪一轮还活着、用量多少、哪一轮被撤销了);分片是内容的权威。
 // 撤销不改文件:库里的那一轮标成 voided,读的时候不读它。
 import { createHash } from 'node:crypto'
-import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, statSync, writeFileSync } from 'node:fs'
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { STATE_DIR } from '@motionshot/protocol'
 import { shrinkArgs } from './context.js'
 import { localImageMessage, userImageMessage, type LLMMessage } from './llm.js'
+import { CONVERSATION_DIR, shardFile, shardRounds } from './shards.js'
 import { toolNote, type Pause } from './tools/index.js'
 import type { RoundUsage } from './agent.js'
 
-export const CONVERSATION_DIR = `${STATE_DIR}/conversation`
+export { CONVERSATION_DIR, shardFile, shardRounds } from './shards.js'
+
 /** 系统提示按内容寻址存一次,事件里只留 hash:完整又不会每步重复几 KB */
 const PROMPT_DIR = `${CONVERSATION_DIR}/prompts`
 
@@ -73,10 +74,6 @@ export function pauseTool(pause: Pause): string {
   return 'ask_user'
 }
 
-export function shardFile(home: string, round: number): string {
-  return join(home, CONVERSATION_DIR, `${String(round).padStart(4, '0')}.jsonl`)
-}
-
 /** 解析事件行;半截的最后一行(崩溃时写了一半)跳过,不让坏行毁掉前面全部记录 */
 function parseLines(text: string): ShardLine[] {
   const lines: ShardLine[] = []
@@ -101,16 +98,6 @@ export function readShard(home: string, round: number): ShardLine[] {
 /** 这几轮的事件,按轮次从旧到新 */
 export function readRounds(home: string, rounds: number[]): ShardEvent[] {
   return rounds.flatMap((round) => readShard(home, round).map((line) => ({ ...line, round })))
-}
-
-/** 目录里现存的轮次(文件名的数字),从旧到新 */
-export function shardRounds(home: string): number[] {
-  const dir = join(home, CONVERSATION_DIR)
-  if (!existsSync(dir)) return []
-  return readdirSync(dir)
-    .filter((name) => /^\d+\.jsonl$/.test(name))
-    .map((name) => Number(name.slice(0, -'.jsonl'.length)))
-    .sort((a, b) => a - b)
 }
 
 /** 文件末尾的完整事件行;第一行可能被截断,丢掉 */

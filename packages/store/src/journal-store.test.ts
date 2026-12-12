@@ -71,6 +71,32 @@ describe('变更集', () => {
     library.deleteFilm(film.id)
     expect(journal.entries(round.id)).toEqual([])
   })
+
+  it('还在引用的改前内容去重列出,只算这部片子;销掉或作废之后不再引用', () => {
+    const { driver, conversations, journal, library, workspace, film } = setup()
+    const record = filmRecord(driver, film.id)
+    const round = conversations.begin({ filmId: film.id })
+    const first = journal.record({ filmId: film.id, conversationId: round.id, path: 'a', beforeHash: 'h1', afterHash: 'h2' })
+    // 同一个改前内容被两次改动引用:只算一个
+    journal.record({ filmId: film.id, conversationId: round.id, path: 'b', beforeHash: 'h1', afterHash: 'h3' })
+    // 这一轮新建的文件没有改前内容
+    journal.record({ filmId: film.id, conversationId: round.id, path: 'c', beforeHash: null, afterHash: 'h4' })
+    // 另一部片子的变更集不算进来
+    const other = library.createFilm({ workspaceId: workspace.id, slug: 'teaser' })
+    const otherRound = conversations.begin({ filmId: other.id })
+    journal.record({ filmId: other.id, conversationId: otherRound.id, path: 'a', beforeHash: 'other', afterHash: 'x' })
+    expect(journal.referencedHashes(film.id)).toEqual(['h1'])
+    expect(record.referencedObjects()).toEqual(['h1'])
+
+    // 销掉一条,另一条还在引用它
+    journal.resolve(first.id)
+    expect(record.referencedObjects()).toEqual(['h1'])
+    // 整轮作废:没人引用了
+    journal.discard(round.id)
+    expect(record.referencedObjects()).toEqual([])
+    // 工作区层的记录没有变更集
+    expect(workspaceRecord(driver, workspace.id).referencedObjects()).toEqual([])
+  })
 })
 
 describe('记录上的撤销', () => {

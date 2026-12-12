@@ -91,6 +91,8 @@ export interface JournalStore {
   discard(conversationId: string): void
   /** 标成了撤销却还留着变更的轮次:文件没回滚完,下次打开片子时接着做 */
   pendingRollbacks(filmId: string): Array<{ conversationId: string; round: number }>
+  /** 这部片子的变更集还在引用的改前内容(去重):objects/ 里其余的文件没人要了 */
+  referencedHashes(filmId: string): string[]
 }
 
 /** 素材与联系表索引 */

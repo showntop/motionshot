@@ -43,6 +43,8 @@ export interface LibraryRecord {
   abandonRound(id: string): ConversationRow
   /** 标成了撤销却还留着变更的轮次:文件没回滚完,下次打开片子时接着做 */
   pendingRollbacks(): Array<{ conversationId: string; round: number }>
+  /** 变更集还在引用的改前内容(去重):objects/ 的保留策略按它算 */
+  referencedObjects(): string[]
   /** 素材索引:调用键 → 片子里的文件(同一句话、同一音色不重复合成);联系表用 shot:<镜头 id> */
   findAsset(callKey: string): AssetRow | null
   /** 记下这次调用的产物:同一个调用键下次直接用它 */
@@ -110,6 +112,7 @@ export function filmRecord(driver: SqlDriver, filmId: string): LibraryRecord {
         return round
       }),
     pendingRollbacks: () => journal.pendingRollbacks(filmId),
+    referencedObjects: () => journal.referencedHashes(filmId),
     findAsset: (callKey) => assets.find(filmId, callKey),
     rememberAsset: (input) => assets.remember({ filmId, ...input }),
     touchAsset: (id) => assets.touch(id),
@@ -151,6 +154,7 @@ export function workspaceRecord(driver: SqlDriver, workspaceId: string): Library
     undoRound: (id) => ({ round: conversations.void(id), changes: [] }),
     abandonRound: (id) => conversations.void(id),
     pendingRollbacks: () => [],
+    referencedObjects: () => [],
     findAsset: () => null,
     rememberAsset: () => filmOnly('素材索引'),
     touchAsset: () => filmOnly('素材索引'),
