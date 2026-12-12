@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, s
 import { cpus } from 'node:os'
 import { join, relative, resolve, sep } from 'node:path'
 import { ffmpegPath, normalizeLoudness, type LoudnessFix } from '@motionshot/review'
-import { filmDuration, parseFilm, type Clip, type FilmDoc } from '@motionshot/protocol'
+import { filmDuration, parseFilm, STATE_DIR, type Clip, type FilmDoc } from '@motionshot/protocol'
 import { defaultOut, renderFilm, type RenderOptions, type RenderResult } from './render.js'
 
 /** 段的算法变了就换键 */
@@ -124,12 +124,12 @@ export function segmentKey(filmDir: string, film: FilmDoc, segment: SegmentRange
   return hash.digest('hex').slice(0, 24)
 }
 
-const cacheDirOf = (filmDir: string): string => join(filmDir, '.motionshot', 'cache', 'render')
+const cacheDirOf = (filmDir: string): string => join(filmDir, STATE_DIR, 'cache', 'render')
 
 /** 无损拼接(参数一致,直接拷贝流);失败时给出 ffmpeg 的报错尾部 */
 async function concat(files: string[], out: string): Promise<void> {
-  mkdirSync(join(out, '..', '.motionshot', 'cache'), { recursive: true })
-  const list = join(out, '..', '.motionshot', 'cache', 'concat.txt')
+  mkdirSync(join(out, '..', STATE_DIR, 'cache'), { recursive: true })
+  const list = join(out, '..', STATE_DIR, 'cache', 'concat.txt')
   writeFileSync(list, files.map((file) => `file '${file.split(sep).join('/')}'`).join('\n'))
   const temp = `${out}.concat-${process.pid}.mp4`
   const result = await new Promise<{ code: number; err: string }>((done) => {

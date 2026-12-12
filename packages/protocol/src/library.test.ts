@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { readProject } from './project.js'
+import { LIBRARY_DIR, libraryRoot } from './paths.js'
 import { addFilm, createWorkspace, findFilm, listWorkspaces, workspaceOf, markHumanPlan, normalizePlan, readFilmMeta, readHumanPlan, readPlan, renameFilm, validName, writePlan } from './library.js'
 
 const FILM = `<!doctype html><html><head><meta charset="utf-8">
@@ -11,12 +12,16 @@ const FILM = `<!doctype html><html><head><meta charset="utf-8">
 </body></html>`
 const PAGE = '<script>window.film = { duration: 2, ready: Promise.resolve(), frame(t) {} };</script>'
 
+/** 用户给的库根目录;库在它之下的 .motionshot/ */
+let base = ''
+/** 库根:下面这些函数收的就是它 */
 let root = ''
 beforeEach(() => {
-  root = mkdtempSync(join(tmpdir(), 'motionshot-library-'))
+  base = mkdtempSync(join(tmpdir(), 'motionshot-library-'))
+  root = libraryRoot(base)
 })
 afterEach(() => {
-  rmSync(root, { recursive: true, force: true })
+  rmSync(base, { recursive: true, force: true })
 })
 
 function makeFilm(dir: string): void {
@@ -28,6 +33,11 @@ function makeFilm(dir: string): void {
 const inode = (path: string): number => statSync(path).ino
 
 describe('库:工作区与片子的两级结构', () => {
+  it('库在用户给的目录之下的 .motionshot/', () => {
+    expect(root).toBe(join(base, LIBRARY_DIR))
+    expect(libraryRoot(join(base, 'films'))).toBe(join(base, 'films', LIBRARY_DIR))
+  })
+
   it('列出两级工作区,忽略无关文件夹', () => {
     createWorkspace(root, 'brand', { title: '品牌片', description: '一份描述' })
     makeFilm(join(root, 'brand', 'intro'))
@@ -59,7 +69,7 @@ describe('库:工作区与片子的两级结构', () => {
   it('建工作区时写入工作区层信息;片子记下自己的需求;重名与非法定名字被拒绝', () => {
     const workspace = createWorkspace(root, 'brand', { title: 'Brand X', description: '描述', intent: '发布前预热', goals: ['拉新'], audience: '老用户', platform: '竖屏 9:16', style: '暗色科技' })
     expect(workspace.name).toBe('brand')
-    expect(JSON.parse(readFileSync(join(workspace.dir, '.motionshot/workspace.json'), 'utf8'))).toMatchObject({
+    expect(JSON.parse(readFileSync(join(workspace.dir, '.state/workspace.json'), 'utf8'))).toMatchObject({
       name: 'brand', title: 'Brand X', description: '描述', intent: '发布前预热', goals: ['拉新'], audience: '老用户', platform: '竖屏 9:16', style: '暗色科技',
     })
     const film = addFilm(root, 'brand', 'intro', { brief: '做一支 20 秒预告' })
@@ -91,17 +101,17 @@ describe('库:工作区与片子的两级结构', () => {
     writeFileSync(join(source.dir, 'treatment.md'), '# 策划')
     mkdirSync(join(source.dir, 'assets'), { recursive: true })
     mkdirSync(join(source.dir, 'assets/lib/gsap'), { recursive: true })
-    mkdirSync(join(source.dir, '.motionshot/cache/render'), { recursive: true })
+    mkdirSync(join(source.dir, '.state/cache/render'), { recursive: true })
     writeFileSync(join(source.dir, 'assets/a.wav'), 'wav')
     writeFileSync(join(source.dir, 'assets/lib/gsap/gsap.min.js'), 'js')
-    writeFileSync(join(source.dir, '.motionshot/cache/render/k.mp4'), 'segment')
+    writeFileSync(join(source.dir, '.state/cache/render/k.mp4'), 'segment')
     writeFileSync(join(source.dir, 'out.mp4'), 'film')
     const variant = addFilm(root, 'brand', 'vertical', { variantOf: 'intro', label: '竖版' })
     expect(readFileSync(join(variant.dir, 'treatment.md'), 'utf8')).toBe('# 策划')
     expect(readFileSync(join(variant.dir, 'shots/one.html'), 'utf8')).toBe(PAGE)
     expect(inode(join(variant.dir, 'assets/a.wav'))).toBe(inode(join(source.dir, 'assets/a.wav')))
     expect(inode(join(variant.dir, 'assets/lib/gsap/gsap.min.js'))).toBe(inode(join(source.dir, 'assets/lib/gsap/gsap.min.js')))
-    expect(inode(join(variant.dir, '.motionshot/cache/render/k.mp4'))).toBe(inode(join(source.dir, '.motionshot/cache/render/k.mp4')))
+    expect(inode(join(variant.dir, '.state/cache/render/k.mp4'))).toBe(inode(join(source.dir, '.state/cache/render/k.mp4')))
     // 成片、对话不带走
     expect(existsSync(join(variant.dir, 'out.mp4'))).toBe(false)
     expect(readFilmMeta(variant.dir)).toMatchObject({ variantOf: 'intro', label: '竖版' })
@@ -132,7 +142,7 @@ describe('库:工作区与片子的两级结构', () => {
     expect(() => normalizePlan({ films: [{ id: 'a' }, { id: 'a' }] })).toThrow(/重复/)
     writePlan(workspace.dir, plan)
     expect(readPlan(workspace.dir)).toEqual(plan)
-    expect(existsSync(join(workspace.dir, '.motionshot/series.json'))).toBe(true)
+    expect(existsSync(join(workspace.dir, '.state/series.json'))).toBe(true)
     expect(readHumanPlan(workspace.dir)).toEqual({ rows: [] })
     markHumanPlan(workspace.dir, { rows: ['p-07'] })
     markHumanPlan(workspace.dir, { note: true, rows: ['p-07', 'p-01'] })

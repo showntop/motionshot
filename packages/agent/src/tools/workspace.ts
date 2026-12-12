@@ -301,7 +301,7 @@ export const workspaceTools: ToolDefinition[] = [
   {
     name: 'write_file',
     description:
-      '写一个片子内文本文件(小写路径):镜头页面、timeline.js、treatment.md、credits.md、build.sh 等。写坏会使片子不合规的内容被拒绝并回退,issues 说明原因。film.html 与 .motionshot/ 等隐藏路径不能写:剪辑单用 put_film,状态由工具和用户维护。assets/ 下可以写文本素材(svg、json、css、txt 等;二进制素材仍走 generate_voice / get_media / make_music / make_sfx),但要同时给 credit 登记来源与许可;工具生成的素材不能覆盖,你自己写过的(登记为自制)可以直接改。assets/lib 与 assets/fonts 由 use_lib / use_font 维护。',
+      '写一个片子内文本文件(小写路径):镜头页面、timeline.js、treatment.md、credits.md、build.sh 等。写坏会使片子不合规的内容被拒绝并回退,issues 说明原因。film.html 与 .state/ 等隐藏路径不能写:剪辑单用 put_film,状态由工具和用户维护。assets/ 下可以写文本素材(svg、json、css、txt 等;二进制素材仍走 generate_voice / get_media / make_music / make_sfx),但要同时给 credit 登记来源与许可;工具生成的素材不能覆盖,你自己写过的(登记为自制)可以直接改。assets/lib 与 assets/fonts 由 use_lib / use_font 维护。',
     parameters: schema({
       file: str('相对片子根的小写路径'),
       content: str('全文内容'),
@@ -369,7 +369,7 @@ export const workspaceTools: ToolDefinition[] = [
   {
     name: 'delete_file',
     description:
-      '删掉一个片子内的文件:写错或多余的页面、多余的成片、渲坏的样片、自己写错的文本素材。只能删这一轮草稿里的东西;已经交付给用户的成片、工具落的素材(字体、库、生成的音频与图片)、film.html、.motionshot/ 等状态目录都删不了,会说明原因。删完片子可能不合规(剪辑单还引用着它):把剪辑单里对应的片段一起删掉或改掉。',
+      '删掉一个片子内的文件:写错或多余的页面、多余的成片、渲坏的样片、自己写错的文本素材。只能删这一轮草稿里的东西;已经交付给用户的成片、工具落的素材(字体、库、生成的音频与图片)、film.html、.state/ 等状态目录都删不了,会说明原因。删完片子可能不合规(剪辑单还引用着它):把剪辑单里对应的片段一起删掉或改掉。',
     parameters: schema({ file: str('相对片子根的路径') }, ['file']),
     async run(args, ctx) {
       const { workspace } = ctx
@@ -601,7 +601,7 @@ export const createFilmTool: ToolDefinition = {
 const updatePlanTool: ToolDefinition = {
   name: 'update_plan',
   description:
-    '把工作区层的整体规划写回 .motionshot/series.json:打算做哪些片子、每部表达什么(say)、预计多长,行的顺序就是制作顺序。它只是参考,不与任何片子绑定;开片子时用 create_film 把某一行的要点展开成本片的主题与叙事。films 给出时整份替换。用户在工作台手改过的行与总述不覆盖(列在 skipped 里),手改过的行也删不掉(列在 kept 里),除非传 force=true。空串不清空:清空是用户的操作。',
+    '把工作区层的整体规划写回 .state/series.json:打算做哪些片子、每部表达什么(say)、预计多长,行的顺序就是制作顺序。它只是参考,不与任何片子绑定;开片子时用 create_film 把某一行的要点展开成本片的主题与叙事。films 给出时整份替换。用户在工作台手改过的行与总述不覆盖(列在 skipped 里),手改过的行也删不掉(列在 kept 里),除非传 force=true。空串不清空:清空是用户的操作。',
   parameters: schema({
     note: str('总述:这份规划怎么来的、要注意什么;可空'),
     films: { type: 'array', items: { type: 'object' }, description: '整份规划的行,按制作顺序:每行 { id, title, say, seconds };id 用小写字母、数字、连字符,不给就按顺序补' },

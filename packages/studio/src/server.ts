@@ -1,6 +1,6 @@
 // @motionshot/studio — 工作台。零构建:Node HTTP + 三份静态文件(index.html / styles.css / app.js)。
 // 结构是两级的:工作区(简报、风格、共享素材)下面有多部片子,每部片子就是一个 OpenFilm 项目文件夹。
-// 状态全部从磁盘派生(film.html 与 .motionshot/),不做内存里的第二份真相;
+// 状态全部从磁盘派生(film.html 与 .state/),不做内存里的第二份真相;
 // 工作台只是 agent 的一个前端:它不替 agent 做创作决定。
 import { createHash } from 'node:crypto'
 import { spawn } from 'node:child_process'
@@ -15,11 +15,12 @@ import { SETTING_GROUPS, SETTING_KEYS, SettingsError, formatEnvValue, settingsVi
 import { usageLogger } from './usage.js'
 import { ffmpegPath, grabFrame, probe, review } from '@motionshot/review'
 import {
-  FILM_FILE, addFilm, cleanFilmTitle, clipLength, createWorkspace, filmDuration, findFilm, forkCase, isCapabilityQuestion, isChitchat, isPureDirective, listCases, listWorkspaces, markHumanPlan, markHumanWorkspaceFields, normalizePlan, parseFilm, readCase, readFilmMeta, readHumanWorkspaceFields, readPlan, readProject, readWorkspaceInfo, slug, uniqueName, validName, writeFilm, writeFilmMeta, writePlan, writeWorkspaceInfo,
+  FILM_FILE, STATE_DIR, addFilm, cleanFilmTitle, clipLength, createWorkspace, filmDuration, findFilm, forkCase, isCapabilityQuestion, isChitchat, isPureDirective, libraryRoot, listCases, listWorkspaces, markHumanPlan, markHumanWorkspaceFields, normalizePlan, parseFilm, readCase, readFilmMeta, readHumanWorkspaceFields, readPlan, readProject, readWorkspaceInfo, slug, uniqueName, validName, writeFilm, writeFilmMeta, writePlan, writeWorkspaceInfo,
   type Clip, type FilmDoc, type Override, type WorkspaceEntry, type WorkspaceInfo, type WorkspacePlan,
 } from '@motionshot/protocol'
 
 export interface StudioOptions {
+  /** 用户给的库根目录(缺省 ./films);库在它的 .motionshot/ 之下 */
   rootDir: string
   host?: string
   port?: number
@@ -61,9 +62,9 @@ const MIME: Record<string, string> = {
   '.json': 'application/json',
   '.md': 'text/markdown; charset=utf-8',
 }
-const STILLS = '.motionshot/stills'
+const STILLS = `${STATE_DIR}/stills`
 /** 时间线缩略图(片段画面、波形):按内容缓存,不进静帧相册 */
-const THUMBS = '.motionshot/cache/thumbs'
+const THUMBS = `${STATE_DIR}/cache/thumbs`
 const ASSET_FILE = /^[a-z0-9][a-z0-9.-]*\.(png|jpe?g|webp|gif|svg|mp4|webm|mov|mp3|wav|ogg|vtt|srt)$/
 
 /** 这一句附上的参考。格式不对就抛错,由调用方回 400 */
@@ -508,7 +509,7 @@ function isPlaceholderFilmLabel(label: string | undefined): boolean {
 }
 
 export async function startStudioServer(options: StudioOptions): Promise<Studio> {
-  const root = resolve(options.rootDir)
+  const root = libraryRoot(options.rootDir)
   const casesDir = resolve(options.casesDir ?? join(import.meta.dirname, '..', '..', '..', 'cases'))
   const maxBody = options.maxBodyBytes ?? MAX_BODY_BYTES
   mkdirSync(root, { recursive: true })
@@ -751,9 +752,9 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
 
   /** 执行轨迹变了没有:当前文件与归档一起看,读出来的结果按它缓存 */
   const traceKey = (home: string): string => {
-    const archive = join(home, '.motionshot/trace/archive')
+    const archive = join(home, `${STATE_DIR}/trace/archive`)
     const names = existsSync(archive) ? readdirSync(archive).sort() : []
-    return [statKey(join(home, '.motionshot/trace.jsonl')), ...names.map((name) => `${name}:${statKey(join(archive, name))}`)].join('|')
+    return [statKey(join(home, `${STATE_DIR}/trace.jsonl`)), ...names.map((name) => `${name}:${statKey(join(archive, name))}`)].join('|')
   }
 
   /** 正等用户答复的问题:挂起只有执行轨迹记着,从那里读;只看尾部,不重放整条轨迹 */
@@ -839,11 +840,11 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
     const savedAt = files.length ? Math.max(...files.map((file) => file.mtimeMs)) : null
     const agent = session.agent
     // 对话读人侧日志;一轮进行中只给这一轮之前的(这一轮的进展走事件,免得重复)
-    const conversationFile = join(dir, '.motionshot/conversation.jsonl')
+    const conversationFile = join(dir, `${STATE_DIR}/conversation.jsonl`)
     const items = conversationItemsOf(workspace.home, conversationFile)
     const shown = session.busy ? items.filter((item) => item.round <= session.roundBefore) : items
     const pending = agent?.pending?.pause ?? pendingOf(workspace.home)
-    const legacy = !existsSync(conversationFile) && !existsSync(join(workspace.home, '.motionshot/trace.jsonl'))
+    const legacy = !existsSync(conversationFile) && !existsSync(join(workspace.home, `${STATE_DIR}/trace.jsonl`))
     const delivered = outExists && !failed && (read?.issues ?? []).every((issue) => issue.level !== 'error')
     const meta = readFilmMeta(workspace.home)
     const images = workspace.images()
@@ -920,7 +921,7 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
         /** 没写起止(#t=)的片段:按整段素材播,时长要量素材才知道,整片时长因此算不出来 */
         openClips: openClipsOf(read?.project.film ?? null),
       },
-      conversation: legacy ? chatOf(ws, film, workspace, legacyMessages(join(dir, '.motionshot/conversation.json'))) : chatOfItems(ws, film, workspace, shown),
+      conversation: legacy ? chatOf(ws, film, workspace, legacyMessages(join(dir, `${STATE_DIR}/conversation.json`))) : chatOfItems(ws, film, workspace, shown),
     }
   }
 
@@ -931,17 +932,17 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
     if (!session || !entry) return null
     const agent = session.agent
     // 对话读人侧日志;一轮进行中只给这一轮之前的
-    const conversationFile = join(entry.dir, '.motionshot/conversation.jsonl')
+    const conversationFile = join(entry.dir, `${STATE_DIR}/conversation.jsonl`)
     const items = conversationItemsOf(entry.dir, conversationFile)
     const shown = session.busy ? items.filter((item) => item.round <= session.roundBefore) : items
     const pending = agent?.pending?.pause ?? pendingOf(entry.dir)
-    const legacy = !existsSync(conversationFile) && !existsSync(join(entry.dir, '.motionshot/trace.jsonl'))
+    const legacy = !existsSync(conversationFile) && !existsSync(join(entry.dir, `${STATE_DIR}/trace.jsonl`))
     return {
       ...workspaceView(entry),
       films: entry.films.map((item) => ({ name: item.name, ...summaryOf(workspace, item.dir, sessionFor(workspace, item.name, item.dir)) })),
       busy: session.busy,
       llm: Boolean(llm),
-      conversation: legacy ? chatOf(workspace, '', session.workspace, legacyMessages(join(entry.dir, '.motionshot/conversation.json'))) : chatOfItems(workspace, '', session.workspace, shown),
+      conversation: legacy ? chatOf(workspace, '', session.workspace, legacyMessages(join(entry.dir, `${STATE_DIR}/conversation.json`))) : chatOfItems(workspace, '', session.workspace, shown),
       pending,
       autopilot: session.autopilot,
       /** 每轮的 token 用量与耗时:上一轮与累计(进程内累计);界面按轮从 trace 取,这里留作状态接口的原始值 */

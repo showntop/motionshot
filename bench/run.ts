@@ -6,7 +6,7 @@
 // 提问与门禁由脚本代答:提问回「按你的判断来」,门禁回「可以」。这不代表用户,只用来量流程是否走得通。
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
-import { addFilm, createWorkspace, filmDuration, readProject } from '@motionshot/protocol'
+import { addFilm, createWorkspace, filmDuration, libraryRoot, readProject } from '@motionshot/protocol'
 import { createAgent, type AgentEvent, type AgentOutcome } from '../packages/agent/src/agent.js'
 import { defaultOut } from '../packages/render/src/render.js'
 import { review } from '../packages/review/src/inspect.js'
@@ -124,7 +124,7 @@ async function main(): Promise<void> {
     for (const brief of briefs) console.log(`${brief.id.padEnd(26)} ${String(brief.expect.seconds).padStart(5)}s  ${brief.expect.orientation.padEnd(9)} ${brief.title}`)
     return
   }
-  const root = resolve(value('root') ?? join(here, 'runs'))
+  const root = libraryRoot(value('root') ?? join(here, 'runs'))
   const maxSteps = Number(value('max-steps') ?? 400)
   const wanted = flag('all') ? briefs : briefs.filter((brief) => brief.id === value('brief'))
   if (wanted.length === 0) throw new Error('没有选中简报:用 --list 看有哪些,或 --all')

@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createCapabilities } from '@motionshot/capabilities'
+import { libraryRoot } from '@motionshot/protocol'
 import { ScriptedLLM, toolCall, FilmWorkspace, type LLM, type LLMMessage, type LLMRequest } from '@motionshot/agent'
 import { ffmpegPath } from '@motionshot/review'
 import { SETTING_KEYS } from './settings.js'
@@ -43,19 +44,23 @@ const OPEN_CLIP_FILM = `<!doctype html><html><head><meta charset="utf-8">
 
 const fetchImpl = (async () => new Response('{}', { status: 200 })) as unknown as typeof fetch
 type Studio = Awaited<ReturnType<typeof startStudioServer>>
+/** 用户给的库根目录;库在它之下的 .motionshot/ */
+let rootDir = ''
+/** 库根:下面断言里的路径都相对它 */
 let root = ''
 let studio: Studio
 let base = ''
-const open = (options: Record<string, unknown> = {}) => startStudioServer({ rootDir: root, port: 0, capabilities: createCapabilities({ env: {}, fetchImpl }), ...options })
+const open = (options: Record<string, unknown> = {}) => startStudioServer({ rootDir, port: 0, capabilities: createCapabilities({ env: {}, fetchImpl }), ...options })
 
 beforeEach(async () => {
-  root = mkdtempSync(join(tmpdir(), 'motionshot-studio-'))
+  rootDir = mkdtempSync(join(tmpdir(), 'motionshot-studio-'))
+  root = libraryRoot(rootDir)
   studio = await open()
   base = `http://127.0.0.1:${studio.url.split(':').pop()}`
 })
 afterEach(async () => {
   await studio.close()
-  rmSync(root, { recursive: true, force: true })
+  rmSync(rootDir, { recursive: true, force: true })
 })
 
 const get = (path: string): Promise<Record<string, any>> => fetch(base + path).then((res) => res.json() as Promise<Record<string, any>>)
@@ -217,7 +222,7 @@ describe('工作台:两级库', () => {
     const patched = (await (await patch({ title: '品牌', intent: '', goals: ['拉新'], platform: '横屏 16:9' })).json()) as { workspace: Record<string, unknown> }
     expect(patched.workspace).toMatchObject({ title: '品牌', description: '一个工作区', background: '频道做给独立开发者', intent: null, goals: ['拉新'], platform: '横屏 16:9' })
     // 用户手改过的字段记下来,agent 的 update_workspace 不再覆盖
-    expect(JSON.parse(readFileSync(join(root, 'brand/.motionshot/workspace-human.json'), 'utf8'))).toEqual(['title', 'intent', 'platform', 'goals'])
+    expect(JSON.parse(readFileSync(join(root, 'brand/.state/workspace-human.json'), 'utf8'))).toEqual(['title', 'intent', 'platform', 'goals'])
     expect((await patch({})).status).toBe(200)
     expect((await fetch(`${base}/api/workspaces/nope`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: '{}' })).status).toBe(404)
     expect(await post('/api/workspaces/brand/cover', { name: 'a.txt', data: 'eA==' })).toEqual({ error: '需要图片名(带扩展名)和 base64 的 data' })
@@ -230,8 +235,8 @@ describe('工作台:两级库', () => {
   it('长片的章:状态里能看到,用户可以直接确认一章;没有模型不能按章推进', async () => {
     await post('/api/workspaces', { title: 'brand', film: true })
     await get('/api/workspaces/brand/films/main')
-    mkdirSync(join(root, 'brand/main/.motionshot'), { recursive: true })
-    writeFileSync(join(root, 'brand/main/.motionshot/chapters.json'), JSON.stringify([{ id: 'ch-01', title: '一', seconds: 120, status: 'todo' }, { id: 'ch-02', title: '二', seconds: 120, status: 'making' }]))
+    mkdirSync(join(root, 'brand/main/.state'), { recursive: true })
+    writeFileSync(join(root, 'brand/main/.state/chapters.json'), JSON.stringify([{ id: 'ch-01', title: '一', seconds: 120, status: 'todo' }, { id: 'ch-02', title: '二', seconds: 120, status: 'making' }]))
     const state = await get('/api/workspaces/brand/films/main')
     expect(state.chapters).toEqual([
       { id: 'ch-01', title: '一', seconds: 120, status: 'todo', approved: false },
@@ -312,8 +317,8 @@ describe('工作台:状态', () => {
   it('列出留存的静帧与海报,并能取到图;字幕由旁白的 vtt 并句', async () => {
     await post('/api/workspaces', { title: 'demo', film: true })
     const dir = join(root, 'demo/main')
-    mkdirSync(join(dir, '.motionshot/stills'), { recursive: true })
-    writeFileSync(join(dir, '.motionshot/stills/a.png'), 'png-a')
+    mkdirSync(join(dir, '.state/stills'), { recursive: true })
+    writeFileSync(join(dir, '.state/stills/a.png'), 'png-a')
     writeFileSync(join(dir, 'poster.png'), 'png-poster')
     mkdirSync(join(dir, 'assets'))
     writeFileSync(join(dir, 'assets/a.mp3'), 'mp3')
@@ -322,7 +327,7 @@ describe('工作台:状态', () => {
     mkdirSync(join(dir, 'shots'))
     writeFileSync(join(dir, 'shots/one.html'), PAGE)
     const state = await get('/api/workspaces/demo/films/main')
-    expect([...state.stills].sort()).toEqual(['.motionshot/stills/a.png', 'poster.png'])
+    expect([...state.stills].sort()).toEqual(['.state/stills/a.png', 'poster.png'])
     expect(state.posterUrl).toBe('/files/demo/main/poster.png')
     expect(state.cues.map((cue: { text: string }) => cue.text)).toEqual(['一条片子', '就是一个文件夹'])
     const served = await Promise.all(state.stills.map((ref: string) => fetch(`${base}/files/demo/main/${ref}`).then((res) => res.text())))
@@ -446,7 +451,7 @@ describe('工作台:对话与草稿', () => {
       const parts = user!.content as Array<{ type: string; text?: string; image_url?: { url: string } }>
       expect(parts.some((part) => part.type === 'text' && part.text?.includes('read_video'))).toBe(true)
       expect(parts.some((part) => part.image_url?.url.startsWith('data:image/png;base64,'))).toBe(true)
-      expect(existsSync(join(root, 'demo/main/.motionshot/reference/source.mp4'))).toBe(true)
+      expect(existsSync(join(root, 'demo/main/.state/reference/source.mp4'))).toBe(true)
       const state = (await (await fetch(`${talk}/api/workspaces/demo/films/main`)).json()) as { conversation: Array<{ kind: string; text?: string }> }
       expect(state.conversation[0]).toMatchObject({ kind: 'user', text: '照这个气质\n参考：cover.png、spot.mp4' })
     } finally {
@@ -456,7 +461,7 @@ describe('工作台:对话与草稿', () => {
 
   it('正在跑这一轮或没配模型时，拒掉的请求不会把现有的参考视频覆盖掉', async () => {
     await post('/api/workspaces', { title: 'demo', film: true })
-    const refDir = join(root, 'demo/main/.motionshot/reference')
+    const refDir = join(root, 'demo/main/.state/reference')
     mkdirSync(refDir, { recursive: true })
     writeFileSync(join(refDir, 'source.mp4'), 'original-ref')
     // 没配模型 -> 503，但现有参考原封不动
@@ -519,10 +524,10 @@ describe('工作台:对话与草稿', () => {
   it('没有活跃 agent 时对话从 trace 重建:被压缩视图污染过的投影不会让界面少消息', async () => {
     await post('/api/workspaces', { title: 'demo', film: true })
     const dir = join(root, 'demo/main')
-    mkdirSync(join(dir, '.motionshot'), { recursive: true })
+    mkdirSync(join(dir, '.state'), { recursive: true })
     const event = (seq: number, body: Record<string, unknown>): string => JSON.stringify({ v: 1, seq, at: '2026-01-01T00:00:00.000Z', pid: 1, round: 1, ...body })
     writeFileSync(
-      join(dir, '.motionshot/trace.jsonl'),
+      join(dir, '.state/trace.jsonl'),
       [
         event(1, { type: 'user', text: '做个短片' }),
         event(2, { type: 'request', step: 0, system: 'sha256:x', tools: [], view: { chars: 12, messages: 1, folded: 0, dropped: 0 } }),
@@ -533,7 +538,7 @@ describe('工作台:对话与草稿', () => {
       ].join('\n') + '\n',
     )
     // 投影被"发给模型的压缩视图"污染过:没有用户消息,回执是占位符
-    writeFileSync(join(dir, '.motionshot/conversation.json'), JSON.stringify({ messages: [{ role: 'tool', tool_call_id: 'w', content: '{"ok":true,"note":"较早的回执已从对话里收起,全文在 trace"}' }], pending: null }))
+    writeFileSync(join(dir, '.state/conversation.json'), JSON.stringify({ messages: [{ role: 'tool', tool_call_id: 'w', content: '{"ok":true,"note":"较早的回执已从对话里收起,全文在 trace"}' }], pending: null }))
     const state = await get('/api/workspaces/demo/films/main')
     expect(state.conversation.map((item: { kind: string }) => item.kind)).toEqual(['user', 'agent', 'agent'])
     expect(state.conversation[0].text).toBe('做个短片')
@@ -703,9 +708,9 @@ describe('工作台:对话与草稿', () => {
     expect(state.decision).toMatchObject({ structure: { id: 'plan-b', title: '方案二' } })
     expect(state.checkpoints.treatment).toMatchObject({ approved: true })
     // 关键帧按镜头记;分镜墙读这份映射
-    mkdirSync(join(root, 'demo/main/.motionshot'), { recursive: true })
-    writeFileSync(join(root, 'demo/main/.motionshot/stills.json'), JSON.stringify({ '01': '.motionshot/stills/a.png' }))
-    expect((await get('/api/workspaces/demo/films/main')).stillsByShot).toEqual({ '01': '.motionshot/stills/a.png' })
+    mkdirSync(join(root, 'demo/main/.state'), { recursive: true })
+    writeFileSync(join(root, 'demo/main/.state/stills.json'), JSON.stringify({ '01': '.state/stills/a.png' }))
+    expect((await get('/api/workspaces/demo/films/main')).stillsByShot).toEqual({ '01': '.state/stills/a.png' })
     await talking.close()
   })
 
@@ -933,8 +938,8 @@ describe('工作台:对话与草稿', () => {
     await post('/api/workspaces', { title: 'chat', film: true })
     const blank = await post('/api/workspaces/chat/films', {})
     // 老数据:片名与需求都是一句试探(旧逻辑把它当成了需求)
-    mkdirSync(join(root, 'chat', blank.name, '.motionshot'), { recursive: true })
-    writeFileSync(join(root, 'chat', blank.name, '.motionshot', 'film.json'), JSON.stringify({ label: '你能做什么', brief: '你能做什么' }))
+    mkdirSync(join(root, 'chat', blank.name, '.state'), { recursive: true })
+    writeFileSync(join(root, 'chat', blank.name, '.state', 'film.json'), JSON.stringify({ label: '你能做什么', brief: '你能做什么' }))
     const talking = await open({ llm: new ScriptedLLM([final('好')]) })
     const talk = `http://127.0.0.1:${talking.url.split(':').pop()}`
     try {
@@ -1381,11 +1386,11 @@ describe('工作台:工作区层的对话', () => {
       await talking.close()
     }
     // 工作区层的信息写回了工作区根;片子真的开出来了
-    expect(JSON.parse(readFileSync(join(root, 'brand/.motionshot/workspace.json'), 'utf8'))).toMatchObject({ background: '频道做给独立开发者', audience: '独立开发者' })
+    expect(JSON.parse(readFileSync(join(root, 'brand/.state/workspace.json'), 'utf8'))).toMatchObject({ background: '频道做给独立开发者', audience: '独立开发者' })
     expect(existsSync(join(root, 'brand/film/film.html'))).toBe(true)
     // 工作区层不开草稿;对话落在工作区目录,不在任何片子里
-    expect(existsSync(join(root, 'brand/.motionshot/conversation.jsonl'))).toBe(true)
-    expect(existsSync(join(root, 'brand/.motionshot/draft.json'))).toBe(false)
+    expect(existsSync(join(root, 'brand/.state/conversation.jsonl'))).toBe(true)
+    expect(existsSync(join(root, 'brand/.state/draft.json'))).toBe(false)
     const after = await get('/api/workspaces/brand')
     expect(after.films.map((film: { name: string }) => film.name)).toEqual(['film'])
     expect(after.conversation.length).toBeGreaterThan(0)
@@ -1409,11 +1414,11 @@ describe('工作台:整体规划', () => {
         { id: 'p-02', title: '核心概念', say: '代码即画面' },
       ],
     })
-    expect(JSON.parse(readFileSync(join(root, 'series/.motionshot/plan-human.json'), 'utf8'))).toEqual({ note: true, rows: ['p-01', 'p-02'] })
+    expect(JSON.parse(readFileSync(join(root, 'series/.state/plan-human.json'), 'utf8'))).toEqual({ note: true, rows: ['p-01', 'p-02'] })
     // 只改第二行:不再多记别的
     const again = await patch('/api/workspaces/series', { plan: { films: [{ id: 'p-01', title: '开场', say: '为什么做这件事', seconds: 60 }, { id: 'p-02', title: '核心概念', say: '代码即画面,配三个例子' }] } })
     expect(again.workspace.plan.films[1].say).toBe('代码即画面,配三个例子')
-    expect(JSON.parse(readFileSync(join(root, 'series/.motionshot/plan-human.json'), 'utf8'))).toEqual({ note: true, rows: ['p-01', 'p-02'] })
+    expect(JSON.parse(readFileSync(join(root, 'series/.state/plan-human.json'), 'utf8'))).toEqual({ note: true, rows: ['p-01', 'p-02'] })
     expect((await get('/api/workspaces/series')).plan).toEqual(again.workspace.plan)
     // 行 id 重复直接拒绝
     const bad = await patch('/api/workspaces/series', { plan: { films: [{ id: 'p-01', title: 'a' }, { id: 'p-01', title: 'b' }] } })

@@ -1,9 +1,10 @@
-// 用户附上的参考：落在片子真正的文件夹里（.motionshot/reference），不进草稿、不进共享素材。
-// 草稿复制源文件时会跳过整个 .motionshot，所以参考必须写在 home 上，read_video 才找得到。
+// 用户附上的参考：落在片子真正的文件夹里（.state/reference），不进草稿、不进共享素材。
+// 草稿复制源文件时会跳过整个 .state，所以参考必须写在 home 上，read_video 才找得到。
 import { createHash } from 'node:crypto'
 import { spawn } from 'node:child_process'
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, extname, join } from 'node:path'
+import { STATE_DIR } from '@motionshot/protocol'
 import { ffmpegPath, MAX_SHEET_BYTES, probe } from '@motionshot/review'
 
 const IMAGE_EXT = new Set(['png', 'jpg', 'jpeg', 'webp', 'gif'])
@@ -36,11 +37,11 @@ export function isReferenceSrc(src: string): boolean {
     if (part === '..') stack.pop()
     else stack.push(part)
   }
-  return stack.some((part, index) => part === '.motionshot' && stack[index + 1] === 'reference')
+  return stack.some((part, index) => part === STATE_DIR && stack[index + 1] === 'reference')
 }
 
 function referenceDir(home: string): string {
-  return join(home, '.motionshot', 'reference')
+  return join(home, STATE_DIR, 'reference')
 }
 
 /** 当前这条参考视频；没有则 null */
@@ -49,7 +50,7 @@ export function referenceVideo(home: string): { rel: string; abs: string } | nul
   if (!existsSync(dir)) return null
   const name = readdirSync(dir).find((item) => item.startsWith('source.') && VIDEO_EXT.has(extensionOf(item)))
   if (!name) return null
-  return { rel: `.motionshot/reference/${name}`, abs: join(dir, name) }
+  return { rel: `${STATE_DIR}/reference/${name}`, abs: join(dir, name) }
 }
 
 /** 写进用户消息、只给模型看的那一句 */
@@ -88,7 +89,7 @@ export async function storeReferences(home: string, files: Array<{ name: string;
   for (const image of images) {
     const ext = extensionOf(image.name)
     const hash = createHash('sha256').update(image.data).digest('hex').slice(0, 16)
-    const rel = `.motionshot/reference/images/${hash}.${ext}`
+    const rel = `${STATE_DIR}/reference/images/${hash}.${ext}`
     const abs = join(home, rel)
     mkdirSync(dirname(abs), { recursive: true })
     if (!existsSync(abs)) writeFileSync(abs, image.data)
@@ -100,7 +101,7 @@ export async function storeReferences(home: string, files: Array<{ name: string;
       if (name.startsWith('source.')) rmSync(join(dir, name), { force: true })
     }
     const ext = extensionOf(video.name)
-    const rel = `.motionshot/reference/source.${ext}`
+    const rel = `${STATE_DIR}/reference/source.${ext}`
     const abs = join(home, rel)
     writeFileSync(abs, video.data)
     stored.set(video, { kind: 'video', name: video.name, rel, abs, image: null })

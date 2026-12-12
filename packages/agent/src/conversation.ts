@@ -4,11 +4,12 @@
 // 只追加不改写:撤销是追加一条标记,读时截断。每行带 round 与来源的 trace seq,坏了好从 trace 重放。
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
+import { STATE_DIR } from '@motionshot/protocol'
 import { shrinkArgs } from './context.js'
 import { toolNote, type Pause } from './tools/index.js'
 import type { TraceEvent } from './trace.js'
 
-export const CONVERSATION_FILE = '.motionshot/conversation.jsonl'
+export const CONVERSATION_FILE = `${STATE_DIR}/conversation.jsonl`
 
 interface ConversationBase {
   v: 1

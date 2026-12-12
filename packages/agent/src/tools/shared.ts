@@ -227,7 +227,7 @@ export function readText(path: string): string | null {
 
 /**
  * 片子里的全部文件(相对路径,含 assets/ 下的素材):给模型查路径用。
- * 隐藏目录(.motionshot/ 等状态目录)与 node_modules 不列:它们不是片子内容。
+ * 隐藏目录(.state/ 等状态目录)与 node_modules 不列:它们不是片子内容。
  */
 export function listFilmFiles(dir: string, limit = 5_000): string[] {
   const out: string[] = []
@@ -483,7 +483,7 @@ export function workspaceOverview(workspaceDir: string) {
  * write_file 不得触碰的路径:剪辑单只能经 put_film(它把人工手改合并回去);
  * 锚点表 voice.js 只能由 voice_cues 生成(手写一份空的,页面按词取节点就取不到,音画必然漂开);
  * assets/lib 与 assets/fonts 由 use_lib / use_font 维护(版本与许可登记在它们那里);
- * 隐藏目录(.motionshot/ 里的门禁、手改、决策日志;.openfilm/;.git)只属于用户与工作区。
+ * 隐藏目录(.state/ 里的门禁、手改、决策日志;.openfilm/;.git)只属于用户与工作区。
  * assets/ 下其它路径可以写,但必须登记来源与许可(见 write_file 的 credit)。按解析后的路径判断,绕不出去。
  */
 export function guardedFile(workspace: FilmWorkspace, file: string): string | null {
@@ -495,14 +495,14 @@ export function guardedFile(workspace: FilmWorkspace, file: string): string | nu
   if (parts[0] === 'assets' && (parts[1] === 'lib' || parts[1] === 'fonts')) {
     return 'assets/lib 与 assets/fonts 由 use_lib / use_font 维护(版本与许可登记在它们那里),不要手写'
   }
-  if (parts.some((part) => part.startsWith('.'))) return `不能写隐藏路径 ${file}:.motionshot/ 等状态目录里的门禁、人工手改、决策日志只属于用户,agent 只能读`
+  if (parts.some((part) => part.startsWith('.'))) return `不能写隐藏路径 ${file}:.state/ 等状态目录里的门禁、人工手改、决策日志只属于用户,agent 只能读`
   return null
 }
 
 /**
  * 工具自己的输出路径不得覆盖别人维护的文件:剪辑单只能由 put_film/patch_film 写,
  * 锚点表只能由 voice_cues 生成。render_film / make_poster / export_subtitles 的 out 都走这里。
- * 不拦隐藏路径:样片本来就写在 .motionshot/samples/ 下(sampleOut),那不是越权。
+ * 不拦隐藏路径:样片本来就写在 .state/samples/ 下(sampleOut),那不是越权。
  */
 export function guardedOut(workspace: FilmWorkspace, out: string): string | null {
   const rel = workspace.rel(workspace.path(out))

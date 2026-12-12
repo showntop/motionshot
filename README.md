@@ -104,14 +104,15 @@ agent 会先读指南、只问你一轮、推荐风格让你选,然后往下走�
 ### 交付物
 
 ```
-films/intro/               工作区:简报、风格、共享素材
-├── .motionshot/workspace.json
-├── assets/               工作区层的共享素材,每部片子带一份(硬链接)
-├── main/                 一部片子 = 一个完整的 OpenFilm 项目
-│   └── …(下面这些)
-└── vertical/             另一部片子;变体会把来源片子的剪辑单、页面、素材原样带过来
+films/.motionshot/           整个库:库根 = 你给的目录(如 films)之下的 .motionshot/
+├── intro/                   工作区:简报、风格、共享素材
+│   ├── .state/workspace.json
+│   ├── assets/              工作区层的共享素材,每部片子带一份(硬链接)
+│   ├── main/                一部片子 = 一个完整的 OpenFilm 项目
+│   │   └── …(下面这些)
+│   └── vertical/            另一部片子;变体会把来源片子的剪辑单、页面、素材原样带过来
 
- films/intro/main/
+ films/.motionshot/intro/main/
 ├── film.html          剪辑单:轨道、片段、声音、手改的 overrides
 ├── shots/<id>.html    每镜一页,暴露 window.film = { duration, ready, frame(t) }
 ├── timeline.js         共享时间线,页面和配乐读同一份
@@ -121,7 +122,7 @@ films/intro/               工作区:简报、风格、共享素材
 ├── poster.png          海报
 ├── demo.mp4            成片
 ├── assets/             旁白(及逐词字幕 .vtt)、配乐、音效、图片
-└── .motionshot/         状态,全部是可读的 JSON
+└── .state/             状态,全部是可读的 JSON
     ├── checkpoints.json   门禁与用户决定:哪个阶段被批准、用户选了哪一版风格/结构
     ├── stills.json        镜头 id → 关键帧联系表(分镜墙按它取图)
     ├── overrides.json     人工手改,agent 重写剪辑单也覆盖不掉
@@ -138,10 +139,12 @@ films/intro/               工作区:简报、风格、共享素材
     └── drafts/<n>/         返修中的草稿(见下)
 ```
 
+库根与状态都在点目录里:Finder / 资源管理器默认不显示,`rg` 与 IDE 的全局搜索也会跳过——要搜状态文件请加 `--hidden`。
+
 ### 返修
 
 - **定位靠剪辑单**:按 `film.html` 找镜头,不靠看视频猜。
-- **改动先落在草稿里**:每一轮开工前(第一次制作也一样)拍一份快照,并把当前文件复制成草稿(`.motionshot/drafts/<n>/`,素材与分段缓存硬链接)。
+- **改动先落在草稿里**:每一轮开工前(第一次制作也一样)拍一份快照,并把当前文件复制成草稿(`.state/drafts/<n>/`,素材与分段缓存硬链接)。
   这一轮里 agent 的所有写入都落在草稿里;它交付且片子合规时才合并回片子。模型没交付完、或片子不合规时草稿留着,
   片子保持开工前的样子;工作台能看到草稿里的进展,撤销就是丢掉草稿(连同快照)。没合并就又发一句时,旧草稿被丢掉,重新开工。
 - **一句话可撤销一轮**:草稿进行中撤销 = 丢掉这一轮;已合并的撤销 = 回到这一轮开工前的快照,连这一轮新建的文件、新出或重写的成片,以及那一轮的对话一起撤掉
@@ -209,16 +212,16 @@ pnpm studio --root films --port 8787 --max-steps 24
   示意画面、预览控制条、画面 / 字幕 / 旁白 / 音乐四条轨道),对话栏列出三个方案卡与确认卡;点一个方案卡,主区就换成那一版,「用这个方案」把它交给 agent。
 
 没有 LLM 密钥也能启动,此时只读浏览,创作端点返回 503。成片支持 Range 拖动。
-工作台里每次成功请求的 token 用量追加到库根 `.motionshot/usage.jsonl`(模型、输入/输出/合计 token 与时间),只记账,不影响出片。
+工作台里每次成功请求的 token 用量追加到库根下的 `usage.jsonl`(`films/.motionshot/usage.jsonl`;模型、输入/输出/合计 token 与时间),只记账,不影响出片。
 每部片子有两本只追加的账,各管一件事:
 
-- **`<片子>/.motionshot/trace.jsonl` 是执行轨迹(模型怎么用)**:一轮的用户消息、每次模型请求(只记这次视图的规模与 system prompt 的内容寻址引用,不存消息本体)、模型响应、工具参数与完整结果、工具产出的图片(只记路径)、系统注入的消息、挂起、交付、异常与撤销,各占一行 JSON,带时间、进程、轮次与模型步;长片按章推进时还带 `chapter:<id>`。
-  它是恢复执行的事实源:工作台重启或命令行接手时,从事件流重建**模型侧**对话与挂起的追问(归档进 `.motionshot/trace/archive/` 的旧轮次一起读回来;没跑完的工具调用补一条「没做完」,保证调用与回执成对),断点接着做。
-- **`<片子>/.motionshot/conversation.jsonl` 是人侧对话(人怎么看)**:用户说的话、agent 对人说的整段话、裁剪过的工具行(工具名、参数形状、成没成、一句人话;几千字正文不进对话)、用户对挂起的答复,一行一条,每行带轮次与来源的 trace 序号。
+- **`<片子>/.state/trace.jsonl` 是执行轨迹(模型怎么用)**:一轮的用户消息、每次模型请求(只记这次视图的规模与 system prompt 的内容寻址引用,不存消息本体)、模型响应、工具参数与完整结果、工具产出的图片(只记路径)、系统注入的消息、挂起、交付、异常与撤销,各占一行 JSON,带时间、进程、轮次与模型步;长片按章推进时还带 `chapter:<id>`。
+  它是恢复执行的事实源:工作台重启或命令行接手时,从事件流重建**模型侧**对话与挂起的追问(归档进 `.state/trace/archive/` 的旧轮次一起读回来;没跑完的工具调用补一条「没做完」,保证调用与回执成对),断点接着做。
+- **`<片子>/.state/conversation.jsonl` 是人侧对话(人怎么看)**:用户说的话、agent 对人说的整段话、裁剪过的工具行(工具名、参数形状、成没成、一句人话;几千字正文不进对话)、用户对挂起的答复,一行一条,每行带轮次与来源的 trace 序号。
   对话框只读它;撤销与重置是**追加一条标记、读时截断**,撤销前的记录仍在文件里。文件缺失、有坏行或序号有缺口时从 trace 重放一遍并重写。
 
 模型每一步的输入不落盘:从 trace 回放现算(压缩视图是派生品,不是事实源)。只有旧投影 `conversation.json`、没有 trace 的老片子,第一次打开时把那份投影一次性迁进 trace,之后 trace 就是事实源。
-工作台只是 `@motionshot/agent` 的一个前端:状态全部从磁盘派生(`film.html` 与 `.motionshot/`),它不碰渲染、不猜镜数。
+工作台只是 `@motionshot/agent` 的一个前端:状态全部从磁盘派生(`film.html` 与 `.state/`),它不碰渲染、不猜镜数。
 
 ## Agent 工具
 
@@ -231,7 +234,7 @@ pnpm studio --root films --port 8787 --max-steps 24
 | `update_plan` | 把工作区层的整体规划写回 `series.json`:总述与整份选题表(行的顺序就是制作顺序)。只在工作区层的对话里给;用户在工作台手改过的行与总述不覆盖(列在 `skipped` 里)、手改过的行也删不掉(列在 `kept` 里),除非 `force=true`;空串不清空 |
 | `ask_user` / `request_approval` | 问一个开放问题或简单文字选择;申请一个创作阶段的确认(`treatment`=风格与叙事 / `look`=分镜与关键帧 / `sample`=样片,答复只能来自用户) |
 | `propose_options` | 给 2–3 个风格或分镜版本让用户挑:structure 写标题、说明、镜头、字幕、旁白、配乐;style 写名称、色板、字体与运动。选中即 treatment 的决定,落进 `checkpoints`,不用再单独申请 treatment 审批 |
-| `write_file` / `read_file` / `list_files` / `recall` / `delete_file` / `put_film` / `patch_film` | 写镜头页面、脚本、文档;读片子内文件(也能读同工作区其它片子的文件,沿用风格;缺省一次 12000 字,回执给 `total` 与 `nextOffset`,用 `offset` 接着读);`list_files` 列出片子里的文件(含 `assets/` 下的素材,可按前缀或关键字过滤——找路径用它,不要猜);`recall` 从执行 trace 里取回被折叠或截断的回执原文;删这一轮自己产出的文件;整体写剪辑单(人工手改自动保留);`patch_film` 只给要动的那一批片段(upsert 增或换、remove 删),别的片段原样不动——长片或只改几个镜头时用它,不必把全片片段重写一遍。`write_file` 与 `delete_file` 碰不了剪辑单、`assets/lib`、`assets/fonts` 与 `.motionshot/` 等隐藏路径:门禁、人工手改、决策日志只属于用户;`delete_file` 也删不了真正文件夹里已经有的东西(已交付的成片、用户自己的文件) |
+| `write_file` / `read_file` / `list_files` / `recall` / `delete_file` / `put_film` / `patch_film` | 写镜头页面、脚本、文档;读片子内文件(也能读同工作区其它片子的文件,沿用风格;缺省一次 12000 字,回执给 `total` 与 `nextOffset`,用 `offset` 接着读);`list_files` 列出片子里的文件(含 `assets/` 下的素材,可按前缀或关键字过滤——找路径用它,不要猜);`recall` 从执行 trace 里取回被折叠或截断的回执原文;删这一轮自己产出的文件;整体写剪辑单(人工手改自动保留);`patch_film` 只给要动的那一批片段(upsert 增或换、remove 删),别的片段原样不动——长片或只改几个镜头时用它,不必把全片片段重写一遍。`write_file` 与 `delete_file` 碰不了剪辑单、`assets/lib`、`assets/fonts` 与 `.state/` 等隐藏路径:门禁、人工手改、决策日志只属于用户;`delete_file` 也删不了真正文件夹里已经有的东西(已交付的成片、用户自己的文件) |
 | `log_decision` | 追加一条决策日志 |
 | `add_research` / `read_research` / `check_facts` | 事实台账:记一条事实卡(结论、来源 URL、发布日期或数据截至日期;没有来源就照实记成未核实),读台账(可按关键词),核对稿子里的数字、金额与日期在台账里有没有对应条目。台账只存结论与出处,不存网页正文;它是提示不是门禁 |
 | `add_memory` / `read_memory` | 短记忆:记一条称呼或说法(`term`)、已经用过的画面手法(`technique`)、还没兑现的承诺(`promise`)。一句话,按章做的长片在章末追加,下一章开工时贴进第一条消息。术语和手法不改措辞,要改就另写一条。事实出处仍走事实台账 |
@@ -310,7 +313,7 @@ fal(Stable Audio 3,模型可换)、Replicate(MusicGen);
 | 来源 | 有什么 | 怎么读 |
 | --- | --- | --- |
 | `builtin` | 5 篇方法 + 8 篇风格指南 | `read_reference(ref="guide:technique")` 给全文 |
-| `film` | 片子自带 `.motionshot/guides/*.md` | 同上,`guide:film-<名字>` |
+| `film` | 片子自带 `.state/guides/*.md` | 同上,`guide:film-<名字>` |
 | `case` | `cases/` 里我们自己的范例工程 | `example:case-<id>`:先列文件,再读单个;有策划的还带一份 `guide:case-<id>` |
 | `pack:lemo` | 用户自行安装的外部风格包(缺省 `~/lemo-opuscar`,或 `LEMO_LIB`) | `guide:lemo-style-<slug>`、`guide:lemo-demo-<slug>`、`example:lemo-<slug>` |
 

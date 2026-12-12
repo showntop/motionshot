@@ -11,7 +11,7 @@
 
 | 能力 | 落点 |
 |---|---|
-| 拆段 | `plan_chapters`(`agent/src/tools/chapters.ts:25`)写 `.motionshot/chapters.json`,每段 2–5 分钟,合计 ≤30 分钟 |
+| 拆段 | `plan_chapters`(`agent/src/tools/chapters.ts:25`)写 `.state/chapters.json`,每段 2–5 分钟,合计 ≤30 分钟 |
 | 记进度 | `mark_chapter`(`chapters.ts:53`) |
 | 每章干净上下文 | `runChapters`(`agent/src/director.ts:56`)每章 `agent.reset()`,只清对话,文件与状态都在磁盘上 |
 | 每章的入口 | `chapterBrief`(`director.ts:49`)要求先 `get_workspace` + `read_file("treatment.md")`,再 `render_film(chapter=…)` 渲小样自审 |
@@ -93,7 +93,7 @@
 
 ### 2.4 过程产物会无限增长
 
-`trace.jsonl` 是 append-only 的完整记录(按设计如此,不做增量)。30 秒片子 15.1 MB,其中 `request` 事件占 96%——当时每条 request 存一份完整 messages,累计放大 41 倍。**已修**:request 只记这次视图的规模,消息本体不再落盘(对话从事件流重建,压缩视图不再被当成对话);trace 超过 8 MB 时把旧轮次归档进 `.motionshot/trace/archive/`,恢复时归档与当前文件一起读。按章分 trace 后单章仍会放大,30 分钟片子整体会到几百 MB。缓存、快照、审片联系表同理。
+`trace.jsonl` 是 append-only 的完整记录(按设计如此,不做增量)。30 秒片子 15.1 MB,其中 `request` 事件占 96%——当时每条 request 存一份完整 messages,累计放大 41 倍。**已修**:request 只记这次视图的规模,消息本体不再落盘(对话从事件流重建,压缩视图不再被当成对话);trace 超过 8 MB 时把旧轮次归档进 `.state/trace/archive/`,恢复时归档与当前文件一起读。按章分 trace 后单章仍会放大,30 分钟片子整体会到几百 MB。缓存、快照、审片联系表同理。
 
 工具产出的图片贴回对话时**只记路径**(`images` 事件),不记 base64:一张图几 MB,记进事件流会让 trace 再放大几十倍。恢复出来的图片消息带着本地路径,发请求前才读成 data URL;文件已经不在(草稿合并、文件被删)就整条丢掉,不留一句「上一步产出了图片」让模型以为自己看过了。
 

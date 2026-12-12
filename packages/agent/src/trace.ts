@@ -5,6 +5,7 @@
 import { createHash } from 'node:crypto'
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
+import { STATE_DIR } from '@motionshot/protocol'
 import { stripStateMessages } from './context.js'
 import { localImageMessage, userImageMessage, type LLMMessage } from './llm.js'
 
@@ -31,9 +32,9 @@ export interface TraceState {
   events: number
 }
 
-const TRACE_FILE = '.motionshot/trace.jsonl'
-const PROMPT_DIR = '.motionshot/trace/prompts'
-const ARCHIVE_DIR = '.motionshot/trace/archive'
+const TRACE_FILE = `${STATE_DIR}/trace.jsonl`
+const PROMPT_DIR = `${STATE_DIR}/trace/prompts`
+const ARCHIVE_DIR = `${STATE_DIR}/trace/archive`
 
 /** 把系统提示按内容寻址存一次,事件里只留 hash:完整又不会每步重复几 KB */
 function putPrompt(home: string, text: string): string {
@@ -292,7 +293,7 @@ export class TraceLog {
   }
 
   /**
-   * 归档:把 keepRounds 之前的轮次搬到 .motionshot/trace/archive/,当前文件只留最近的轮次。
+   * 归档:把 keepRounds 之前的轮次搬到 .state/trace/archive/,当前文件只留最近的轮次。
    * 归档不是删除——旧轮次的原文还在,删由用户决定;恢复读的是完整事件流(归档 + 当前文件),不受影响。
    */
   archive(keepRounds: number): { moved: number; file: string | null } {

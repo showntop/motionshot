@@ -1,5 +1,5 @@
 // @motionshot/agent — 长片总控:按章开上下文干净的会话,一章做完再下一章。
-// 进度落在 .motionshot/chapters.json,中断后从断点接着做;预算用完就停下等人。
+// 进度落在 .state/chapters.json,中断后从断点接着做;预算用完就停下等人。
 // 门禁照旧:批准只能来自用户(autoApprove 只给测试集用)。
 import type { Capabilities } from '@motionshot/capabilities'
 import type { ReferenceOptions } from '@motionshot/guides'

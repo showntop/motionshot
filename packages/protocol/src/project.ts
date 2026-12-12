@@ -9,11 +9,12 @@ import {
   type FilmDoc,
   type Issue,
 } from './film-doc.js'
+import { STATE_DIR } from './paths.js'
 
 export const FILM_FILE = 'film.html'
 
 /** 协议之外、我们不检查的状态目录 */
-const STATE_DIRS = new Set(['.openfilm', '.motionshot', '.git', 'node_modules'])
+const STATE_DIRS = new Set(['.openfilm', STATE_DIR, '.git', 'node_modules'])
 /** 片子根上的成片与导出字幕:产物名跟着片名走,不受全小写约束 */
 const OUTPUT_FILE = /\.(?:mp4|mov|webm|srt|vtt)$/i
 /** 不标镜头 id 的声音片段(配乐、音效)应放在这条轨道 */

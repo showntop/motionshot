@@ -1,4 +1,4 @@
-// @motionshot/agent — 片子工作区:一个片子文件夹(OpenFilm 眼里的 project)加一份 .motionshot/ 状态。
+// @motionshot/agent — 片子工作区:一个片子文件夹(OpenFilm 眼里的 project)加一份 .state/ 状态。
 // 状态全部是可读的 JSON,agent 不直接碰它,只通过工具读写。
 //   cache.json       内容寻址缓存(只缓存确定性步骤)
 //   overrides.json   人工手改,put_film 时按片段合并回剪辑单,agent 覆盖不掉
@@ -12,15 +12,14 @@
 import { createHash } from 'node:crypto'
 import { appendFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
-import { FILM_FILE, createFilm, linkOrCopy, readProject, serializeFilm, writeFileInProject, type CheckpointDecision, type Issue, type Override, type PlanOption, type StyleOption } from '@motionshot/protocol'
+import { FILM_FILE, STATE_DIR, createFilm, linkOrCopy, readProject, serializeFilm, writeFileInProject, type CheckpointDecision, type Issue, type Override, type PlanOption, type StyleOption } from '@motionshot/protocol'
 
-export const STATE_DIR = '.motionshot'
 /** 快照时跳过的目录与产物 */
 const SKIP_DIRS = new Set(['.openfilm', STATE_DIR, '.git', 'node_modules'])
 const SKIP_FILE = /\.(mp4|mov|webm|tmp-\d+)$/
 /**
  * 入草稿、合并回去时整份带走的状态(conversation.jsonl 是人侧对话日志;conversation.json 是旧投影,只为兼容老片子)。
- * 工具写进 .motionshot/ 的状态都要列在这里:漏掉一个,草稿合并时它就随草稿目录一起没了。
+ * 工具写进 .state/ 的状态都要列在这里:漏掉一个,草稿合并时它就随草稿目录一起没了。
  * 事实台账、配音索引、长片记忆与字体记录曾经这样丢过——下一轮读不到台账,也不知道旁白已经生成过。
  */
 const DRAFT_STATE_FILES = ['cache.json', 'conversation.jsonl', 'conversation.json', 'checkpoints.json', 'review.json', 'credits.json', 'overrides.json', 'stills.json', 'research.json', 'voice-index.json', 'memory.json', 'fonts.json', 'music.json']

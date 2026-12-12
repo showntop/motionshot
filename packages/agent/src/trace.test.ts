@@ -11,12 +11,12 @@ const event = (seq: number, type: string, extra: Record<string, unknown> = {}): 
 
 /** 写当前 trace 文件;归档另写 */
 const writeTrace = (lines: string[]): void => {
-  mkdirSync(join(home, '.motionshot'), { recursive: true })
-  writeFileSync(join(home, '.motionshot/trace.jsonl'), lines.join(''))
+  mkdirSync(join(home, '.state'), { recursive: true })
+  writeFileSync(join(home, '.state/trace.jsonl'), lines.join(''))
 }
 const writeArchive = (name: string, lines: string[]): void => {
-  mkdirSync(join(home, '.motionshot/trace/archive'), { recursive: true })
-  writeFileSync(join(home, '.motionshot/trace/archive', name), lines.join(''))
+  mkdirSync(join(home, '.state/trace/archive'), { recursive: true })
+  writeFileSync(join(home, '.state/trace/archive', name), lines.join(''))
 }
 
 beforeEach(() => {

@@ -1,23 +1,27 @@
-// @motionshot/protocol — 库:工作区与片子的两级结构。
-//   films/<工作区>/              工作区:意图、目标、风格、共享素材
-//   ├── assets/                  共享素材,新片子自动带上(硬链接,不占空间)
-//   ├── .motionshot/workspace.json
-//   └── <片子>/                  每部片子一个文件夹(OpenFilm 眼里的 project):剪辑单、页面、素材、状态
+// @motionshot/protocol — 库:工作区与片子的两级结构。整个库在 libraryRoot() 给出的目录下。
+//   <库根>/.motionshot/
+//   ├── <工作区>/              工作区:意图、目标、风格、共享素材
+//   │   ├── assets/            共享素材,新片子自动带上(硬链接,不占空间)
+//   │   ├── .state/            工作区自己的状态(workspace.json、series.json、对话)
+//   │   └── <片子>/            每部片子一个文件夹(OpenFilm 眼里的 project):剪辑单、页面、素材
+//   │       └── .state/        片子自己的状态
+// 下面这些函数收的 root 一律是库根(libraryRoot(baseDir)),不是用户给的 films 目录。
 import { copyFileSync, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { serializeFilm } from './film-doc.js'
+import { STATE_DIR } from './paths.js'
 import { createFilm, writeFileInProject } from './project.js'
 
-export const WORKSPACE_FILE = '.motionshot/workspace.json'
+export const WORKSPACE_FILE = `${STATE_DIR}/workspace.json`
 /** 用户在工作台手改过的工作区层字段 */
-export const WORKSPACE_HUMAN_FILE = '.motionshot/workspace-human.json'
-export const FILM_META_FILE = '.motionshot/film.json'
+export const WORKSPACE_HUMAN_FILE = `${STATE_DIR}/workspace-human.json`
+export const FILM_META_FILE = `${STATE_DIR}/film.json`
 /** 工作区层的整体规划:打算做哪些片子、每部表达什么 */
-export const WORKSPACE_PLAN_FILE = '.motionshot/series.json'
+export const WORKSPACE_PLAN_FILE = `${STATE_DIR}/series.json`
 /** 用户在工作台手改过的规划:总述与行的 id */
-export const PLAN_HUMAN_FILE = '.motionshot/plan-human.json'
+export const PLAN_HUMAN_FILE = `${STATE_DIR}/plan-human.json`
 /** 片子里不入快照、不复制的东西 */
-const SKIP_DIRS = new Set(['.openfilm', '.motionshot', '.git', 'node_modules', 'assets'])
+const SKIP_DIRS = new Set(['.openfilm', STATE_DIR, '.git', 'node_modules', 'assets'])
 const SKIP_FILE = /\.(mp4|mov|webm|tmp-\d+)$/
 
 export interface WorkspaceInfo {
@@ -372,10 +376,10 @@ export function addFilm(root: string, workspace: string, name: string, options: 
     }
     // 手改、门禁、致谢随片子带走;缓存与对话不带
     for (const state of ['overrides.json', 'checkpoints.json', 'credits.json', 'review.json']) {
-      const from = join(source.dir, '.motionshot', state)
-      if (existsSync(from)) linkOrCopy(from, join(dir, '.motionshot', state))
+      const from = join(source.dir, STATE_DIR, state)
+      if (existsSync(from)) linkOrCopy(from, join(dir, STATE_DIR, state))
     }
-    linkDirFiles(join(source.dir, '.motionshot', 'cache', 'render'), join(dir, '.motionshot', 'cache', 'render'))
+    linkDirFiles(join(source.dir, STATE_DIR, 'cache', 'render'), join(dir, STATE_DIR, 'cache', 'render'))
   } else {
     writeFileInProject(dir, 'film.html', serializeFilm(createFilm()))
   }

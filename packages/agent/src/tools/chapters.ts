@@ -24,7 +24,7 @@ export const chapterTools: ToolDefinition[] = [
   {
     name: 'plan_chapters',
     description:
-      `把长片拆成内部制作段落:写进 .motionshot/chapters.json。超过 ${CHAPTER_FILM_SECONDS / 60} 分钟可以拆(每段 2–5 分钟,合计不超过 30 分钟)。段落只是你自己的进度表,不要向用户提分章,也不要逐段请用户确认;整片渲染不要求段落确认。`,
+      `把长片拆成内部制作段落:写进 .state/chapters.json。超过 ${CHAPTER_FILM_SECONDS / 60} 分钟可以拆(每段 2–5 分钟,合计不超过 30 分钟)。段落只是你自己的进度表,不要向用户提分章,也不要逐段请用户确认;整片渲染不要求段落确认。`,
     parameters: schema({ chapters: { type: 'array', items: { type: 'object' }, description: '每段 { id, title, seconds };id 用小写字母、数字、连字符' } }, ['chapters']),
     async run(args, ctx) {
       if (!Array.isArray(args.chapters) || args.chapters.length === 0) return fail('chapters 至少给一章:每章 { id, title, seconds }')

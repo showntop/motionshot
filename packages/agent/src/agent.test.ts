@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createCapabilities } from '@motionshot/capabilities'
-import { createWorkspace } from '@motionshot/protocol'
+import { createWorkspace, libraryRoot } from '@motionshot/protocol'
 import { Agent, isApproval } from './agent.js'
 import { plainUserText, readConversation, replayConversation } from './conversation.js'
 import { TraceLog, readFullTrace } from './trace.js'
@@ -44,7 +44,7 @@ describe('参考图随用户消息进模型', () => {
     writeFileSync(png, TINY_PNG)
     const llm = new ScriptedLLM([final('看到了')])
     const loop = new Agent({ llm, capabilities: createCapabilities({ env: {}, fetchImpl }), workspace })
-    await loop.send('照这个气质做\n\n【参考视频】.motionshot/reference/source.mp4。用 read_video 看。', {
+    await loop.send('照这个气质做\n\n【参考视频】.state/reference/source.mp4。用 read_video 看。', {
       displayText: '照这个气质做\n参考：cover.png',
       images: [png],
       snapshotLabel: '照这个气质做',
@@ -54,9 +54,9 @@ describe('参考图随用户消息进模型', () => {
     const parts = user!.content as Array<{ type: string; text?: string; image_url?: { url: string } }>
     expect(parts[0]).toMatchObject({ type: 'text', text: expect.stringContaining('read_video') })
     expect(parts.some((part) => part.type === 'image_url' && part.image_url!.url.startsWith('data:image/png;base64,'))).toBe(true)
-    const shown = readConversation(join(dir, '.motionshot/conversation.jsonl')).items[0]
+    const shown = readConversation(join(dir, '.state/conversation.jsonl')).items[0]
     expect(shown).toMatchObject({ kind: 'user', text: '照这个气质做\n参考：cover.png' })
-    expect(plainUserText('照这个气质做\n\n【参考视频】.motionshot/reference/source.mp4。用 read_video 看。')).toBe('照这个气质做')
+    expect(plainUserText('照这个气质做\n\n【参考视频】.state/reference/source.mp4。用 read_video 看。')).toBe('照这个气质做')
     const again = new Agent({ llm: new ScriptedLLM([final('还在')]), capabilities: createCapabilities({ env: {}, fetchImpl }), workspace })
     const restored = again.history.find((message) => message.role === 'user' && Array.isArray(message.content))
     const restoredParts = restored!.content as Array<{ type: string; image_url?: { url: string } }>
@@ -73,7 +73,7 @@ describe('工具循环', () => {
       final('完成'),
     ])
     await loop.send('做一个短片')
-    const file = join(dir, '.motionshot/trace.jsonl')
+    const file = join(dir, '.state/trace.jsonl')
     expect(existsSync(file)).toBe(true)
     const events = readFileSync(file, 'utf8').trim().split('\n').map((line) => JSON.parse(line) as Record<string, any>)
     expect(events.map((event) => event.type)).toEqual(['user', 'request', 'response', 'tool', 'request', 'response', 'usage', 'done'])
@@ -82,7 +82,7 @@ describe('工具循环', () => {
     expect(events[1]).toMatchObject({ type: 'request', round: 1, step: 0, view: { messages: 2, folded: 0, dropped: 0, pinned: true } })
     expect(events[1]!.messages).toBeUndefined()
     expect(String(events[1]!.system)).toMatch(/^sha256:/)
-    expect(existsSync(join(dir, '.motionshot/trace/prompts', `${String(events[1]!.system).replace('sha256:', '')}.txt`))).toBe(true)
+    expect(existsSync(join(dir, '.state/trace/prompts', `${String(events[1]!.system).replace('sha256:', '')}.txt`))).toBe(true)
     // 响应与工具结果都是完整的,不是摘要
     expect(events[2]).toMatchObject({ type: 'response', step: 0 })
     expect((events[2]!.toolCalls as Array<Record<string, any>>)[0]).toMatchObject({ function: { name: 'log_decision' } })
@@ -90,7 +90,7 @@ describe('工具循环', () => {
     expect(events[3]!.args).toMatchObject({ category: 'c', subject: 's', choice: 'x' })
     expect(events[7]).toMatchObject({ type: 'done', status: 'done', draft: 'committed', text: '完成' })
     // 人侧对话是另一本只追加的账:用户说的话、裁剪过的工具行、agent 的交付
-    const items = readConversation(join(dir, '.motionshot/conversation.jsonl')).items
+    const items = readConversation(join(dir, '.state/conversation.jsonl')).items
     expect(items.map((item) => item.kind)).toEqual(['user', 'tool', 'agent'])
     expect(items[0]).toMatchObject({ kind: 'user', text: '做一个短片' })
     expect(items[1]).toMatchObject({ kind: 'tool', name: 'log_decision', ok: true })
@@ -105,7 +105,7 @@ describe('工具循环', () => {
     }
     const loop = new Agent({ llm: failing, capabilities: createCapabilities({ env: {}, fetchImpl }), workspace })
     await expect(loop.send('做一个短片')).rejects.toThrow('boom')
-    const events = readFileSync(join(dir, '.motionshot/trace.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line) as Record<string, any>)
+    const events = readFileSync(join(dir, '.state/trace.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line) as Record<string, any>)
     expect(events.find((event) => event.type === 'request')).toMatchObject({ step: 0 })
     expect(events.find((event) => event.type === 'error')).toMatchObject({ step: 0, message: expect.stringContaining('boom') })
   })
@@ -131,7 +131,7 @@ describe('工具循环', () => {
     const tool = loop.history.find((message) => message.role === 'tool')
     expect(String(tool?.content)).not.toContain('"tracks"')
     expect(JSON.parse(String(tool?.content)).film).toMatchObject({ clips: 0, issues: 0 })
-    const events = readFileSync(join(dir, '.motionshot/trace.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line) as Record<string, any>)
+    const events = readFileSync(join(dir, '.state/trace.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line) as Record<string, any>)
     const recorded = events.find((event) => event.name === 'get_workspace')
     expect(String(recorded?.full)).toContain('"tracks"')
     expect(String(recorded?.result)).not.toContain('"tracks"')
@@ -171,7 +171,7 @@ describe('工具循环', () => {
     expect(workspace.inDraft).toBe(true)
     expect(workspace.draft()?.label).toBe('做一个短片')
     expect(existsSync(join(dir, 'shots'))).toBe(false)
-    expect(existsSync(join(dir, '.motionshot/drafts/1/shots/one.html'))).toBe(true)
+    expect(existsSync(join(dir, '.state/drafts/1/shots/one.html'))).toBe(true)
     // 丢掉草稿:接着撤销就是没有可撤销的
     expect(loop.undo()).toEqual({ kind: 'draft', label: '做一个短片' })
     expect(workspace.snapshots()).toEqual([])
@@ -238,7 +238,7 @@ describe('工具循环', () => {
     expect(loop.pending).toBeNull()
     // 挂起只有执行轨迹记着:答复之后不再有等待中的问题;对话里多一条用户的答复
     expect(new TraceLog(dir).state().pending).toBeNull()
-    expect(readConversation(join(dir, '.motionshot/conversation.jsonl')).items.map((item) => item.kind)).toContain('answer')
+    expect(readConversation(join(dir, '.state/conversation.jsonl')).items.map((item) => item.kind)).toContain('answer')
     expect(workspace.decisions().at(-1)?.choice).toBe('竖屏')
   })
 
@@ -345,7 +345,8 @@ describe('工具循环', () => {
 
 describe('工作区层的对话', () => {
   it('只给工作区层的工具,不开草稿;create_film 之后报出片子', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'motionshot-loop-ws-'))
+    const base = mkdtempSync(join(tmpdir(), 'motionshot-loop-ws-'))
+    const root = libraryRoot(base)
     try {
       createWorkspace(root, 'brand', { title: '品牌' })
       const wsDir = join(root, 'brand')
@@ -371,9 +372,9 @@ describe('工作区层的对话', () => {
       expect(existsSync(join(wsDir, 'film', 'film.html'))).toBe(true)
       expect(events).toContainEqual({ type: 'film', film: 'film' })
       // 对话落在工作区目录,不在任何片子里
-      expect(existsSync(join(wsDir, '.motionshot/conversation.jsonl'))).toBe(true)
+      expect(existsSync(join(wsDir, '.state/conversation.jsonl'))).toBe(true)
     } finally {
-      rmSync(root, { recursive: true, force: true })
+      rmSync(base, { recursive: true, force: true })
     }
   })
 })
@@ -453,7 +454,7 @@ describe('托管', () => {
       final('做完了'),
     ])
     await loop.send('做一个短片')
-    const events = readFileSync(join(dir, '.motionshot/trace.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line) as Record<string, any>)
+    const events = readFileSync(join(dir, '.state/trace.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line) as Record<string, any>)
     const pause = events.find((event) => event.type === 'pause')
     const answer = events.find((event) => event.type === 'answer')
     expect(pause).toMatchObject({ toolCallId: 'a' })
@@ -584,14 +585,14 @@ describe('护栏:重复调用、参数错误、停滞与预算', () => {
       final('完成'),
     ])
     await loop.send('做一个短片')
-    const events = readFileSync(join(dir, '.motionshot/trace.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line) as Record<string, any>)
+    const events = readFileSync(join(dir, '.state/trace.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line) as Record<string, any>)
     const tool = events.find((event) => event.type === 'tool')!
     expect(tool.sig).toMatch(/^[0-9a-f]{16}$/)
     expect(tool.repeat).toBe(1)
     expect(tool.resultSig).toMatch(/^[0-9a-f]{16}$/)
     expect(typeof events.find((event) => event.type === 'request')!.view.chars).toBe('number')
 
-    const spans = readFileSync(join(dir, '.motionshot/spans.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line) as Record<string, any>)
+    const spans = readFileSync(join(dir, '.state/spans.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line) as Record<string, any>)
     expect(spans.map((span) => span.name)).toEqual(expect.arrayContaining(['invoke_agent', 'chat', 'execute_tool']))
     expect(spans.find((span) => span.name === 'execute_tool')!.attributes['gen_ai.tool.name']).toBe('log_decision')
     // 内容不进 span:提示、回复、回执正文都不写
@@ -602,7 +603,7 @@ describe('护栏:重复调用、参数错误、停滞与预算', () => {
     const loop = agent([final('第一轮'), final('第二轮')])
     await loop.send('第一句')
     await loop.send('第二句')
-    const file = join(dir, '.motionshot/trace.jsonl')
+    const file = join(dir, '.state/trace.jsonl')
     const before = readFileSync(file, 'utf8').trim().split('\n').length
     const log = new TraceLog(dir)
     const archived = log.archive(2)
@@ -643,8 +644,8 @@ describe('对话从事件流重建:恢复不丢消息', () => {
 
   it('旧 trace 的 request 带着压缩视图:有逐条事件时不用它,不会把被折叠的对话当成事实', async () => {
     // 模拟一支被压缩视图污染过的 trace:request 里的 messages 缺首条用户消息、回执是占位符
-    const file = join(dir, '.motionshot/trace.jsonl')
-    mkdirSync(join(dir, '.motionshot'), { recursive: true })
+    const file = join(dir, '.state/trace.jsonl')
+    mkdirSync(join(dir, '.state'), { recursive: true })
     const event = (seq: number, body: Record<string, unknown>): string => JSON.stringify({ v: 1, seq, at: '2026-01-01T00:00:00.000Z', pid: 1, round: 1, ...body })
     writeFileSync(
       file,
@@ -674,8 +675,8 @@ describe('对话从事件流重建:恢复不丢消息', () => {
   })
 
   it('最后一批调用没跑完就中止:恢复时补上"没做完",每个调用都有结果,请求不会被接口拒掉', async () => {
-    const file = join(dir, '.motionshot/trace.jsonl')
-    mkdirSync(join(dir, '.motionshot'), { recursive: true })
+    const file = join(dir, '.state/trace.jsonl')
+    mkdirSync(join(dir, '.state'), { recursive: true })
     const event = (seq: number, body: Record<string, unknown>): string => JSON.stringify({ v: 1, seq, at: '2026-01-01T00:00:00.000Z', pid: 1, round: 1, ...body })
     writeFileSync(
       file,
@@ -700,8 +701,8 @@ describe('对话从事件流重建:恢复不丢消息', () => {
   })
 
   it('正等答复的调用不补:恢复出来还是挂起,答复后才有结果', async () => {
-    const file = join(dir, '.motionshot/trace.jsonl')
-    mkdirSync(join(dir, '.motionshot'), { recursive: true })
+    const file = join(dir, '.state/trace.jsonl')
+    mkdirSync(join(dir, '.state'), { recursive: true })
     const event = (seq: number, body: Record<string, unknown>): string => JSON.stringify({ v: 1, seq, at: '2026-01-01T00:00:00.000Z', pid: 1, round: 1, ...body })
     writeFileSync(
       file,
@@ -717,8 +718,8 @@ describe('对话从事件流重建:恢复不丢消息', () => {
   })
 
   it('工具产出的图片也进 trace:重启后模型侧还看得到那一步的图,文件没了就整条丢掉', async () => {
-    const file = join(dir, '.motionshot/trace.jsonl')
-    mkdirSync(join(dir, '.motionshot'), { recursive: true })
+    const file = join(dir, '.state/trace.jsonl')
+    mkdirSync(join(dir, '.state'), { recursive: true })
     const png = join(dir, 'shot.png')
     writeFileSync(png, Buffer.from('89504e470d0a1a0a', 'hex'))
     const event = (seq: number, body: Record<string, unknown>): string => JSON.stringify({ v: 1, seq, at: '2026-01-01T00:00:00.000Z', pid: 1, round: 1, ...body })
@@ -746,8 +747,8 @@ describe('对话从事件流重建:恢复不丢消息', () => {
   })
 
   it('撤销的目标是最后一句用户说的话:注入的提醒与图片消息都不算', () => {
-    const file = join(dir, '.motionshot/trace.jsonl')
-    mkdirSync(join(dir, '.motionshot'), { recursive: true })
+    const file = join(dir, '.state/trace.jsonl')
+    mkdirSync(join(dir, '.state'), { recursive: true })
     const event = (seq: number, round: number, body: Record<string, unknown>): string => JSON.stringify({ v: 1, seq, at: '2026-01-01T00:00:00.000Z', pid: 1, round, ...body })
     writeFileSync(
       file,
@@ -764,9 +765,9 @@ describe('对话从事件流重建:恢复不丢消息', () => {
   })
 
   it('只有旧对话投影的片子:迁进 trace 时按用户消息分轮,带图的回喂不占轮次也不丢', () => {
-    mkdirSync(join(dir, '.motionshot'), { recursive: true })
+    mkdirSync(join(dir, '.state'), { recursive: true })
     writeFileSync(
-      join(dir, '.motionshot/conversation.json'),
+      join(dir, '.state/conversation.json'),
       JSON.stringify({
         messages: [
           { role: 'user', content: '第一句' },
@@ -818,7 +819,7 @@ describe('每轮用量与耗时', () => {
     // 用量先于 done 到:界面才能把它接在这一轮最后一段话后面
     expect(events.findIndex((event) => event.type === 'usage')).toBeLessThan(events.findIndex((event) => event.type === 'done'))
     // trace 里也留一条:工作台重启后还查得到这一轮花了多少
-    const traced = readFileSync(join(dir, '.motionshot/trace.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line) as Record<string, unknown>)
+    const traced = readFileSync(join(dir, '.state/trace.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line) as Record<string, unknown>)
     expect(traced.find((event) => event.type === 'usage')).toMatchObject({ requests: 2, totalTokens: 2350, cachedTokens: 1700 })
   })
 
@@ -836,7 +837,7 @@ describe('一步里的调用上限与请求超时', () => {
     const calls = Array.from({ length: 10 }, (_, i) => toolCall(`c${i}`, 'log_decision', { category: 'c', subject: `s${i}`, choice: 'x' }))
     const loop = agent([{ role: 'assistant', content: null, tool_calls: calls }, final('完成')])
     await loop.send('做一个短片')
-    const traced = readFileSync(join(dir, '.motionshot/trace.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line) as Record<string, any>)
+    const traced = readFileSync(join(dir, '.state/trace.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line) as Record<string, any>)
     // 只执行了前 8 个
     expect(traced.filter((event) => event.type === 'tool')).toHaveLength(8)
     // 第 9、10 个当场就有回执:说清楚是超出每步上限,不是"同批在等答复"
@@ -858,7 +859,7 @@ describe('一步里的调用上限与请求超时', () => {
     }
     const loop = new Agent({ llm, capabilities: createCapabilities({ env: {}, fetchImpl }), workspace })
     await expect(loop.send('做一个短片')).resolves.toMatchObject({ status: 'done' })
-    const traced = readFileSync(join(dir, '.motionshot/trace.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line) as Record<string, any>)
+    const traced = readFileSync(join(dir, '.state/trace.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line) as Record<string, any>)
     // 超时照样记进 trace;模型侧收到一句"拆小再继续"
     expect(traced.some((event) => event.type === 'error' && String(event.message).includes('超时'))).toBe(true)
     const nudge = traced.find((event) => event.type === 'inject' && String(event.message?.content).includes('拆小再继续'))
@@ -869,7 +870,7 @@ describe('一步里的调用上限与请求超时', () => {
     const llm: LLM = { chat: async () => { throw new LLMTimeoutError('LLM 请求超时(180000ms):请求超时') } }
     const loop = new Agent({ llm, capabilities: createCapabilities({ env: {}, fetchImpl }), workspace })
     await expect(loop.send('做一个短片')).rejects.toThrow('超时')
-    const traced = readFileSync(join(dir, '.motionshot/trace.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line) as Record<string, any>)
+    const traced = readFileSync(join(dir, '.state/trace.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line) as Record<string, any>)
     expect(traced.filter((event) => event.type === 'request')).toHaveLength(3)
     // 三次请求各自记一条;send() 收尾时还会再记一条不带 step 的
     expect(traced.filter((event) => event.type === 'error' && event.step !== undefined)).toHaveLength(3)

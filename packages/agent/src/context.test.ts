@@ -124,14 +124,14 @@ describe('回执进对话前缩短', () => {
         ok: true,
         report: { duration: 12, loudness: -14, findings: [{ level: 'warning', message: '第 2 镜静止过久' }] },
         critique: { verdict: 'fix', summary: '标题太小', issues: [{ level: 'blocker', message: '标题太小' }] },
-        sheet: '.motionshot/stills/review-1.png',
+        sheet: '.state/stills/review-1.png',
         rounds: 1,
         maxRounds: 2,
       },
       ['/tmp/review-1.png'],
     )
     const body = JSON.parse(projected.content) as Record<string, unknown>
-    expect(body.sheet).toBe('.motionshot/stills/review-1.png')
+    expect(body.sheet).toBe('.state/stills/review-1.png')
     expect(body.findings).toEqual([{ level: 'warning', message: '第 2 镜静止过久' }])
     expect(body.critique).toMatchObject({ verdict: 'fix', summary: '标题太小' })
     expect(projected.content).not.toContain('"report"')
@@ -489,8 +489,8 @@ describe('状态索引', () => {
       css: '',
       tracks: [{ clips: [page('one')] }, { id: 'sound', clips: [] }],
     })
-    mkdirSync(join(film.dir, '.motionshot/stills'), { recursive: true })
-    writeFileSync(join(film.dir, '.motionshot/stills/one.png'), 'x')
+    mkdirSync(join(film.dir, '.state/stills'), { recursive: true })
+    writeFileSync(join(film.dir, '.state/stills/one.png'), 'x')
     expect(stateIndex(film)).not.toContain('还差的')
   })
 })

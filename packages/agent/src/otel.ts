@@ -4,9 +4,10 @@
 import { randomBytes } from 'node:crypto'
 import { appendFileSync, existsSync, mkdirSync, renameSync, statSync } from 'node:fs'
 import { dirname, join } from 'node:path'
+import { STATE_DIR } from '@motionshot/protocol'
 
 export const SPAN_SCHEMA = 'opentelemetry-genai-1.37.0'
-const SPAN_FILE = '.motionshot/spans.jsonl'
+const SPAN_FILE = `${STATE_DIR}/spans.jsonl`
 /** 超过这个大小就归档成 spans.1.jsonl:归档不删除 */
 const MAX_BYTES = 20 * 1024 * 1024
 

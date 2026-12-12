@@ -6,7 +6,7 @@ import { resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import { audioSources, llmFromEnv, qualityProfile } from '@motionshot/agent'
 import { createCapabilities } from '@motionshot/capabilities'
-import { createWorkspace, listWorkspaces } from '@motionshot/protocol'
+import { createWorkspace, libraryRoot, listWorkspaces } from '@motionshot/protocol'
 import { SETTING_KEYS } from './settings.js'
 import { startStudioServer } from './server.js'
 import { usageLogger } from './usage.js'
@@ -30,7 +30,7 @@ async function main(): Promise<void> {
   } catch {
     // 没有 .env 时继续用进程环境变量
   }
-  const root = resolve(values.root ?? 'films')
+  const root = libraryRoot(values.root ?? 'films')
   const recordUsage = usageLogger(root)
   const llm = llmFromEnv(process.env, recordUsage) ?? undefined
   const capabilities = createCapabilities({ audioSources: audioSources() })
@@ -55,7 +55,7 @@ async function main(): Promise<void> {
   })
 
   console.log(`Motionshot Studio: ${studio.url}`)
-  console.log(`项目根:${root}`)
+  console.log(`库根:${root}`)
   console.log(`配置文件:${envFile}`)
   const ttsProviders = Object.keys(capabilities.tts.providers)
   const audioReady = capabilities.audio.list().filter((source) => source.available).map((source) => source.id)

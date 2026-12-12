@@ -13,7 +13,7 @@ credits.md         第三方素材与许可
 build.sh           一键重建:只照抄 get_project 返回的 build 命令
 poster.png         海报(make_poster)
 assets/            旁白、配乐、音效、图片、视频
-.motionshot/        状态:检查点、缓存、决策日志、历史
+.state/        状态:检查点、缓存、决策日志、历史
 ```
 
 上面这些**项目文件必须全小写**:它们参与渲染缓存键与跨平台路径,大小写混用会让同一份内容在不同机器上算成两个版本。

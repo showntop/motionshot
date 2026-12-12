@@ -44,7 +44,7 @@ describe('分段缓存键', () => {
   it('这一轮已经被中止:不开渲染,缓存目录里也不留半截的段', async () => {
     writeFilm(dir, two())
     await expect(renderFilmSmart(dir, { minSeconds: 0, signal: AbortSignal.abort() })).rejects.toThrow('已被中止')
-    expect(existsSync(join(dir, '.motionshot/cache/render')) ? readdirSync(join(dir, '.motionshot/cache/render')) : []).toEqual([])
+    expect(existsSync(join(dir, '.state/cache/render')) ? readdirSync(join(dir, '.state/cache/render')) : []).toEqual([])
   })
 
   it('别的镜头、文档变了不影响这一段;这一镜的内容或手改变了才换键', () => {
@@ -104,7 +104,7 @@ describe.skipIf(!process.env.MOTIONSHOT_NET)('真实分段渲染', () => {
       const film = parseFilm(readFileSync(join(dir, 'film.html'), 'utf8')).doc
       pruneSegmentCache(dir, film)
       const kept = [0, 2].map((start) => segmentKey(dir, film, { start, end: start + 2 }))
-      const files = (await import('node:fs')).readdirSync(join(dir, '.motionshot/cache/render')).sort()
+      const files = (await import('node:fs')).readdirSync(join(dir, '.state/cache/render')).sort()
       expect(files).toEqual(kept.map((key) => `${key}.mp4`).sort())
       expect(existsSync(whole.out)).toBe(true)
       expect(statSync(whole.out).size).toBeGreaterThan(0)

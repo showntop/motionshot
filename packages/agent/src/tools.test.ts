@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createAudioRegistry, createCapabilities, type AudioSource, type Capabilities } from '@motionshot/capabilities'
-import { addFilm, createWorkspace, markHumanPlan, markHumanWorkspaceFields, readFilmMeta, readHumanWorkspaceFields, readPlan, readProject, readWorkspaceInfo, writeFilm, type FilmDoc } from '@motionshot/protocol'
+import { addFilm, createWorkspace, libraryRoot, markHumanPlan, markHumanWorkspaceFields, readFilmMeta, readHumanWorkspaceFields, readPlan, readProject, readWorkspaceInfo, writeFilm, type FilmDoc } from '@motionshot/protocol'
 import { defaultOut, filmKey } from '@motionshot/render'
 import { ffmpegPath } from '@motionshot/review'
 import { audioSources } from './audio.js'
@@ -121,9 +121,9 @@ describe('删除文件', () => {
     expect(String(cut.result.error)).toContain('put_film')
     expect(existsSync(join(dir, 'film.html'))).toBe(true)
 
-    mkdirSync(join(dir, '.motionshot'), { recursive: true })
-    writeFileSync(join(dir, '.motionshot/checkpoints.json'), '{}')
-    const state = await run('delete_file', { file: '.motionshot/checkpoints.json' })
+    mkdirSync(join(dir, '.state'), { recursive: true })
+    writeFileSync(join(dir, '.state/checkpoints.json'), '{}')
+    const state = await run('delete_file', { file: '.state/checkpoints.json' })
     expect(state.result.ok).toBe(false)
     expect(String(state.result.error)).toContain('隐藏路径')
 
@@ -217,7 +217,8 @@ describe('片子文件', () => {
   })
 
   it('get_workspace 读得到工作区层的共同约束与本片的需求', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'motionshot-agent-root-'))
+    const base = mkdtempSync(join(tmpdir(), 'motionshot-agent-root-'))
+    const root = libraryRoot(base)
     try {
       createWorkspace(root, 'brand', { title: '品牌', description: '一个工作区', intent: '发布前预热', goals: ['拉新'], audience: '老用户', platform: '竖屏 9:16', style: '暗色科技' })
       const film = addFilm(root, 'brand', 'intro', { brief: '做一支 20 秒预告' })
@@ -228,7 +229,7 @@ describe('片子文件', () => {
       })
       expect(result.result.self).toMatchObject({ name: 'intro', brief: '做一支 20 秒预告', voice: null, variantOf: null })
     } finally {
-      rmSync(root, { recursive: true, force: true })
+      rmSync(base, { recursive: true, force: true })
     }
   })
 
@@ -394,7 +395,7 @@ describe('片子文件', () => {
 
   it('check_cues:按配乐的生成记录核对速度,和声明的拍点对不上就报出来;自由速度声明后跳过', async () => {
     await run('write_file', { file: 'shots/one.html', content: PAGE })
-    // 配乐:bright 的固定速度是 108 BPM,make_music 会把实际速度记进 .motionshot/music.json
+    // 配乐:bright 的固定速度是 108 BPM,make_music 会把实际速度记进 .state/music.json
     const music = await run('make_music', { mood: 'bright', seconds: 8 })
     expect(music.result.bpm).toBe(108)
     const withMusic: FilmDoc = {
@@ -703,7 +704,7 @@ describe('片子文件', () => {
       expect((await run('use_font', { family: 'Noto Sans SC', text: '片头片尾' })).result.ok).toBe(true)
       expect(readFileSync(join(dir, 'assets/fonts/fonts.css'), 'utf8').match(/@font-face/g)).toHaveLength(2)
       // 子集落盘:check_film(aspect=fonts) 靠它核对(去重后的字)
-      const recorded = JSON.parse(readFileSync(join(dir, '.motionshot/fonts.json'), 'utf8')) as Record<string, { subset: string | null }>
+      const recorded = JSON.parse(readFileSync(join(dir, '.state/fonts.json'), 'utf8')) as Record<string, { subset: string | null }>
       expect(recorded['Noto Sans SC']?.subset).toBe([...new Set('片头片尾')].join(''))
     } finally {
       vi.unstubAllGlobals()
@@ -929,7 +930,8 @@ describe('片子文件', () => {
   })
 
   it('update_workspace:把讨论出来的工作区层信息写回;用户手改过的字段不覆盖', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'motionshot-agent-root-'))
+    const base = mkdtempSync(join(tmpdir(), 'motionshot-agent-root-'))
+    const root = libraryRoot(base)
     try {
       createWorkspace(root, 'brand', { title: '品牌' })
       const film = addFilm(root, 'brand', 'intro')
@@ -955,7 +957,7 @@ describe('片子文件', () => {
       // 不在工作区里的片子没有工作区层可写
       expect((await run('update_workspace', { intent: 'x' })).result.ok).toBe(false)
     } finally {
-      rmSync(root, { recursive: true, force: true })
+      rmSync(base, { recursive: true, force: true })
     }
   })
 
@@ -989,7 +991,7 @@ describe('片子文件', () => {
 
 describe('参考视频', () => {
   it('按时刻把参考视频的帧贴回来，一轮超过 6 次就拒绝', async () => {
-    const folder = join(dir, '.motionshot/reference')
+    const folder = join(dir, '.state/reference')
     mkdirSync(folder, { recursive: true })
     const file = join(folder, 'source.mp4')
     execFileSync(ffmpegPath(), ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'color=c=red:s=64x36:d=1', '-t', '1', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', file], { stdio: 'ignore' })
@@ -997,14 +999,14 @@ describe('参考视频', () => {
     expect(seen.result.ok, JSON.stringify(seen.result)).toBe(true)
     expect(seen.images).toHaveLength(1)
     expect(existsSync(seen.images[0]!)).toBe(true)
-    writeFileSync(join(dir, '.motionshot/reference/reads.json'), JSON.stringify({ count: 6 }))
+    writeFileSync(join(dir, '.state/reference/reads.json'), JSON.stringify({ count: 6 }))
     const blocked = await run('read_video', { ts: [0.2] })
     expect(blocked.result.ok).toBe(false)
     expect(String(blocked.result.error)).toContain('6')
   })
 
   it('视频损坏取帧失败时，不白扣 read_video 次数', async () => {
-    const folder = join(dir, '.motionshot/reference')
+    const folder = join(dir, '.state/reference')
     mkdirSync(folder, { recursive: true })
     writeFileSync(join(folder, 'source.mp4'), 'not-a-video')
     const failed = await run('read_video', { ts: [0.2] })
@@ -1021,16 +1023,16 @@ describe('参考视频说明', () => {
   })
 
   it('参考文件不能读成文本，也不能放进剪辑单', async () => {
-    mkdirSync(join(dir, '.motionshot/reference'), { recursive: true })
-    writeFileSync(join(dir, '.motionshot/reference/source.mp4'), 'not-a-video')
-    const read = await run('read_file', { file: '.motionshot/reference/source.mp4' })
+    mkdirSync(join(dir, '.state/reference'), { recursive: true })
+    writeFileSync(join(dir, '.state/reference/source.mp4'), 'not-a-video')
+    const read = await run('read_file', { file: '.state/reference/source.mp4' })
     expect(read.result.ok).toBe(false)
     expect(String(read.result.error)).toContain('read_video')
     await run('write_file', { file: 'shots/one.html', content: PAGE })
     const cut = await run('put_film', {
       film: {
         ...film(),
-        tracks: [{ clips: [{ id: 'stolen', kind: 'video', src: '.motionshot/reference/source.mp4#t=0,1', at: 0, start: 0, end: 1, overrides: [], extra: {} }] }],
+        tracks: [{ clips: [{ id: 'stolen', kind: 'video', src: '.state/reference/source.mp4#t=0,1', at: 0, start: 0, end: 1, overrides: [], extra: {} }] }],
       },
     })
     expect(cut.result.ok).toBe(false)
@@ -1247,8 +1249,8 @@ describe('剪辑单与门禁', () => {
   })
 
   it('range 只是样片:有自己的输出名,不占用交付成片', async () => {
-    expect(sampleOut([10, 20])).toBe('.motionshot/samples/sample-10-20.mp4')
-    expect(sampleOut([0, 4.5])).toBe('.motionshot/samples/sample-0-4.5.mp4')
+    expect(sampleOut([10, 20])).toBe('.state/samples/sample-10-20.mp4')
+    expect(sampleOut([0, 4.5])).toBe('.state/samples/sample-0-4.5.mp4')
   })
 
   it('长片不再强制样片:look 批准后没有 sample 也能整片渲染', async () => {
@@ -1383,12 +1385,12 @@ describe('剪辑单与门禁', () => {
     workspace.approve('treatment')
     const guarded = [
       'film.html',
-      '.motionshot/checkpoints.json',
-      '.motionshot/overrides.json',
-      '.motionshot/decisions.jsonl',
-      '.motionshot/draft.json',
-      '.motionshot/../film.html',
-      'shots/../.motionshot/checkpoints.json',
+      '.state/checkpoints.json',
+      '.state/overrides.json',
+      '.state/decisions.jsonl',
+      '.state/draft.json',
+      '.state/../film.html',
+      'shots/../.state/checkpoints.json',
       'assets/fake.png',
       'shots/.hidden.html',
     ]
@@ -1427,7 +1429,7 @@ describe('剪辑单与门禁', () => {
     await run('log_decision', { category: 'style', subject: '全片', choice: 'keynote' })
     await run('log_decision', { category: 'style', subject: '全片', choice: 'paper' })
     expect(workspace.decisions().map((decision) => decision.choice)).toEqual(['keynote', 'paper'])
-    expect(readFileSync(join(dir, '.motionshot/decisions.jsonl'), 'utf8').trim().split('\n')).toHaveLength(2)
+    expect(readFileSync(join(dir, '.state/decisions.jsonl'), 'utf8').trim().split('\n')).toHaveLength(2)
   })
 
   it('快照与撤销', async () => {
@@ -1781,10 +1783,10 @@ describe.skipIf(!process.env.MOTIONSHOT_NET)('真实出图', () => {
     const second = await run('render_stills', { src: 'shots/blue.html', ts: [1] })
     expect(first.result.ok, JSON.stringify(first.result)).toBe(true)
     expect(second.result.ok, JSON.stringify(second.result)).toBe(true)
-    expect(first.result.image).toMatch(/^\.motionshot\/stills\/[0-9a-f]{16}\.jpe?g$/)
+    expect(first.result.image).toMatch(/^\.state\/stills\/[0-9a-f]{16}\.jpe?g$/)
     expect(second.result.image).not.toBe(first.result.image)
     expect(readFileSync(workspace.path(first.result.image as string)).equals(readFileSync(workspace.path(second.result.image as string)))).toBe(false)
-    expect(first.images[0]).toContain('.motionshot/stills/')
+    expect(first.images[0]).toContain('.state/stills/')
     expect((await run('render_stills', { src: 'shots/red.html', ts: [1] })).result.cached).toBe(true)
     expect(workspace.images().map((image) => image.ref)).toEqual(expect.arrayContaining([first.result.image, second.result.image]))
   }, 240_000)
@@ -1820,6 +1822,8 @@ describe.skipIf(!process.env.MOTIONSHOT_NET)('真实出图', () => {
 })
 
 describe('工作区层的对话', () => {
+  /** 用户给的库根目录;库在它之下的 .motionshot/ */
+  let base = ''
   let root = ''
   let wsDir = ''
   let ws: FilmWorkspace
@@ -1827,13 +1831,14 @@ describe('工作区层的对话', () => {
   const wsRun = (name: string, args: unknown = {}) => executeTool(name, args, wsCtx(), workspaceScopeTools)
 
   beforeEach(() => {
-    root = mkdtempSync(join(tmpdir(), 'motionshot-agent-ws-'))
+    base = mkdtempSync(join(tmpdir(), 'motionshot-agent-ws-'))
+    root = libraryRoot(base)
     createWorkspace(root, 'brand', { title: '品牌' })
     wsDir = join(root, 'brand')
     ws = new FilmWorkspace(wsDir)
   })
   afterEach(() => {
-    rmSync(root, { recursive: true, force: true })
+    rmSync(base, { recursive: true, force: true })
   })
 
   it('只给工作区层的工具', async () => {
@@ -2126,7 +2131,7 @@ describe('工具契约', () => {
     const all = await run('list_files')
     expect(all.result.ok).toBe(true)
     expect(all.result.files).toEqual(expect.arrayContaining(['shots/one.html', 'assets/voice/01.mp3']))
-    expect(JSON.stringify(all.result.files)).not.toContain('.motionshot')
+    expect(JSON.stringify(all.result.files)).not.toContain('.state')
     expect((await run('list_files', { path: 'assets/' })).result.files).toEqual(['assets/voice/01.mp3'])
     expect((await run('list_files', { query: 'one' })).result.files).toEqual(['shots/one.html'])
     const none = await run('list_files', { query: '没有这个' })
@@ -2140,8 +2145,8 @@ describe('工具契约', () => {
       { v: 1, seq: 2, at: '2026-01-01T00:00:01.000Z', pid: 1, round: 1, type: 'request', step: 1, messages: [{ role: 'user', content: '不该出现' }], tools: [], system: 'sha256:x' },
       { v: 1, seq: 3, at: '2026-01-01T00:00:02.000Z', pid: 1, round: 1, type: 'tool', step: 1, name: 'write_file', args: { file: 'b.js' }, ok: true, result: JSON.stringify({ bytes: 3 }) },
     ]
-    mkdirSync(join(dir, '.motionshot'), { recursive: true })
-    writeFileSync(join(dir, '.motionshot/trace.jsonl'), `${events.map((event) => JSON.stringify(event)).join('\n')}\n`)
+    mkdirSync(join(dir, '.state'), { recursive: true })
+    writeFileSync(join(dir, '.state/trace.jsonl'), `${events.map((event) => JSON.stringify(event)).join('\n')}\n`)
     const byTool = await run('recall', { tool: 'read_file' })
     expect(byTool.result).toMatchObject({ ok: true, events: 1 })
     expect(String(byTool.result.text)).toContain('x'.repeat(100))

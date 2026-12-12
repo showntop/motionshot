@@ -3,13 +3,16 @@
 // 参考没有强制力:不载入也能出片,没有任何校验、门禁或渲染依赖它。
 // 四种来源同构,模型不需要知道一份参考来自哪里:
 //   builtin      内置的方法与风格指南
-//   film         片子自带的指南(.motionshot/guides/*.md)
+//   film         片子自带的指南(.state/guides/*.md)
 //   case         我们自己的案例(用本项目的页面契约写的范例工程)
 //   pack:lemo    外部风格包(用户自行安装,不随产品分发)
 // 读外部范例时附带的契约差异说明由包自己声明(contractNote),提示词里不出现任何厂商名。
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve, sep } from 'node:path'
+
+/** 片子自己的状态目录:与 @motionshot/protocol 的 STATE_DIR 同一个名字(本包不依赖 protocol) */
+const FILM_STATE_DIR = '.state'
 
 export type ReferenceKind = 'method' | 'style' | 'example-doc' | 'example-src'
 
@@ -34,7 +37,7 @@ export interface Reference {
 }
 
 export interface ReferenceOptions {
-  /** 片子目录:读 .motionshot/guides/*.md */
+  /** 片子目录:读 .state/guides/*.md */
   filmDir?: string
   /** 案例目录:每部案例是一个可读的范例工程 */
   casesDir?: string | null
@@ -90,7 +93,7 @@ function builtinRefs(): Reference[] {
 
 function filmRefs(filmDir: string | undefined): Reference[] {
   if (!filmDir) return []
-  const dir = join(filmDir, '.motionshot', 'guides')
+  const dir = join(filmDir, FILM_STATE_DIR, 'guides')
   if (!existsSync(dir)) return []
   return readdirSync(dir)
     .filter((file) => file.endsWith('.md') && file === file.toLowerCase())

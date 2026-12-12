@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url'
 import { capabilitySummary, createCapabilities } from '@motionshot/capabilities'
 import { audioSources, llmFromEnv } from '@motionshot/agent'
 import { lemoPackInfo } from '@motionshot/guides'
+import { libraryRoot } from '@motionshot/protocol'
 import { openfilmBin } from '@motionshot/render'
 import { ffmpegPath } from '@motionshot/review'
 
@@ -87,7 +88,7 @@ function checkCapabilities(env: Record<string, string | undefined>): Check[] {
 }
 
 function checkRoot(root: string): Check {
-  const dir = root === 'films' ? join(process.cwd(), 'films') : root
+  const dir = libraryRoot(root === 'films' ? join(process.cwd(), 'films') : root)
   return { label: '项目根', text: existsSync(dir) ? dir : `${dir}(还没有,第一次做片时会建)` }
 }
 

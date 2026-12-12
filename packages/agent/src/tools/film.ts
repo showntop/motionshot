@@ -1,7 +1,7 @@
 // @motionshot/agent — 剪辑单与出片类工具:排剪辑单、出静帧、渲成片、体检、出海报。
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { dirname, extname } from 'node:path'
-import { clipLength, filmDuration, normalizeClip, type Clip, type FilmDoc } from '@motionshot/protocol'
+import { clipLength, filmDuration, normalizeClip, STATE_DIR, type Clip, type FilmDoc } from '@motionshot/protocol'
 import { filmKey, renderFilmSmart, renderStills } from '@motionshot/render'
 import { DEFAULT_REVIEW_LIMITS, MAX_SHEET_BYTES, contactSheet, grabFrame, probe, review, reviewTracks, stillShots, type Finding, type ReviewLimits } from '@motionshot/review'
 import { shortHash } from '../film-workspace.js'
@@ -11,10 +11,10 @@ import { densityOf, localScripts } from './checks.js'
 import { POSTER, commitFilm, done, fail, fileHash, fillOpenClips, guardedOut, mediaIssues, num, numbers, qualityProfile, schema, str, text, tryRead, type ToolDefinition } from './shared.js'
 import type { FilmWorkspace } from '../film-workspace.js'
 
-/** 样片(range)的输出名:放在 .motionshot/samples/,绝不占用交付文件名 */
+/** 样片(range)的输出名:放在 .state/samples/,绝不占用交付文件名 */
 export function sampleOut(range: number[]): string {
   const at = (n: number): string => String(Math.round(n * 1000) / 1000)
-  return `.motionshot/samples/sample-${at(range[0]!)}-${at(range[1]!)}.mp4`
+  return `${STATE_DIR}/samples/sample-${at(range[0]!)}-${at(range[1]!)}.mp4`
 }
 
 /** 字号下限:横屏不小于画面高度的 4.5%,竖屏不小于 5.5%(见 guides/subtitle.md) */
@@ -232,7 +232,7 @@ export const filmTools: ToolDefinition[] = [
         }
         const { image } = await renderStills(workspace.dir, { src, ts }, undefined, ctx.signal)
         // OpenFilm 按时刻命名静帧,不同页面取同一时刻会互相覆盖;留一份按缓存键命名的副本
-        const kept = `.motionshot/stills/${key}${extname(image) || '.png'}`
+        const kept = `${STATE_DIR}/stills/${key}${extname(image) || '.png'}`
         mkdirSync(dirname(workspace.path(kept)), { recursive: true })
         cpSync(workspace.path(image), workspace.path(kept))
         workspace.remember(key, kept)
@@ -246,7 +246,7 @@ export const filmTools: ToolDefinition[] = [
   {
     name: 'render_film',
     description:
-      '渲染成片。整片渲染要求 look(分镜与关键帧)已被用户批准;range 或 chapter 可以只渲一小段做样片(样片写在 .motionshot/samples/,不占用交付文件名;range 盖住整片时按整片处理,门禁照常)。画面密度(单个镜头最长 10 秒、每分钟至少 8 个镜头)只是参考:不达标照样渲,数字放在 warnings 里;阈值可以用 maxShotSeconds / minShotsPerMinute 改。要不要先渲样片给用户看由你判断,长片建议先渲 10–15 秒。剪辑单与页面没变时命中缓存。成片写回 cache 后用 review_film 体检。',
+      '渲染成片。整片渲染要求 look(分镜与关键帧)已被用户批准;range 或 chapter 可以只渲一小段做样片(样片写在 .state/samples/,不占用交付文件名;range 盖住整片时按整片处理,门禁照常)。画面密度(单个镜头最长 10 秒、每分钟至少 8 个镜头)只是参考:不达标照样渲,数字放在 warnings 里;阈值可以用 maxShotSeconds / minShotsPerMinute 改。要不要先渲样片给用户看由你判断,长片建议先渲 10–15 秒。剪辑单与页面没变时命中缓存。成片写回 cache 后用 review_film 体检。',
     parameters: schema({
       out: str('输出文件名,缺省 <片子名>.mp4'),
       range: { type: 'array', items: { type: 'number' }, description: '[起, 止] 秒,只渲一段' },
@@ -404,7 +404,7 @@ export const filmTools: ToolDefinition[] = [
       }
       const sheet = await contactSheet(target)
       // 联系表留在片子里,工作台的对话里要显示它
-      const kept = `.motionshot/stills/review-${rounds}.png`
+      const kept = `${STATE_DIR}/stills/review-${rounds}.png`
       mkdirSync(dirname(workspace.path(kept)), { recursive: true })
       cpSync(sheet, workspace.path(kept))
       rmSync(sheet, { force: true })
@@ -422,7 +422,7 @@ export const filmTools: ToolDefinition[] = [
         const picked = pages.length <= 4 ? pages : [0, 1, 2, 3].map((slot) => pages[Math.floor(((slot + 0.5) * pages.length) / 4)]!)
         for (const clip of picked) {
           const length = clipLength(clip) ?? 1
-          const out = `.motionshot/stills/review-${rounds}-${clip.id}.jpg`
+          const out = `${STATE_DIR}/stills/review-${rounds}-${clip.id}.jpg`
           try {
             await grabFrame(target, clip.at + length / 2, workspace.path(out))
             if (statSync(workspace.path(out)).size <= MAX_SHEET_BYTES) stills.push(out)

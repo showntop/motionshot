@@ -109,8 +109,8 @@ describe('参考注册表', () => {
 
   it('片子自带指南按文件名列出', () => {
     const film = join(home, 'film')
-    mkdirSync(join(film, '.motionshot', 'guides'), { recursive: true })
-    writeFileSync(join(film, '.motionshot', 'guides', 'my-style.md'), '# mine')
+    mkdirSync(join(film, '.state', 'guides'), { recursive: true })
+    writeFileSync(join(film, '.state', 'guides', 'my-style.md'), '# mine')
     const refs = listReferences({ home, lemoLib: null, filmDir: film })
     expect(refs.at(-1)).toMatchObject({ id: 'guide:film-my-style', source: 'film', kind: 'method' })
     expect(readReference(refs, 'guide:film-my-style').text).toBe('# mine')

@@ -10,6 +10,7 @@ import { SpanLog, type SpanHandle } from './otel.js'
 import { createOpenAILLM, countImageMessages, hydrateImages, pruneImages, visionMessage, IMAGE_CAPTION, LLMTimeoutError, type LLM, type LLMMessage, type LLMUsage } from './llm.js'
 import { resetReferenceReads } from './reference.js'
 import { lemoPackInfo, listReferences, type ReferenceOptions } from '@motionshot/guides'
+import { STATE_DIR } from '@motionshot/protocol'
 import { capabilitySummary, createCapabilities, type Capabilities } from '@motionshot/capabilities'
 import { executeTool, qualityProfile, readOnlyToolNames, toolDefinitionsOf, toolNote, autoReply, tryRead, type Pause, type ToolContext, type ToolDefinition, type ToolRun } from './tools/index.js'
 import { systemPrompt } from './prompt.js'
@@ -208,7 +209,7 @@ function readImageDataUrl(path: string): string | null {
 }
 
 /** 旧片子留下的对话投影(整份 messages);只用来一次性迁进 trace,不再读写 */
-const LEGACY_CONVERSATION_FILE = '.motionshot/conversation.json'
+const LEGACY_CONVERSATION_FILE = `${STATE_DIR}/conversation.json`
 
 /**
  * 没有活跃 agent(只浏览)时的撤销:工作区回滚之后,回滚点也要记进 trace 与对话日志。

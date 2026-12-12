@@ -26,8 +26,8 @@ beforeEach(() => {
   writeFileSync(join(dir, 'shots/one.html'), PAGE)
   mkdirSync(join(dir, 'assets'))
   writeFileSync(join(dir, 'assets/a.wav'), 'wav')
-  mkdirSync(join(dir, '.motionshot/cache/render'), { recursive: true })
-  writeFileSync(join(dir, '.motionshot/cache/render/old.mp4'), 'old-segment')
+  mkdirSync(join(dir, '.state/cache/render'), { recursive: true })
+  writeFileSync(join(dir, '.state/cache/render/old.mp4'), 'old-segment')
 })
 afterEach(() => {
   rmSync(dir, { recursive: true, force: true })
@@ -35,18 +35,18 @@ afterEach(() => {
 
 const inode = (path: string): number => statSync(path).ino
 const text = (path: string): string => readFileSync(join(dir, path), 'utf8')
-const state = (name: string): unknown => JSON.parse(text(`.motionshot/${name}`))
+const state = (name: string): unknown => JSON.parse(text(`.state/${name}`))
 
 describe('镜头关键帧索引', () => {
   it('stills.json 记住镜头 → 关键帧;草稿里写,合并后回到片子', () => {
-    workspace.attachStill('01', '.motionshot/stills/a.png')
-    expect(workspace.stillsByShot()).toEqual({ '01': '.motionshot/stills/a.png' })
+    workspace.attachStill('01', '.state/stills/a.png')
+    expect(workspace.stillsByShot()).toEqual({ '01': '.state/stills/a.png' })
     const draft = workspace.beginDraft('返修', 0)
-    workspace.attachStill('02', '.motionshot/stills/b.png')
-    expect(workspace.stillsByShot()).toEqual({ '01': '.motionshot/stills/a.png', '02': '.motionshot/stills/b.png' })
-    expect(existsSync(join(dir, `.motionshot/drafts/${draft.id}/.motionshot/stills.json`))).toBe(true)
+    workspace.attachStill('02', '.state/stills/b.png')
+    expect(workspace.stillsByShot()).toEqual({ '01': '.state/stills/a.png', '02': '.state/stills/b.png' })
+    expect(existsSync(join(dir, `.state/drafts/${draft.id}/.state/stills.json`))).toBe(true)
     expect(workspace.commitDraft()).toBe(true)
-    expect(workspace.stillsByShot()).toEqual({ '01': '.motionshot/stills/a.png', '02': '.motionshot/stills/b.png' })
+    expect(workspace.stillsByShot()).toEqual({ '01': '.state/stills/a.png', '02': '.state/stills/b.png' })
   })
 })
 
@@ -55,22 +55,22 @@ describe('返修草稿', () => {
     const snapshot = workspace.snapshot('换个标题')
     const draft = workspace.beginDraft('换个标题', snapshot)
     expect(workspace.inDraft).toBe(true)
-    expect(workspace.dir).toBe(join(dir, '.motionshot', 'drafts', String(draft.id)))
+    expect(workspace.dir).toBe(join(dir, '.state', 'drafts', String(draft.id)))
     expect(workspace.draft()).toMatchObject({ id: draft.id, label: '换个标题', snapshot })
 
     writeFileSync(workspace.path('shots/one.html'), PAGE.replace('2', '3'))
     writeFileSync(workspace.path('assets/b.wav'), 'new')
     writeFileSync(workspace.path('film.mp4'), 'rendered')
-    writeFileSync(workspace.path('.motionshot/checkpoints.json'), '{"look":{"approved":true}}')
+    writeFileSync(workspace.path('.state/checkpoints.json'), '{"look":{"approved":true}}')
     workspace.appendDecision({ category: 'style', subject: 'x', choice: 'y' })
-    workspace.remember('k', '.motionshot/stills/k.png')
+    workspace.remember('k', '.state/stills/k.png')
 
     // 真正的文件夹还是开工前的样子;素材与分段缓存是硬链接
     expect(text('shots/one.html')).toBe(PAGE)
     expect(existsSync(join(dir, 'film.mp4'))).toBe(false)
-    expect(existsSync(join(dir, '.motionshot/checkpoints.json'))).toBe(false)
+    expect(existsSync(join(dir, '.state/checkpoints.json'))).toBe(false)
     expect(inode(join(workspace.dir, 'assets/a.wav'))).toBe(inode(join(dir, 'assets/a.wav')))
-    expect(inode(join(workspace.dir, '.motionshot/cache/render/old.mp4'))).toBe(inode(join(dir, '.motionshot/cache/render/old.mp4')))
+    expect(inode(join(workspace.dir, '.state/cache/render/old.mp4'))).toBe(inode(join(dir, '.state/cache/render/old.mp4')))
     rmSync(workspace.path('assets/a.wav'))
 
     expect(workspace.commitDraft()).toBe(true)
@@ -82,8 +82,8 @@ describe('返修草稿', () => {
     expect(existsSync(join(dir, 'assets/a.wav'))).toBe(true)
     expect(existsSync(join(dir, 'assets/b.wav'))).toBe(true)
     expect(workspace.decisions().map((decision) => decision.choice)).toEqual(['y'])
-    expect(existsSync(join(dir, '.motionshot', 'drafts', String(draft.id)))).toBe(false)
-    expect(existsSync(join(dir, '.motionshot/draft.json'))).toBe(false)
+    expect(existsSync(join(dir, '.state', 'drafts', String(draft.id)))).toBe(false)
+    expect(existsSync(join(dir, '.state/draft.json'))).toBe(false)
     expect(workspace.outName()).toBe(`${dir.split('/').pop()}.mp4`)
   })
 
@@ -181,14 +181,14 @@ describe('agent 循环里的草稿', () => {
     expect(events.at(-1)).toMatchObject({ type: 'done', draft: 'committed' })
     expect(text('shots/one.html')).toContain('duration: 3')
     expect(workspace.snapshots()).toHaveLength(1)
-    expect(existsSync(join(dir, '.motionshot/conversation.json'))).toBe(true)
+    expect(existsSync(join(dir, '.state/conversation.json'))).toBe(true)
 
     // 撤销已合并的一轮:文件和对话都回到这一轮之前,模型不会以为改过
     expect(agent.history.map((message) => message.content)).toEqual(['第一次做', '做好了', '换个时长', null, expect.any(String), '改好了'])
     expect(agent.undo()).toEqual({ kind: 'snapshot', id: 1, label: '换个时长' })
     expect(text('shots/one.html')).toBe(PAGE)
     expect(agent.history.map((message) => message.content)).toEqual(['第一次做', '做好了'])
-    expect(JSON.parse(readFileSync(join(dir, '.motionshot/conversation.json'), 'utf8')).messages).toHaveLength(2)
+    expect(JSON.parse(readFileSync(join(dir, '.state/conversation.json'), 'utf8')).messages).toHaveLength(2)
     expect(agent.undo()).toBeNull()
   })
 
@@ -206,7 +206,7 @@ describe('agent 循环里的草稿', () => {
     writeFileSync(join(dir, 'kept.mp4'), '没动过的成片')
     const change = { role: 'assistant', content: null, tool_calls: [toolCall('w', 'write_file', { file: 'shots/one.html', content: PAGE.replace('2', '3') })] } as LLMMessage
     const agent = new Agent({
-      llm: new ScriptedLLM([change, final(`成片:${join(dir, '.motionshot/drafts/1/main.mp4')}`)]),
+      llm: new ScriptedLLM([change, final(`成片:${join(dir, '.state/drafts/1/main.mp4')}`)]),
       capabilities: createCapabilities({ env: {}, fetchImpl }),
       workspace,
       onEvent: (event) => {
@@ -323,7 +323,7 @@ describe('assets/ 下自己写的文件', () => {
 describe('草稿合并带走工具状态', () => {
   it('事实台账、配音索引、长片记忆与字体记录:入草稿、合并回去都在', () => {
     for (const name of ['research.json', 'voice-index.json', 'memory.json', 'fonts.json']) {
-      writeFileSync(join(dir, '.motionshot', name), JSON.stringify({ from: 'home' }))
+      writeFileSync(join(dir, '.state', name), JSON.stringify({ from: 'home' }))
     }
     const snapshot = workspace.snapshot('开工前')
     workspace.beginDraft('记台账', snapshot)
@@ -332,12 +332,12 @@ describe('草稿合并带走工具状态', () => {
     expect(workspace.commitDraft()).toBe(true)
     expect(state('research.json')).toEqual({ entries: [{ id: 'r1', claim: '装机量 500 台' }] })
     for (const name of ['voice-index.json', 'memory.json', 'fonts.json']) {
-      expect(existsSync(join(dir, '.motionshot', name)), name).toBe(true)
+      expect(existsSync(join(dir, '.state', name)), name).toBe(true)
     }
   })
 
   it('真目录里已有状态文件时开草稿不报错:草稿的状态目录要先建好', () => {
-    writeFileSync(join(dir, '.motionshot', 'checkpoints.json'), JSON.stringify({ look: { approved: true } }))
+    writeFileSync(join(dir, '.state', 'checkpoints.json'), JSON.stringify({ look: { approved: true } }))
     expect(() => workspace.beginDraft('第二轮', workspace.snapshot('开工前'))).not.toThrow()
     expect(existsSync(join(workspace.stateDir, 'checkpoints.json'))).toBe(true)
   })

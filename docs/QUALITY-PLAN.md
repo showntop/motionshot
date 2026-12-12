@@ -24,12 +24,12 @@
 
 | 层 | 内容 | 位置 |
 |---|---|---|
-| 工作区 | `title`、`description`(一句话);`background`、`intent`、`goals`、`audience`、`platform`、`style`、`cover`(选填) | `<工作区>/.motionshot/workspace.json`、`cover.png` |
-| 片子 | 一句话需求(`brief`)、显示名、是否变体、本片音色(`voice`) | `<片>/.motionshot/film.json` |
+| 工作区 | `title`、`description`(一句话);`background`、`intent`、`goals`、`audience`、`platform`、`style`、`cover`(选填) | `<工作区>/.state/workspace.json`、`cover.png` |
+| 片子 | 一句话需求(`brief`)、显示名、是否变体、本片音色(`voice`) | `<片>/.state/film.json` |
 | 片子 | 完整简报与策划,自由文本 | `<片>/treatment.md` |
-| 章 | 章节进度 | `<片>/.motionshot/chapters.json` |
+| 章 | 章节进度 | `<片>/.state/chapters.json` |
 
-建工作区只填名称和一句话,其余不强制:用户多半说不清,这些信息在讨论里长出来。agent 第一次开工时先写出自己的理解让用户确认,再用 `update_workspace` 写回;用户在工作台手改过的字段记在 `.motionshot/workspace-human.json`,agent 不覆盖。
+建工作区只填名称和一句话,其余不强制:用户多半说不清,这些信息在讨论里长出来。agent 第一次开工时先写出自己的理解让用户确认,再用 `update_workspace` 写回;用户在工作台手改过的字段记在 `.state/workspace-human.json`,agent 不覆盖。
 
 不新建 `plan.json`,不做策划解析器。旧单片子结构不再兼容。
 
@@ -218,7 +218,7 @@ P0–P4 的代码都已落地并已提交;当前 `pnpm typecheck` 通过,默认 
 
 | 项 | 落点 |
 |---|---|
-| 分章 | `plan_chapters` 写 `.motionshot/chapters.json`(每段 2–5 分钟,合计 ≤30 分钟);`mark_chapter` 记进度。仅内部使用,不暴露为用户确认 |
+| 分章 | `plan_chapters` 写 `.state/chapters.json`(每段 2–5 分钟,合计 ≤30 分钟);`mark_chapter` 记进度。仅内部使用,不暴露为用户确认 |
 | 段落门禁 | 超过 5 分钟时在内部拆段;`request_approval` 只接受 `treatment` / `look` / `sample`,`chapter:<id>` 会被拒绝;`render_film(chapter="<id>")` 只用于渲一段小样自审 |
 | 跨轮次状态 | 段的进度写进真正的文件夹,草稿丢掉也还在 |
 | 按段推进 | `agent/src/director.ts`:每段一个干净上下文,已渲过的段记进度;不停下来向用户确认段落;CLI `--chapters`;工作台 `POST …/direct` |

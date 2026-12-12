@@ -18,10 +18,10 @@ describe('参考文件', () => {
     ])
     const image = stored.find((item) => item.kind === 'image')!
     const video = stored.find((item) => item.kind === 'video')!
-    expect(image.rel.startsWith('.motionshot/reference/images/')).toBe(true)
+    expect(image.rel.startsWith('.state/reference/images/')).toBe(true)
     expect(image.image).toBe(image.abs)
     expect(existsSync(image.abs)).toBe(true)
-    expect(video.rel).toBe('.motionshot/reference/source.mp4')
+    expect(video.rel).toBe('.state/reference/source.mp4')
     expect(video.image).toBeNull()
     expect(referenceVideo(home)).toEqual({ rel: video.rel, abs: video.abs })
     expect(readFileSync(video.abs).toString()).toBe('video-bytes')
@@ -32,7 +32,7 @@ describe('参考文件', () => {
     const first = await storeReferences(home, [{ name: 'a.mp4', data: Buffer.from('one') }])
     const second = await storeReferences(home, [{ name: 'b.webm', data: Buffer.from('two') }])
     expect(existsSync(first[0]!.abs)).toBe(false)
-    expect(referenceVideo(home)?.rel).toBe('.motionshot/reference/source.webm')
+    expect(referenceVideo(home)?.rel).toBe('.state/reference/source.webm')
     expect(readFileSync(second[0]!.abs).toString()).toBe('two')
   })
 
@@ -57,16 +57,16 @@ describe('参考文件', () => {
   })
 
   it('剪辑单里的参考路径认得出，绕一层目录也认得出', () => {
-    expect(isReferenceSrc('.motionshot/reference/source.mp4')).toBe(true)
-    expect(isReferenceSrc('.motionshot/reference/source.mp4#t=0,2')).toBe(true)
+    expect(isReferenceSrc('.state/reference/source.mp4')).toBe(true)
+    expect(isReferenceSrc('.state/reference/source.mp4#t=0,2')).toBe(true)
     expect(isReferenceSrc('shots/one.html')).toBe(false)
     expect(isReferenceSrc('assets/reference/source.mp4')).toBe(false)
-    expect(isReferenceSrc('foo/../../.motionshot/reference/source.mp4')).toBe(true)
-    expect(isReferenceSrc('../other/.motionshot/reference/source.mp4')).toBe(true)
+    expect(isReferenceSrc('foo/../../.state/reference/source.mp4')).toBe(true)
+    expect(isReferenceSrc('../other/.state/reference/source.mp4')).toBe(true)
   })
 
   it('给模型的说明只指向这条视频', () => {
-    expect(referenceNote('.motionshot/reference/source.mp4')).toContain('.motionshot/reference/source.mp4')
-    expect(referenceNote('.motionshot/reference/source.mp4')).toContain('read_video')
+    expect(referenceNote('.state/reference/source.mp4')).toContain('.state/reference/source.mp4')
+    expect(referenceNote('.state/reference/source.mp4')).toContain('read_video')
   })
 })

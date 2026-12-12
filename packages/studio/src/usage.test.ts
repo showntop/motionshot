@@ -17,7 +17,7 @@ describe('token 台账', () => {
     const log = usageLogger(dir)
     log({ model: 'm', promptTokens: 10, completionTokens: 5, totalTokens: 15 })
     log({ model: 'm', promptTokens: 3, completionTokens: 1, totalTokens: 4 })
-    const lines = readFileSync(join(dir, '.motionshot', 'usage.jsonl'), 'utf8').trim().split('\n')
+    const lines = readFileSync(join(dir, 'usage.jsonl'), 'utf8').trim().split('\n')
     expect(lines).toHaveLength(2)
     expect(JSON.parse(lines[0]!)).toMatchObject({ model: 'm', promptTokens: 10, completionTokens: 5, totalTokens: 15 })
     expect(JSON.parse(lines[0]!).at).toMatch(/^\d{4}-\d{2}-\d{2}T/)

@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { forkCase, listCases, readCase } from './cases.js'
 import { listWorkspaces, readFilmMeta, readWorkspaceInfo } from './library.js'
+import { libraryRoot } from './paths.js'
 
 const FILM = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=640, height=360"></head><body>
 <section><iframe id="shot-one" src="shots/one.html#t=0,2" data-shot="one"></iframe></section>
@@ -11,14 +12,18 @@ const FILM = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewp
 const PAGE = '<script>window.film = { duration: 2, ready: Promise.resolve(), frame(t) {} };</script>'
 
 let cases = ''
+/** 用户给的库根目录 */
+let base = ''
+/** 库根 */
 let root = ''
 beforeEach(() => {
   cases = mkdtempSync(join(tmpdir(), 'motionshot-cases-'))
-  root = mkdtempSync(join(tmpdir(), 'motionshot-cases-root-'))
+  base = mkdtempSync(join(tmpdir(), 'motionshot-cases-root-'))
+  root = libraryRoot(base)
 })
 afterEach(() => {
   rmSync(cases, { recursive: true, force: true })
-  rmSync(root, { recursive: true, force: true })
+  rmSync(base, { recursive: true, force: true })
 })
 
 /** 一个最小的案例:case.json + film(剪辑单、页面、素材、成片、状态) */
@@ -26,13 +31,13 @@ function makeCase(id: string, extra: Record<string, unknown> = {}): void {
   const film = join(cases, id, 'film')
   mkdirSync(join(film, 'shots'), { recursive: true })
   mkdirSync(join(film, 'assets'), { recursive: true })
-  mkdirSync(join(film, '.motionshot'), { recursive: true })
+  mkdirSync(join(film, '.state'), { recursive: true })
   writeFileSync(join(film, 'film.html'), FILM)
   writeFileSync(join(film, 'shots/one.html'), PAGE)
   writeFileSync(join(film, 'treatment.md'), '# 策划')
   writeFileSync(join(film, 'assets/tone.wav'), 'wav')
   writeFileSync(join(film, 'main.mp4'), 'film')
-  writeFileSync(join(film, '.motionshot/checkpoints.json'), '{"look":{"approved":true}}')
+  writeFileSync(join(film, '.state/checkpoints.json'), '{"look":{"approved":true}}')
   writeFileSync(join(cases, id, 'case.json'), JSON.stringify({ title: '片头', description: '一个片头', say: '做一支 8 秒片头', tags: ['品牌'], seconds: 8, orientation: 'landscape', ...extra }))
 }
 
@@ -61,7 +66,7 @@ describe('案例', () => {
     expect(statSync(join(forked.film.dir, 'assets/tone.wav')).ino).toBe(statSync(join(cases, 'logo-sting/film/assets/tone.wav')).ino)
     // 成片与案例的状态不带:新工作区从零开始
     expect(existsSync(join(forked.film.dir, 'main.mp4'))).toBe(false)
-    expect(existsSync(join(forked.film.dir, '.motionshot/checkpoints.json'))).toBe(false)
+    expect(existsSync(join(forked.film.dir, '.state/checkpoints.json'))).toBe(false)
     expect(readFilmMeta(forked.film.dir)).toMatchObject({ label: '片头', brief: '做一支 8 秒片头' })
     expect(readWorkspaceInfo(forked.workspace.dir)).toMatchObject({ title: '片头', description: '一个片头', background: '频道每支片子前面都用', intent: '频道开场', platform: '横屏 16:9', style: '暗色科技' })
   })

@@ -4,6 +4,7 @@
 // 得有工具查得出来(check_film 的 aspect=fonts)。
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { STATE_DIR } from '@motionshot/protocol'
 import type { FilmWorkspace } from '../film-workspace.js'
 import { done, fail, schema, str, text, type ToolDefinition } from './shared.js'
 
@@ -11,7 +12,7 @@ import { done, fail, schema, str, text, type ToolDefinition } from './shared.js'
 const BROWSER_UA = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36'
 const FONTS_DIR = 'assets/fonts'
 const FONTS_CSS = `${FONTS_DIR}/fonts.css`
-/** 字体子集的记录:写在 .motionshot/,给 check_film(aspect=fonts) 核对用 */
+/** 字体子集的记录:写在 .state/,给 check_film(aspect=fonts) 核对用 */
 const FONTS_STATE = 'fonts.json'
 
 interface FontRecord {
@@ -352,7 +353,7 @@ function textSources(workspace: FilmWorkspace): Array<{ ref: string; chars: Set<
   const out: Array<{ ref: string; chars: Set<string> }> = []
   const walk = (folder: string, relDir: string): void => {
     for (const name of readdirSync(folder).sort()) {
-      if (name === '.motionshot' || name === 'node_modules') continue
+      if (name === STATE_DIR || name === 'node_modules') continue
       const full = join(folder, name)
       if (statSync(full).isDirectory()) {
         // 第三方库与字体文件不是这部片子写的字
