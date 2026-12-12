@@ -977,13 +977,64 @@ describe('片子文件', () => {
 
   it('只读名单:读文件、查清单、算一算在里面;会写片子的一个都不在', () => {
     const readOnly = readOnlyToolNames()
-    for (const name of ['get_workspace', 'read_file', 'list_files', 'list_references', 'read_reference', 'read_research', 'check_facts', 'read_memory', 'recall', 'check_plan', 'check_film', 'check_subtitles', 'check_cues', 'list_voices', 'find_audio']) {
+    for (const name of ['get_workspace', 'read_file', 'list_files', 'list_references', 'read_reference', 'read_video', 'read_research', 'check_facts', 'read_memory', 'recall', 'check_plan', 'check_film', 'check_subtitles', 'check_cues', 'list_voices', 'find_audio']) {
       expect(readOnly.has(name), name).toBe(true)
     }
     // 落盘、生成、渲染、合成、申请门禁:重发同一个调用有副作用,必须按次数熔断
     for (const name of ['write_file', 'delete_file', 'put_film', 'patch_film', 'generate_voice', 'voice_cues', 'get_media', 'make_music', 'make_sfx', 'use_audio', 'use_lib', 'use_font', 'mix_audio', 'render_stills', 'render_film', 'review_film', 'make_poster', 'export_subtitles', 'add_memory', 'add_research', 'log_decision', 'request_approval']) {
       expect(readOnly.has(name), name).toBe(false)
     }
+  })
+})
+
+describe('参考视频', () => {
+  it('按时刻把参考视频的帧贴回来，一轮超过 6 次就拒绝', async () => {
+    const folder = join(dir, '.motionshot/reference')
+    mkdirSync(folder, { recursive: true })
+    const file = join(folder, 'source.mp4')
+    execFileSync(ffmpegPath(), ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'color=c=red:s=64x36:d=1', '-t', '1', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', file], { stdio: 'ignore' })
+    const seen = await run('read_video', { ts: [0.2] })
+    expect(seen.result.ok, JSON.stringify(seen.result)).toBe(true)
+    expect(seen.images).toHaveLength(1)
+    expect(existsSync(seen.images[0]!)).toBe(true)
+    writeFileSync(join(dir, '.motionshot/reference/reads.json'), JSON.stringify({ count: 6 }))
+    const blocked = await run('read_video', { ts: [0.2] })
+    expect(blocked.result.ok).toBe(false)
+    expect(String(blocked.result.error)).toContain('6')
+  })
+
+  it('视频损坏取帧失败时，不白扣 read_video 次数', async () => {
+    const folder = join(dir, '.motionshot/reference')
+    mkdirSync(folder, { recursive: true })
+    writeFileSync(join(folder, 'source.mp4'), 'not-a-video')
+    const failed = await run('read_video', { ts: [0.2] })
+    expect(failed.result.ok).toBe(false)
+    expect(existsSync(join(folder, 'reads.json'))).toBe(false)
+  })
+})
+
+describe('参考视频说明', () => {
+  it('没有参考视频时让模型去看消息里的图片', async () => {
+    const result = await run('read_video', { ts: [0.5] })
+    expect(result.result.ok).toBe(false)
+    expect(String(result.result.error)).toContain('图片')
+  })
+
+  it('参考文件不能读成文本，也不能放进剪辑单', async () => {
+    mkdirSync(join(dir, '.motionshot/reference'), { recursive: true })
+    writeFileSync(join(dir, '.motionshot/reference/source.mp4'), 'not-a-video')
+    const read = await run('read_file', { file: '.motionshot/reference/source.mp4' })
+    expect(read.result.ok).toBe(false)
+    expect(String(read.result.error)).toContain('read_video')
+    await run('write_file', { file: 'shots/one.html', content: PAGE })
+    const cut = await run('put_film', {
+      film: {
+        ...film(),
+        tracks: [{ clips: [{ id: 'stolen', kind: 'video', src: '.motionshot/reference/source.mp4#t=0,1', at: 0, start: 0, end: 1, overrides: [], extra: {} }] }],
+      },
+    })
+    expect(cut.result.ok).toBe(false)
+    expect(JSON.stringify(cut.result)).toContain('参考')
   })
 })
 

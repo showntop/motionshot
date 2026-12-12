@@ -323,6 +323,14 @@ export const IMAGE_CAPTION = '上一步工具产出的图片(按顺序):'
 /** trace 里只记图片路径,不记 base64:一张图几 MB,记进事件流会让 trace 放大几十倍 */
 export const LOCAL_IMAGE_PREFIX = 'motionshot-local:'
 
+/** 用户消息附带的参考图:文字是原话,图片先记本地路径,恢复时再读成 data URL */
+export function userImageMessage(text: string, paths: string[]): LLMMessage {
+  return {
+    role: 'user',
+    content: [{ type: 'text', text }, ...paths.map((path) => ({ type: 'image_url' as const, image_url: { url: `${LOCAL_IMAGE_PREFIX}${path}` } }))],
+  }
+}
+
 /** 恢复出来的图片消息:先带本地路径,发请求前由 hydrateImages 读成 data URL */
 export function localImageMessage(paths: string[]): LLMMessage {
   return {
@@ -345,7 +353,10 @@ export function hydrateImages(messages: LLMMessage[], read: (path: string) => st
       const url = read(part.image_url.url.slice(LOCAL_IMAGE_PREFIX.length))
       return url ? [{ type: 'image_url' as const, image_url: { url } }] : []
     })
-    return parts.some((part) => part.type === 'image_url') ? [{ ...message, content: parts }] : []
+    if (parts.some((part) => part.type === 'image_url')) return [{ ...message, content: parts }]
+    // 参考图读不到时仍留下用户原话。只剩「上一步产出了图片」这种说明时整条丢掉,免得模型以为自己看过
+    const text = parts.flatMap((part) => (part.type === 'text' ? [part.text] : [])).join('')
+    return text && text !== IMAGE_CAPTION ? [{ ...message, content: text }] : []
   })
 }
 

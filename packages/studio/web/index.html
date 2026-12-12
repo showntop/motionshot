@@ -156,6 +156,10 @@
         <textarea id="draft" rows="1" placeholder="说说你想怎么改…" title="Enter 发送,Shift + Enter 换行" onkeydown="if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();send()}"></textarea>
         <div class="composer-bar">
           <div class="composer-tools">
+            <button class="tool-btn" id="refBtn" type="button" title="附上参考图或参考视频" aria-label="附上参考">
+              <svg class="ic ic-sm"><use href="#i-plus"/></svg>
+            </button>
+            <input id="refInput" type="file" accept=".png,.jpg,.jpeg,.webp,.gif,.mp4,.webm,.mov" multiple hidden />
             <div class="modelpick" id="modelPick" hidden>
               <button class="tool-btn" id="modelBtn" type="button" title="切换模型" aria-haspopup="listbox" aria-expanded="false">
                 <svg class="ic ic-sm"><use href="#i-cpu"/></svg><span class="model-name" id="modelName">模型</span><svg class="ic ic-xs"><use href="#i-down"/></svg>

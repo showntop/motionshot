@@ -421,6 +421,97 @@ describe('工作台:状态', () => {
 })
 
 describe('工作台:对话与草稿', () => {
+  it('参考图随这句话进模型,参考视频只把路径写进消息', async () => {
+    await post('/api/workspaces', { title: 'demo', film: true })
+    const llm = new ScriptedLLM([{ role: 'assistant', content: '看到了' }])
+    const talking = await open({ llm })
+    try {
+      const talk = `http://127.0.0.1:${talking.url.split(':').pop()}`
+      const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
+      const res = await fetch(`${talk}/api/workspaces/demo/films/main/agent`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          message: '照这个气质',
+          references: [
+            { name: 'cover.png', data: png },
+            { name: 'spot.mp4', data: Buffer.from('video-bytes').toString('base64') },
+          ],
+        }),
+      })
+      expect(res.status).toBe(200)
+      await res.text()
+      const request = llm.requests[0]!
+      const user = request.messages.find((message) => message.role === 'user' && Array.isArray(message.content))
+      const parts = user!.content as Array<{ type: string; text?: string; image_url?: { url: string } }>
+      expect(parts.some((part) => part.type === 'text' && part.text?.includes('read_video'))).toBe(true)
+      expect(parts.some((part) => part.image_url?.url.startsWith('data:image/png;base64,'))).toBe(true)
+      expect(existsSync(join(root, 'demo/main/.motionshot/reference/source.mp4'))).toBe(true)
+      const state = (await (await fetch(`${talk}/api/workspaces/demo/films/main`)).json()) as { conversation: Array<{ kind: string; text?: string }> }
+      expect(state.conversation[0]).toMatchObject({ kind: 'user', text: '照这个气质\n参考：cover.png、spot.mp4' })
+    } finally {
+      await talking.close()
+    }
+  })
+
+  it('正在跑这一轮或没配模型时，拒掉的请求不会把现有的参考视频覆盖掉', async () => {
+    await post('/api/workspaces', { title: 'demo', film: true })
+    const refDir = join(root, 'demo/main/.motionshot/reference')
+    mkdirSync(refDir, { recursive: true })
+    writeFileSync(join(refDir, 'source.mp4'), 'original-ref')
+    // 没配模型 -> 503，但现有参考原封不动
+    const noLlm = await fetch(`${base}/api/workspaces/demo/films/main/agent`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        message: '新参考',
+        references: [{ name: 'next.mp4', data: Buffer.from('overwritten').toString('base64') }],
+      }),
+    })
+    expect(noLlm.status).toBe(503)
+    expect(readFileSync(join(refDir, 'source.mp4')).toString()).toBe('original-ref')
+
+    // 这一轮进行中 -> 409，同样不覆盖
+    let release!: () => void
+    const held = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const slowLlm: LLM = {
+      async chat() {
+        await held
+        return { role: 'assistant', content: '好了' }
+      },
+    }
+    const talking = await open({ llm: slowLlm })
+    try {
+      const talk = `http://127.0.0.1:${talking.url.split(':').pop()}`
+      const first = fetch(`${talk}/api/workspaces/demo/films/main/agent`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ message: '先跑一轮' }),
+      })
+      for (let i = 0; i < 40; i++) {
+        const state = (await (await fetch(`${talk}/api/workspaces/demo/films/main`)).json()) as { busy: boolean }
+        if (state.busy) break
+        await new Promise((r) => setTimeout(r, 10))
+      }
+      const conflict = await fetch(`${talk}/api/workspaces/demo/films/main/agent`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          message: '插队带参考',
+          references: [{ name: 'next.mp4', data: Buffer.from('overwritten').toString('base64') }],
+        }),
+      })
+      expect(conflict.status).toBe(409)
+      expect(readFileSync(join(refDir, 'source.mp4')).toString()).toBe('original-ref')
+      release()
+      await (await first).text()
+    } finally {
+      await talking.close()
+    }
+  })
+
   const ask = (id: string): LLMMessage => ({ role: 'assistant', content: null, tool_calls: [toolCall(id, 'ask_user', { question: '要竖屏吗?' })] })
   const write = (content: string): LLMMessage => ({ role: 'assistant', content: null, tool_calls: [toolCall('w', 'write_file', { file: 'shots/one.html', content })] })
   const final = (text: string): LLMMessage => ({ role: 'assistant', content: text })

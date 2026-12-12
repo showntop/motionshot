@@ -945,6 +945,10 @@ h1, h2, h3, h4, p { margin: 0; }
 .refchip .ref-x { width: 18px; height: 18px; border-radius: 50%; display: grid; place-items: center; color: var(--muted); flex: none; }
 .refchip .ref-x:hover { background: var(--accent-line); color: var(--ink); }
 .refchip .ref-x .ic { width: 11px; height: 11px; color: currentColor; }
+/* 附上的参考:短药丸,长文件名截断。返修位置的芯片仍用上面的强调边 */
+.refchip.file { max-width: 196px; padding: 2px 2px 2px 8px; background: var(--card-2); border-color: var(--line); }
+.refchip.file:hover { background: var(--card); border-color: var(--line-2); color: var(--ink); }
+.refchip.file b { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .m-refs { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
 .m-refs span { padding: 1px 7px; border-radius: var(--r-pill); background: color-mix(in srgb, var(--ink) 7%, transparent); font-size: 10.5px; color: var(--ink-2); }
 /* 输入框:文字在上,工具条在下(模型、托管在左,发送在右),和主流对话界面一致 */

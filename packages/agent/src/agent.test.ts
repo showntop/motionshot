@@ -5,8 +5,8 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createCapabilities } from '@motionshot/capabilities'
 import { createWorkspace } from '@motionshot/protocol'
 import { Agent, isApproval } from './agent.js'
-import { readConversation } from './conversation.js'
-import { TraceLog } from './trace.js'
+import { plainUserText, readConversation, replayConversation } from './conversation.js'
+import { TraceLog, readFullTrace } from './trace.js'
 import { FilmWorkspace } from './film-workspace.js'
 import { LLMTimeoutError, ScriptedLLM, toolCall, type LLM, type LLMMessage, type LLMUsage } from './llm.js'
 import { workspaceScopeTools } from './tools/index.js'
@@ -35,6 +35,36 @@ function agent(responses: LLMMessage[], options: { events?: unknown[]; maxSteps?
     ...(options.maxSteps ? { maxSteps: options.maxSteps } : {}),
   })
 }
+
+const TINY_PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64')
+
+describe('参考图随用户消息进模型', () => {
+  it('图片贴在这句话上，对话气泡仍是用户原话', async () => {
+    const png = join(dir, 'ref.png')
+    writeFileSync(png, TINY_PNG)
+    const llm = new ScriptedLLM([final('看到了')])
+    const loop = new Agent({ llm, capabilities: createCapabilities({ env: {}, fetchImpl }), workspace })
+    await loop.send('照这个气质做\n\n【参考视频】.motionshot/reference/source.mp4。用 read_video 看。', {
+      displayText: '照这个气质做\n参考：cover.png',
+      images: [png],
+      snapshotLabel: '照这个气质做',
+    })
+    const request = llm.requests[0]!
+    const user = request.messages.find((message) => message.role === 'user' && Array.isArray(message.content))
+    const parts = user!.content as Array<{ type: string; text?: string; image_url?: { url: string } }>
+    expect(parts[0]).toMatchObject({ type: 'text', text: expect.stringContaining('read_video') })
+    expect(parts.some((part) => part.type === 'image_url' && part.image_url!.url.startsWith('data:image/png;base64,'))).toBe(true)
+    const shown = readConversation(join(dir, '.motionshot/conversation.jsonl')).items[0]
+    expect(shown).toMatchObject({ kind: 'user', text: '照这个气质做\n参考：cover.png' })
+    expect(plainUserText('照这个气质做\n\n【参考视频】.motionshot/reference/source.mp4。用 read_video 看。')).toBe('照这个气质做')
+    const again = new Agent({ llm: new ScriptedLLM([final('还在')]), capabilities: createCapabilities({ env: {}, fetchImpl }), workspace })
+    const restored = again.history.find((message) => message.role === 'user' && Array.isArray(message.content))
+    const restoredParts = restored!.content as Array<{ type: string; image_url?: { url: string } }>
+    expect(restoredParts.some((part) => part.image_url?.url.startsWith('data:image/png;base64,'))).toBe(true)
+    const replayed = replayConversation(readFullTrace(dir))
+    expect(replayed[0]).toMatchObject({ kind: 'user', text: '照这个气质做\n参考：cover.png' })
+  })
+})
 
 describe('工具循环', () => {
   it('执行 trace 是事实源:请求、响应、工具与交付都完整落下,conversation 只是投影', async () => {

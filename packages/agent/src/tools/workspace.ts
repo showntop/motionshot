@@ -4,6 +4,7 @@ import { basename, dirname, join } from 'node:path'
 import { capabilitySummary } from '@motionshot/capabilities'
 import { addFilm, cleanFilmTitle, normalizePlan, readFilmMeta, readHumanPlan, readHumanWorkspaceFields, readPlan, readWorkspaceInfo, slug, uniqueName, validName, writeFileInProject, writeFilmMeta, writePlan, writeWorkspaceInfo, type PlanRow, type WorkspaceInfo, type WorkspacePlan } from '@motionshot/protocol'
 import type { FilmWorkspace, Stage } from '../film-workspace.js'
+import { isReferenceSrc } from '../reference.js'
 import { referenceTools } from './references.js'
 import { arr, buildCommand, done, errorsFor, fail, guardedFile, invalidArgs, listFilmFiles, LIST_FILES_LIMIT, num, READ_FILE_DEFAULT_CHARS, workspaceOverview, workspaceSummary, readText, schema, siblingDir, siblingFile, str, text, tryRead, type PlanOption, type PlanShot, type StyleOption, type ToolDefinition } from './shared.js'
 
@@ -55,6 +56,7 @@ const readFileTool: ToolDefinition = {
     }
     if (typeof args.file !== 'string' || !args.file.trim()) return invalidArgs(readFileTool, ['缺必填参数 file(要查剪辑单里的片段就给 clip)'])
     const file = text(args, 'file')
+    if (isReferenceSrc(file)) return fail('这是参考文件，不能当文本读，也不能放进剪辑单。视频用 read_video 按时刻看画面；图片已经在用户消息里。')
     const target = typeof args.film === 'string' ? siblingFile(ctx.workspace, args.film, file) : ctx.workspace.path(file)
     if (target === null) return fail(`这个工作区里没有别的片子:${args.film}`, undefined, { code: 'not_found' })
     const body = readText(target)

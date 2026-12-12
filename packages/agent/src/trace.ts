@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto'
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { stripStateMessages } from './context.js'
-import { localImageMessage, type LLMMessage } from './llm.js'
+import { localImageMessage, userImageMessage, type LLMMessage } from './llm.js'
 
 export interface TraceEvent {
   v: 1
@@ -136,7 +136,10 @@ export function rebuild(events: TraceEvent[]): TraceState {
     const eventRound = event.round ?? 0
     round = Math.max(round, eventRound)
     if (event.type === 'user') {
-      if (typeof event.text === 'string') push(eventRound, { role: 'user', content: event.text }, true)
+      if (typeof event.text === 'string') {
+        const paths = Array.isArray(event.images) ? (event.images as unknown[]).filter((path): path is string => typeof path === 'string') : []
+        push(eventRound, paths.length > 0 ? userImageMessage(event.text, paths) : { role: 'user', content: event.text }, true)
+      }
     } else if (event.type === 'response') {
       push(eventRound, {
         role: 'assistant',

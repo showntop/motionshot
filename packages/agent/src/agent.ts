@@ -8,6 +8,7 @@ import { calibrateCharsPerToken, contextViewWithStats, messageChars, projectForM
 import { CONVERSATION_FILE, ConversationLog, humanArgs, pauseTool, plainUserText, readConversation, replayConversation, rewriteConversation, type ConversationAppend, type ConversationEntry } from './conversation.js'
 import { SpanLog, type SpanHandle } from './otel.js'
 import { createOpenAILLM, countImageMessages, hydrateImages, pruneImages, visionMessage, IMAGE_CAPTION, LLMTimeoutError, type LLM, type LLMMessage, type LLMUsage } from './llm.js'
+import { resetReferenceReads } from './reference.js'
 import { lemoPackInfo, listReferences, type ReferenceOptions } from '@motionshot/guides'
 import { capabilitySummary, createCapabilities, type Capabilities } from '@motionshot/capabilities'
 import { executeTool, qualityProfile, readOnlyToolNames, toolDefinitionsOf, toolNote, autoReply, tryRead, type Pause, type ToolContext, type ToolDefinition, type ToolRun } from './tools/index.js'
@@ -457,7 +458,7 @@ export class Agent {
    * 这一轮的改动全落在草稿里,交付且合规才合并;做到一半停下,真正的文件夹还是开工前的样子。
    * snapshotLabel 缺省取这句话的开头。
    */
-  async send(userText: string, options: { snapshotLabel?: string } = {}): Promise<AgentOutcome> {
+  async send(userText: string, options: { snapshotLabel?: string; displayText?: string; images?: string[] } = {}): Promise<AgentOutcome> {
     if (this.pending) return { status: 'paused', text: '还有一个问题在等用户答复', pause: this.pending.pause }
     if (this.options.draft !== false) {
       // 上一轮没交付完的草稿默认接着用:trace 与草稿都在,断点能续上。
@@ -473,14 +474,22 @@ export class Agent {
         this.workspace.beginDraft(label, this.workspace.snapshot(label))
       }
     }
-    this.messages.push({ role: 'user', content: userText })
-    this.workspace.appendDecision({ category: 'user', subject: '用户消息', choice: userText.slice(0, 200) })
+    const imagePaths = (options.images ?? []).filter((path) => existsSync(path))
+    const imageUrls = imageDataUrls(imagePaths)
+    this.messages.push(imageUrls.length > 0 ? visionMessage(userText, imageUrls) : { role: 'user', content: userText })
+    this.workspace.appendDecision({ category: 'user', subject: '用户消息', choice: (options.displayText ?? userText).slice(0, 200) })
     // trace 太大时把旧轮次归档(归档不是删除):当前文件只留这一轮起的内容
     if (this.trace.size() > TRACE_ARCHIVE_BYTES) this.trace.archive(this.round + 1)
     this.round++
     this.step = 0
-    const user = this.record({ type: 'user', text: userText })
-    this.say({ kind: 'user', text: plainUserText(userText) }, user.seq)
+    const shown = options.displayText ?? plainUserText(userText)
+    const user = this.record({
+      type: 'user',
+      text: userText,
+      ...(options.displayText && options.displayText !== plainUserText(userText) ? { displayText: options.displayText } : {}),
+      ...(imagePaths.length > 0 ? { images: imagePaths } : {}),
+    })
+    this.say({ kind: 'user', text: shown }, user.seq)
     try {
       return await this.loop()
     } catch (error) {
@@ -618,6 +627,8 @@ export class Agent {
     // 上一轮被中止过:这一轮重新开始计数
     if (this.controller.signal.aborted) this.controller = new AbortController()
     const { signal } = this.controller
+    // 参考视频每轮重新计次。次数写在片子真正的文件夹上,草稿切换也不丢
+    resetReferenceReads(this.workspace.home)
     // 用量从零记起:answer() 续跑的那一段算这一轮
     this.roundUsage = { requests: 0, promptTokens: 0, completionTokens: 0, cachedTokens: 0, totalTokens: 0 }
     this.roundStartedAt = Date.now()

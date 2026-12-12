@@ -7,7 +7,7 @@ import { spawn } from 'node:child_process'
 import { copyFileSync, createReadStream, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { dirname, extname, join, resolve } from 'node:path'
-import { Agent, FilmWorkspace, TraceLog, audioSources, fillOpenClips, llmFromEnv, readConversation, readFullTrace, replayConversation, runChapters, toolNote, undoWithoutAgent, workspaceScopeTools, workspaceSystemPrompt, type AgentEvent, type AgentOutcome, type ConversationItem, type LLM, type LLMMessage, type Pause, type RoundUsage } from '@motionshot/agent'
+import { Agent, FilmWorkspace, TraceLog, audioSources, fillOpenClips, llmFromEnv, readConversation, readFullTrace, referenceNote, replayConversation, runChapters, storeReferences, toolNote, undoWithoutAgent, workspaceScopeTools, workspaceSystemPrompt, type AgentEvent, type AgentOutcome, type ConversationItem, type LLM, type LLMMessage, type Pause, type RoundUsage, type StoredReference } from '@motionshot/agent'
 import { capabilitySummary, createCapabilities, selectTts, type Capabilities } from '@motionshot/capabilities'
 import { lemoPackInfo, listReferences, type ReferenceOptions } from '@motionshot/guides'
 import { filmKey, pruneSegmentCache, renderFilmSmart, renderStills } from '@motionshot/render'
@@ -65,6 +65,21 @@ const STILLS = '.motionshot/stills'
 /** 时间线缩略图(片段画面、波形):按内容缓存,不进静帧相册 */
 const THUMBS = '.motionshot/cache/thumbs'
 const ASSET_FILE = /^[a-z0-9][a-z0-9.-]*\.(png|jpe?g|webp|gif|svg|mp4|webm|mov|mp3|wav|ogg|vtt|srt)$/
+
+/** 这一句附上的参考。格式不对就抛错,由调用方回 400 */
+function incomingReferences(raw: unknown): Array<{ name: string; data: Buffer }> {
+  if (raw === undefined || raw === null) return []
+  if (!Array.isArray(raw)) throw new Error('references 要是数组')
+  if (raw.length > 5) throw new Error('一次最多一条参考视频和四张参考图')
+  return raw.map((item, index) => {
+    if (!item || typeof item !== 'object') throw new Error(`第 ${index + 1} 个参考文件格式不对`)
+    const record = item as { name?: unknown; data?: unknown }
+    const name = typeof record.name === 'string' ? record.name.trim() : ''
+    const data = typeof record.data === 'string' ? record.data : ''
+    if (!name || !data) throw new Error(`第 ${index + 1} 个参考文件缺少名字或内容`)
+    return { name, data: Buffer.from(data, 'base64') }
+  })
+}
 
 function json(res: ServerResponse, status: number, body: unknown): void {
   const text = JSON.stringify(body)
@@ -475,6 +490,8 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
   const recordUsage = usageLogger(root)
   const web = join(import.meta.dirname, '..', 'web')
   const sessions = new Map<string, Session>()
+  /** 参考图在调 ffmpeg 转码期间防重入，避免并发请求在 session.busy 置位前踩掉参考视频 */
+  const preparing = new WeakSet<Session>()
   // 模型与能力是"现在生效的":在设置里改了就换新的(见 /api/settings)
   let llm: LLM | null = options.llm ?? null
   // 模型列表问一次接口就缓存一分钟:切换模型、清设置时作废
@@ -1532,23 +1549,46 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
         const body = await readBody(req, maxBody)
         if (action === 'agent' || action === 'answer') {
           const message = String(body.message ?? body.text ?? '').trim()
-          if (!message) return json(res, 400, { error: '内容不能为空' })
+          let files: Array<{ name: string; data: Buffer }> = []
+          try {
+            files = incomingReferences(body.references)
+          } catch (error) {
+            return json(res, 400, { error: error instanceof Error ? error.message : String(error) })
+          }
+          if (!message && files.length === 0) return json(res, 400, { error: '内容不能为空' })
+          if (!session.agent) return json(res, 503, { error: '没有配置 LLM:只能浏览,不能创作' })
+          if (session.busy || preparing.has(session)) return json(res, 409, { error: '这部片子正有一轮在进行,请等它结束' })
+          if (session.agent.pending && files.length > 0) return json(res, 400, { error: '先回答当前的问题,参考等下一句再附' })
+          let attached: StoredReference[] = []
+          if (files.length > 0) {
+            preparing.add(session)
+            try {
+              attached = await storeReferences(session.workspace.home, files)
+            } catch (error) {
+              return json(res, 400, { error: error instanceof Error ? error.message : String(error) })
+            } finally {
+              preparing.delete(session)
+            }
+          }
+          const text = message || '照这个参考做'
+          const referenceNames = attached.map((item) => item.name)
+          const shown = referenceNames.length > 0 ? `${text}\n参考：${referenceNames.join('、')}` : text
           // 工作区交接过来的第一句:片名与需求已经在 create_film 里定过,别拿交接语再做一次取名/需求
           const handoff = body.handoff === true
           // stream:false 时立刻回"已开始",事件走订阅接口(前端用能自动重连的 EventSource)
-          startRound(session, res, body.stream !== false, message, (active) => {
+          startRound(session, res, body.stream !== false, shown, (active) => {
             const agent = active.agent!
-            if (agent.pending) return agent.answer(message, typeof body.choice === 'string' ? body.choice : undefined)
+            if (agent.pending) return agent.answer(text, typeof body.choice === 'string' ? body.choice : undefined)
             const dir = dirname(active.workspace.home)
             const info = readWorkspaceInfo(dir)
             const first = !agent.hasHistory
             const meta = readFilmMeta(active.workspace.home)
-            const smallTalk = isChitchat(message)
+            const smallTalk = isChitchat(text)
             // 空片子里只打了句招呼:没有内容可做。直接回一句短话,不跑模型——
             // 空上下文里模型很容易把工作区主题当成需求,列出一大串确认问题
-            if (smallTalk && isBlankFilm(active.workspace)) {
+            if (smallTalk && attached.length === 0 && isBlankFilm(active.workspace)) {
               active.emit?.({ type: 'assistant', text: GREETING_REPLY })
-              return Promise.resolve(agent.recordGreeting(message, GREETING_REPLY))
+              return Promise.resolve(agent.recordGreeting(text, GREETING_REPLY))
             }
             const nextMeta = { ...meta }
             // 这部片子的需求还没记下、而这句不是打招呼:这句就是它的需求,记进 film.json,换一轮、换个会话都还在。
@@ -1556,12 +1596,12 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
             // 以前留下的问候或能力提问被写进过 brief 的,同样不算需求:第一句正经需求直接覆盖
             const staleBrief = Boolean(meta.brief && isNotRequirement(meta.brief))
             // 能力提问不是需求:照常交给模型回答,但不定片名、不写 brief、不开工
-            const askingCapability = isCapabilityQuestion(message)
+            const askingCapability = isCapabilityQuestion(text)
             const describing = (!meta.brief || staleBrief) && !handoff && !smallTalk && !askingCapability
-            const named = describing ? titleFrom(message) : ''
+            const named = describing ? titleFrom(text) : ''
             // 需求与片名脱钩:取不出片名(问句、只说了做什么)也要把需求记下来;
             // 只有"做个视频""再来一部"这种没说内容的句子不记,免得下一句正经需求被当成返修
-            if (describing && !isPureDirective(message)) nextMeta.brief = message.slice(0, 500)
+            if (describing && !isPureDirective(text)) nextMeta.brief = text.slice(0, 500)
             // 直接新建的工作区还没有名字:第一句正经需求的前一个短句就是它的名字(只改显示名,文件夹名不动)
             const renamedWorkspace = Boolean(named && info && (!info.title || info.title.startsWith('未命名工作区')))
             if (renamedWorkspace) writeWorkspaceInfo(dir, { ...info!, title: named })
@@ -1573,7 +1613,15 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
             if (nextMeta.label !== meta.label || renamedWorkspace) active.emit?.({ type: 'title', title: nextMeta.label ?? meta.label ?? '', ...(renamedWorkspace ? { workspaceTitle: named } : {}) })
             // 这部片子的第一句话前面带上工作区描述,agent 一上来就知道背景;只是打招呼时不必带,免得它把工作区主题当成本片的需求
             const description = info?.description
-            return agent.send(first && description && !smallTalk && !message.includes(description) ? `【工作区描述】${description}\n\n${message}` : message, first ? {} : { snapshotLabel: message.slice(0, 60) })
+            const video = attached.find((item) => item.kind === 'video')
+            const images = attached.flatMap((item) => (item.image ? [item.image] : []))
+            const spoken = video ? `${text}\n\n${referenceNote(video.rel)}` : text
+            const withWorkspace = first && description && !smallTalk && !text.includes(description) ? `【工作区描述】${description}\n\n${spoken}` : spoken
+            return agent.send(withWorkspace, {
+              snapshotLabel: text.slice(0, 60),
+              ...(referenceNames.length > 0 ? { displayText: shown } : {}),
+              ...(images.length > 0 ? { images } : {}),
+            })
           }, typeof body.autopilot === 'boolean' ? body.autopilot : undefined)
           return
         }

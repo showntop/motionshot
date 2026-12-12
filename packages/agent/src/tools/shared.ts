@@ -7,6 +7,7 @@ import { listReferences, type Reference, type ReferenceOptions } from '@motionsh
 import { FILM_FILE, workspaceOf, readFilmMeta, readPage, readPlan, readProject, readWorkspaceInfo, validName, writeFileInProject, writeFilm, type Clip, type FilmDoc, type Issue, type PlanOption, type StyleOption } from '@motionshot/protocol'
 import { probe } from '@motionshot/review'
 import { FilmWorkspace, type Stage } from '../film-workspace.js'
+import { isReferenceSrc } from '../reference.js'
 import type { LLM } from '../llm.js'
 
 /** 提案里的方案与风格类型放在 protocol:studio 的界面也要读 */
@@ -371,6 +372,8 @@ export async function commitFilm(workspace: FilmWorkspace, doc: FilmDoc): Promis
       if (saved) clip.overrides = saved
     }
   }
+  const stolen = doc.tracks.flatMap((track) => track.clips).find((clip) => isReferenceSrc(clip.src))
+  if (stolen) return { ok: false, issues: [{ level: 'error', file: stolen.src, message: `参考文件不能放进剪辑单：${stolen.src}。参考只用来学版式、节奏和气质` }] }
   const ids = doc.tracks.flatMap((track) => track.clips.map((clip) => clip.id))
   if (new Set(ids).size !== ids.length) return { ok: false, issues: [{ level: 'error', message: '片段 id 不能重复' }] }
   if (ids.some((id) => !/^[a-z0-9][a-z0-9-]*$/.test(id))) return { ok: false, issues: [{ level: 'error', message: '片段 id 只能用小写字母、数字和连字符' }] }

@@ -39,7 +39,10 @@ export type ConversationAppend = DistributiveOmit<ConversationItem, 'v' | 'seq' 
 
 /** 用户自己写的那句:发给模型时前面会拼工作区描述与已有记忆,对话里只留人话 */
 export function plainUserText(text: string): string {
-  return text.replace(/^【已有记忆】[\s\S]*?【已有记忆完】\n\n/, '').replace(/^【工作区描述】[\s\S]*?\n\n/, '')
+  return text
+    .replace(/^【已有记忆】[\s\S]*?【已有记忆完】\n\n/, '')
+    .replace(/^【工作区描述】[\s\S]*?\n\n/, '')
+    .replace(/\n\n【参考视频】[\s\S]*$/, '')
 }
 
 function parse(text: string): { items: ConversationItem[]; broken: boolean } {
@@ -149,7 +152,7 @@ export function replayConversation(events: TraceEvent[]): ConversationItem[] {
     if (event.type === 'user') {
       if (typeof event.text !== 'string') continue
       lastUserRound = round
-      push(event, { kind: 'user', text: plainUserText(event.text) })
+      push(event, { kind: 'user', text: typeof event.displayText === 'string' ? event.displayText : plainUserText(event.text) })
     } else if (event.type === 'response') {
       const text = typeof event.content === 'string' ? event.content : ''
       const calls = Array.isArray(event.toolCalls) ? event.toolCalls : []

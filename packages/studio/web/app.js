@@ -42,6 +42,8 @@ const S = {
   caseBatch: 0,
   /** 返修位置:时间段、镜头、单帧或画面框 */
   targets: [],
+  /** 还没发送的参考:图片随这句话进模型,视频只留路径 */
+  refs: [],
   tlMode: 'full',
   zoom: 100,
   /** 播放器显示成片还是实时预览 */
@@ -149,6 +151,7 @@ async function open(workspace, film, options = {}) {
   S.film = target
   S.wstate = null
   S.targets = []
+  S.refs = []
   S.live = []
   S.inflight = null
   S.roundStart = null
@@ -214,6 +217,7 @@ async function openWorkspace(workspace) {
   S.state = null
   S.progress = null
   S.targets = []
+  S.refs = []
   S.live = []
   S.inflight = null
   S.roundStart = null
@@ -306,6 +310,7 @@ function goHome() {
   S.pendingFilm = null
   S.pendingFilmKickoff = false
   S.targets = []
+  S.refs = []
   S.live = []
   S.inflight = null
   S.roundStart = null
@@ -2469,6 +2474,7 @@ function openDraftWorkspace() {
   S.state = null
   S.progress = null
   S.targets = []
+  S.refs = []
   S.live = []
   S.inflight = null
   S.roundStart = null
@@ -3820,9 +3826,52 @@ async function chooseModel(model) {
   }
 }
 
+const REF_IMAGE = /\.(png|jpe?g|webp|gif)$/i
+const REF_VIDEO = /\.(mp4|webm|mov)$/i
+const REF_MAX_BYTES = 80 * 1024 * 1024
+
+function addReferences(files) {
+  const next = S.refs.slice()
+  for (const file of files) {
+    const id = `${file.name}-${file.size}-${file.lastModified}`
+    if (next.some((item) => item.id === id)) {
+      toast(`${file.name} 已经附上了`)
+      continue
+    }
+    const image = REF_IMAGE.test(file.name)
+    const video = REF_VIDEO.test(file.name)
+    if (!image && !video) {
+      toast('参考只能是图片或视频')
+      continue
+    }
+    if (file.size > REF_MAX_BYTES) {
+      toast(`${file.name} 超过 80MB`)
+      continue
+    }
+    if (video && next.some((item) => item.kind === 'video')) {
+      toast('一次只能附一条参考视频')
+      continue
+    }
+    if (image && next.filter((item) => item.kind === 'image').length >= 4) {
+      toast('一次最多四张参考图')
+      continue
+    }
+    next.push({ id, name: file.name, kind: image ? 'image' : 'video', file })
+  }
+  S.refs = next
+  renderComposer()
+}
+
 function renderComposer() {
   const row = $('refRow')
   row.replaceChildren()
+  const st = scopeState()
+  const refBtn = $('refBtn')
+  if (refBtn) {
+    refBtn.hidden = S.scope === 'workspace'
+    refBtn.disabled = Boolean(st?.pending)
+    refBtn.title = st?.pending ? '先回答当前的问题,参考等下一句再附' : '附上参考图或参考视频'
+  }
   if (S.targets.length > 0) {
     const label = document.createElement('span')
     label.className = 'ref-label'
@@ -3856,10 +3905,31 @@ function renderComposer() {
       row.append(chip)
     }
   }
+  if (S.scope !== 'workspace' && S.refs.length > 0) {
+    for (const ref of S.refs) {
+      const chip = document.createElement('span')
+      chip.className = 'refchip file'
+      chip.title = ref.name
+      const name = document.createElement('span')
+      name.className = 'ref-edit'
+      name.innerHTML = `<b>${esc(ref.name)}</b>`
+      const x = document.createElement('button')
+      x.type = 'button'
+      x.className = 'ref-x'
+      x.title = '这次不附上'
+      x.setAttribute('aria-label', `移除参考 ${ref.name}`)
+      x.innerHTML = ic('i-x')
+      x.onclick = () => {
+        S.refs = S.refs.filter((item) => item.id !== ref.id)
+        renderComposer()
+      }
+      chip.append(name, x)
+      row.append(chip)
+    }
+  }
   const hasTargets = S.targets.length > 0
   if ($('selinfo')) $('selinfo').textContent = hasTargets ? `已选 ${S.targets.length} 处返修位置 · 继续选或直接写意见` : S.markMode ? '返修态:拖选时间段 · 点镜头 · 拖框选画面局部 · 点「钉帧」' : '点「标记返修」后才能选要改的地方'
   const ready = Boolean(S.library?.llm)
-  const st = scopeState()
   let placeholder = st?.pending ? '回答它,或说说你的想法…' : S.scope === 'workspace' ? '说说这个工作区:做什么、给谁看…' : '说说你想怎么改…'
   if (hasTargets) placeholder = '说说这几处要改成什么…'
   $('draft').placeholder = ready ? placeholder : '没有配置模型,只能浏览'
@@ -3878,34 +3948,58 @@ function renderComposer() {
 }
 
 async function send(options = {}) {
-  const text = $('draft').value.trim()
-  if (!text) return toast(S.targets.length ? '先写一句修改意见,再发给 agent' : '先说说你想改什么')
-  if (S.streaming) return toast('这一轮还在进行;等它结束,或者先撤销')
+  const typed = $('draft').value.trim()
+  const refs = S.scope === 'workspace' ? [] : S.refs.slice()
+  if (!typed && refs.length === 0) return toast(S.targets.length ? '先写一句修改意见,再发给 agent' : '先说说你想改什么')
+  const text = typed || '照这个参考做'
+  if (S.streaming || S.sending) return toast('这一轮还在进行;等它结束,或者先撤销')
+  if (scopeState()?.pending && refs.length > 0) return toast('先回答当前的问题,参考等下一句再附')
   if (!S.library?.llm) return toast('没有配置模型:点左下角「设置」把模型配好,保存后立刻生效')
-  // 草稿工作区:第一句话才真正建它(连按两下回车只建一次)
-  if (!S.workspace) {
-    if (S.sending) return
-    S.sending = true
-    try {
-      await ensureWorkspace()
-    } catch (error) {
-      S.sending = false
-      return toast(`没能建工作区:${error.message}`)
+  S.sending = true
+  const references = []
+  let targetScope = null
+  try {
+    // 草稿工作区:第一句话才真正建它(连按两下回车只建一次)
+    if (!S.workspace) {
+      try {
+        await ensureWorkspace()
+      } catch (error) {
+        return toast(`没能建工作区:${error.message}`)
+      }
     }
+    targetScope = { scope: S.scope, workspace: S.workspace, film: S.film }
+    try {
+      for (const ref of refs) references.push({ name: ref.file.name, data: await fileBase64(ref.file) })
+    } catch (error) {
+      return toast(`参考没有读出来:${error.message}`)
+    }
+    if (S.scope !== targetScope.scope || S.workspace !== targetScope.workspace || S.film !== targetScope.film) return
+  } finally {
     S.sending = false
   }
   const targets = S.targets.slice()
   const message = messageWithTargets(text)
+  const shown = refs.length ? `${message}\n参考：${refs.map((ref) => ref.name).join('、')}` : message
   $('draft').value = ''
   S.targets = []
-  S.live = [{ kind: 'user', text, targets }]
+  S.refs = S.scope === 'workspace' ? S.refs : []
+  S.live = [{ kind: 'user', text: shown, targets }]
   S.livePause = null
   S.liveError = null
   S.echo = true
   renderComposer()
   renderTimeline()
   renderChat()
-  void run(scopeState()?.pending ? 'answer' : 'agent', { message, autopilot: autopilotOn(), ...(options.handoff === true ? { handoff: true } : {}) })
+  void run(
+    scopeState()?.pending ? 'answer' : 'agent',
+    { message, autopilot: autopilotOn(), ...(references.length ? { references } : {}), ...(options.handoff === true ? { handoff: true } : {}) },
+    () => {
+      if (S.scope !== targetScope.scope || S.workspace !== targetScope.workspace || S.film !== targetScope.film) return
+      if (!$('draft').value && typed) $('draft').value = typed
+      if (S.targets.length === 0 && targets.length > 0) S.targets = targets
+      if (S.scope !== 'workspace' && S.refs.length === 0 && refs.length > 0) S.refs = refs
+    },
+  )
 }
 
 /** 托管开关:界面上勾了就整轮替用户答复(提问、候选选择、门禁) */
@@ -4130,7 +4224,7 @@ function handleEvent(event) {
 }
 
 /** 一轮对话:先订阅事件,再开工;进展一条条来,断线重连也不丢 */
-async function run(action, body) {
+async function run(action, body, onReject) {
   S.streaming = true
   S.ownRound = true
   S.roundStart = Date.now()
@@ -4153,6 +4247,7 @@ async function run(action, body) {
   } catch (error) {
     // 没能开工(或者开工后连接就断了):这一轮的进展走事件,这里只收拾界面
     toast(`这一轮没有开始:${error.message}`)
+    onReject?.()
     S.live = []
     S.liveError = null
     await finishRound()
@@ -4240,6 +4335,14 @@ document.addEventListener('click', (event) => {
   if (image) lightbox(image.src)
 })
 $('send').onclick = send
+$('refBtn').onclick = () => {
+  if (S.scope === 'workspace' || scopeState()?.pending) return
+  $('refInput').click()
+}
+$('refInput').onchange = (event) => {
+  addReferences([...event.target.files])
+  event.target.value = ''
+}
 for (const chip of document.querySelectorAll('.chip[data-say]')) chip.onclick = () => (($('draft').value = chip.dataset.say), send())
 
 const closeUndoAsk = () => {
