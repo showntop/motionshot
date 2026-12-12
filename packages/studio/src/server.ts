@@ -13,6 +13,7 @@ import { lemoPackInfo, listReferences, type ReferenceOptions } from '@motionshot
 import { filmKey, pruneSegmentCache, renderFilmSmart, renderStills } from '@motionshot/render'
 import { SETTING_GROUPS, SETTING_KEYS, SettingsError, formatEnvValue, settingsView, updateEnv, validateSettings } from './settings.js'
 import { usageLogger } from './usage.js'
+import { openLibraryDatabase } from '@motionshot/store'
 import { ffmpegPath, grabFrame, probe, review } from '@motionshot/review'
 import {
   FILM_FILE, STATE_DIR, addFilm, cleanFilmTitle, clipLength, createWorkspace, filmDuration, findFilm, forkCase, isCapabilityQuestion, isChitchat, isPureDirective, libraryRoot, listCases, listWorkspaces, markHumanPlan, markHumanWorkspaceFields, normalizePlan, parseFilm, readCase, readFilmMeta, readHumanWorkspaceFields, readPlan, readProject, readWorkspaceInfo, slug, uniqueName, validName, writeFilm, writeFilmMeta, writePlan, writeWorkspaceInfo,
@@ -513,6 +514,8 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
   const casesDir = resolve(options.casesDir ?? join(import.meta.dirname, '..', '..', '..', 'cases'))
   const maxBody = options.maxBodyBytes ?? MAX_BODY_BYTES
   mkdirSync(root, { recursive: true })
+  // 库:结构升级失败就拒绝启动,不带着半新半旧的结构跑
+  const database = openLibraryDatabase(root)
   const recordUsage = usageLogger(root)
   const web = join(import.meta.dirname, '..', 'web')
   const sessions = new Map<string, Session>()
@@ -1862,6 +1865,7 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
         session.viewers.clear()
       }
       await new Promise<void>((done) => server.close(() => done()))
+      database.close()
     },
   }
 }

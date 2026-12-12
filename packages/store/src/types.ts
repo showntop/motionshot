@@ -1,0 +1,102 @@
+// @motionshot/store — 库里的行:业务层看到的样子(驼峰),查询里用 `AS "camelCase"` 取别名。
+// idx_ 前缀的列是派生列:可以从文件重算,重建索引就是清空它们再按需重算。
+
+/** empty:空片子 cut:有剪辑单没成片 ready:已交付 waiting:等用户答复 busy:这一轮在跑 */
+export type FilmStatus = 'empty' | 'cut' | 'ready' | 'waiting' | 'busy'
+export type ConversationStatus = 'running' | 'committed' | 'voided'
+
+export interface WorkspaceRow {
+  id: string
+  /** 目录名,可改,不是主键 */
+  slug: string
+  createdAt: string
+  updatedAt: string
+  idxTitle: string | null
+  idxDescription: string | null
+}
+
+export interface FilmRow {
+  id: string
+  workspaceId: string
+  /** 目录名,可改,不是主键 */
+  slug: string
+  variantOf: string | null
+  reviewRounds: number
+  createdAt: string
+  updatedAt: string
+  idxLabel: string | null
+  idxStatus: FilmStatus
+  idxSeconds: number | null
+  idxThumb: string | null
+}
+
+export interface CheckpointRow {
+  filmId: string
+  stage: string
+  approved: boolean
+  summary: string | null
+  /** 用户在提案里选了哪一版 */
+  decision: unknown
+  at: string
+}
+
+export interface OverrideRow {
+  filmId: string
+  clipId: string
+  field: string
+  value: unknown
+  updatedAt: string
+}
+
+export interface DecisionRow {
+  id: string
+  filmId: string
+  conversationId: string | null
+  at: string
+  payload: unknown
+}
+
+export interface ConversationUsage {
+  requests: number
+  promptTokens: number
+  completionTokens: number
+  cachedTokens: number
+  elapsedMs: number
+}
+
+export interface ConversationRow extends ConversationUsage {
+  id: string
+  filmId: string
+  /** 第几轮:用户发一句话起一轮 */
+  round: number
+  status: ConversationStatus
+  model: string | null
+  startedAt: string
+  committedAt: string | null
+  voidedAt: string | null
+}
+
+export interface AssetRow {
+  id: string
+  filmId: string
+  /** 调用级缓存键;联系表用 shot:<镜头 id> */
+  callKey: string
+  /** 相对路径或对象存储 key */
+  ref: string
+  sha256: string | null
+  bytes: number | null
+  hits: number
+  lastUsedAt: string
+}
+
+export interface JournalRow {
+  id: number
+  filmId: string
+  conversationId: string
+  /** 被改的文件 */
+  path: string
+  /** 改前内容的 hash;null 表示这一轮新建 */
+  beforeHash: string | null
+  afterHash: string | null
+  at: string
+}

@@ -1,0 +1,94 @@
+// @motionshot/store — Store 接口:UI 操作的骨架在库里,agent 用的内容与过程在文件。
+// 门禁与手改的写方法只给 UI 走的 API 用,agent 拿不到 Store。
+import type {
+  AssetRow,
+  CheckpointRow,
+  ConversationRow,
+  ConversationUsage,
+  DecisionRow,
+  FilmRow,
+  FilmStatus,
+  JournalRow,
+  OverrideRow,
+  WorkspaceRow,
+} from './types.js'
+
+/** 工作区、片子列表与摘要 */
+export interface LibraryStore {
+  listWorkspaces(): WorkspaceRow[]
+  listFilms(workspaceId: string): FilmRow[]
+  findFilm(workspaceId: string, slug: string): FilmRow | null
+  createWorkspace(input: { slug: string }): WorkspaceRow
+  createFilm(input: { workspaceId: string; slug: string; variantOf?: string }): FilmRow
+  renameFilm(filmId: string, slug: string): FilmRow
+  deleteFilm(filmId: string): void
+  /** 派生列重算:workspace.json 变了之后调用 */
+  refreshWorkspace(workspaceId: string, derived: { title: string | null; description: string | null }): void
+  /** 派生列重算:打开片子或它的文件变了之后调用 */
+  refreshFilm(filmId: string, derived: { label: string | null; status: FilmStatus; seconds: number | null; thumb: string | null }): void
+}
+
+/** 门禁、手改补丁、决策审计 */
+export interface DecisionStore {
+  checkpoints(filmId: string): CheckpointRow[]
+  /** 批准一个阶段,或记下用户在提案里选的那一版 */
+  approve(filmId: string, stage: string, input: { summary?: string; decision?: unknown }): CheckpointRow
+  overrides(filmId: string): OverrideRow[]
+  setOverride(filmId: string, clipId: string, field: string, value: unknown): OverrideRow
+  clearOverride(filmId: string, clipId: string, field: string): void
+  decisions(filmId: string): DecisionRow[]
+  appendDecision(filmId: string, payload: unknown, conversationId?: string): DecisionRow
+}
+
+/** 对话状态、撤销、用量聚合 */
+export interface ConversationStore {
+  list(filmId: string): ConversationRow[]
+  find(filmId: string, round: number): ConversationRow | null
+  /** 一轮开始:开一行 running,编号接在已有的最后一轮后面(撤销掉的轮次不复用编号) */
+  begin(filmId: string, input?: { model?: string }): ConversationRow
+  /** 一轮收尾:记下这一轮的用量并标记 committed */
+  commit(id: string, usage?: ConversationUsage): ConversationRow
+  /** 撤销一轮:标记 voided,分片文件不动 */
+  void(id: string): ConversationRow
+  /** 用量合计:只算还活着的轮次 */
+  usage(filmId: string): ConversationUsage
+}
+
+/** 变更集 */
+export interface JournalStore {
+  /** 改一个文件之前记一笔 */
+  record(input: { filmId: string; conversationId: string; path: string; beforeHash: string | null; afterHash: string | null }): JournalRow
+  /** 一轮记下的全部变更,按写入顺序;撤销时逆序回滚 */
+  entries(conversationId: string): JournalRow[]
+}
+
+/** 素材与联系表索引 */
+export interface AssetStore {
+  find(filmId: string, callKey: string): AssetRow | null
+  remember(input: { filmId: string; callKey: string; ref: string; sha256?: string; bytes?: number }): AssetRow
+  /** 命中一次:hits + 1,更新 lastUsedAt */
+  touch(id: string): void
+  list(filmId: string): AssetRow[]
+  forget(id: string): void
+}
+
+/** 内容、状态文件与分片:本地文件系统与对象存储各一个实现。key 是相对路径或对象存储 key */
+export interface FileStore {
+  read(key: string): Promise<Uint8Array | null>
+  write(key: string, bytes: Uint8Array): Promise<void>
+  exists(key: string): Promise<boolean>
+  list(prefix: string): Promise<string[]>
+  remove(key: string): Promise<void>
+}
+
+export interface Store {
+  readonly library: LibraryStore
+  readonly decisions: DecisionStore
+  readonly conversations: ConversationStore
+  readonly journal: JournalStore
+  readonly assets: AssetStore
+  readonly files: FileStore
+  /** 跨几张表的事务:一轮收尾、撤销这类要同时改对话状态与变更集的操作走这里 */
+  transaction<T>(run: () => T): T
+  close(): void
+}

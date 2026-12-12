@@ -26,6 +26,7 @@
     "@motionshot/protocol": "workspace:*",
     "@motionshot/render": "workspace:*",
     "@motionshot/review": "workspace:*",
-    "@motionshot/guides": "workspace:*"
+    "@motionshot/guides": "workspace:*",
+    "@motionshot/store": "workspace:*"
   }
 }

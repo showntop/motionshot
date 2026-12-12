@@ -126,6 +126,8 @@ importers:
 
   packages/review: {}
 
+  packages/store: {}
+
   packages/studio:
     dependencies:
       '@motionshot/agent':
@@ -146,6 +148,9 @@ importers:
       '@motionshot/review':
         specifier: workspace:*
         version: link:../review
+      '@motionshot/store':
+        specifier: workspace:*
+        version: link:../store
 
 packages:
 
