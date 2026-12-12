@@ -30,7 +30,9 @@ async function main(): Promise<void> {
   } catch {
     // 没有 .env 时继续用进程环境变量
   }
-  const root = libraryRoot(values.root ?? '.')
+  // base 是用户给的目录,库在它的 .motionshot/ 之下;startStudioServer 收的也是 base,别把库目录再传给它
+  const base = values.root ?? '.'
+  const root = libraryRoot(base)
   const llm = llmFromEnv(process.env) ?? undefined
   const capabilities = createCapabilities({ audioSources: audioSources() })
   // 空库也要有入口:一个工作区都没有时先建默认工作区,顶栏下拉不会空着
@@ -47,7 +49,7 @@ async function main(): Promise<void> {
     }
   }
   const studio = await startStudioServer({
-    rootDir: root,
+    rootDir: base,
     host: values.host ?? '127.0.0.1',
     port: Number(values.port ?? 8787) || 8787,
     maxSteps: Number(values['max-steps'] ?? qualityProfile().maxSteps) || qualityProfile().maxSteps,
