@@ -2006,9 +2006,10 @@ describe('工作区层的对话', () => {
 
   it('create_film 把主题与叙事写进片子自己的信息里;片子层的 get_workspace 读得到', async () => {
     const made = await wsRun('create_film', { title: '核心概念', brief: '做一支 60 秒的', topic: '代码即画面', narrative: '先抛出问题,再给三个例子' })
-    expect(made.result.film).toBe('film')
-    expect(readFilmMeta(join(wsDir, 'film'))).toMatchObject({ label: '核心概念', topic: '代码即画面', narrative: '先抛出问题,再给三个例子' })
-    const film = filmOf(join(wsDir, 'film')).workspace
+    // 中文片名转成无声调拼音当文件夹名
+    expect(made.result.film).toBe('he-xin-gai-nian')
+    expect(readFilmMeta(join(wsDir, 'he-xin-gai-nian'))).toMatchObject({ label: '核心概念', topic: '代码即画面', narrative: '先抛出问题,再给三个例子' })
+    const film = filmOf(join(wsDir, 'he-xin-gai-nian')).workspace
     const seen = await executeTool('get_workspace', {}, { workspace: film, capabilities, references: { lemoLib: null, filmDir: film.home } })
     expect(seen.result.self).toMatchObject({ topic: '代码即画面', narrative: '先抛出问题,再给三个例子' })
     expect(seen.result.workspace).toMatchObject({ plan: { films: [] } })
@@ -2017,16 +2018,16 @@ describe('工作区层的对话', () => {
   it('create_film 开一部片子并报出名字;片子层也能给同一工作区开下一部', async () => {
     expect(toolDefinitions.map((tool) => tool.function.name)).toContain('create_film')
     const made = await wsRun('create_film', { title: '预告', brief: '做一支 20 秒预告' })
-    expect(made.result.film).toBe('film')
-    expect(made.film).toBe('film')
-    expect(existsSync(join(wsDir, 'film', 'film.html'))).toBe(true)
-    expect(readFilmMeta(join(wsDir, 'film'))).toMatchObject({ label: '预告', brief: '做一支 20 秒预告' })
-    // 第二部顺延;变体带上来源
-    expect((await wsRun('create_film', { brief: '再来一条' })).result.film).toBe('film-2')
-    expect((await wsRun('create_film', { variantOf: 'film', brief: '竖版' })).result.film).toBe('film-variant')
-    expect(readFilmMeta(join(wsDir, 'film-variant'))).toMatchObject({ variantOf: 'film' })
+    expect(made.result.film).toBe('yu-gao')
+    expect(made.film).toBe('yu-gao')
+    expect(existsSync(join(wsDir, 'yu-gao', 'film.html'))).toBe(true)
+    expect(readFilmMeta(join(wsDir, 'yu-gao'))).toMatchObject({ label: '预告', brief: '做一支 20 秒预告' })
+    // 第二部不给片名:还是 film;变体带上来源
+    expect((await wsRun('create_film', { brief: '再来一条' })).result.film).toBe('film')
+    expect((await wsRun('create_film', { variantOf: 'yu-gao', brief: '竖版' })).result.film).toBe('yu-gao-variant')
+    expect(readFilmMeta(join(wsDir, 'yu-gao-variant'))).toMatchObject({ variantOf: 'yu-gao' })
     // 在第一部的对话里继续做系列下一部:落到同一个工作区,返回新片名(用户明确要另开,传 force)
-    const firstFilm = filmOf(join(wsDir, 'film')).workspace
+    const firstFilm = filmOf(join(wsDir, 'yu-gao')).workspace
     const next = await executeTool('create_film', { title: '第二部', brief: '继续做系列第二部', topic: '下一站', force: true }, { workspace: firstFilm, scope: 'film', capabilities, references: { lemoLib: null, filmDir: firstFilm.home } })
     expect(next.result.ok).toBe(true)
     const nextName = String(next.result.film)
@@ -2037,7 +2038,7 @@ describe('工作区层的对话', () => {
   it('空片子里不另开:create_film 被拒,update_film 改这一部的名与需求', async () => {
     await wsRun('create_film', { title: '第一部', brief: '先有一部' })
     await wsRun('create_film', { title: '第二部', brief: '再来一部' })
-    const blank = filmOf(join(wsDir, 'film-2')).workspace
+    const blank = filmOf(join(wsDir, 'di-er-bu')).workspace
     const ctx = { workspace: blank, scope: 'film' as const, capabilities, references: { lemoLib: null, filmDir: blank.home } }
     // 空片子:用户想做的就是这一部
     const refused = await executeTool('create_film', { title: '小狗啃骨头', brief: '做一只狗啃骨头的视频' }, ctx)
@@ -2046,12 +2047,12 @@ describe('工作区层的对话', () => {
     // 改这一部,而不是多开一部
     const changed = await executeTool('update_film', { title: '小狗啃骨头', brief: '做一只狗啃骨头的视频' }, ctx)
     expect(changed.result.ok).toBe(true)
-    expect(readFilmMeta(join(wsDir, 'film-2'))).toMatchObject({ label: '小狗啃骨头', brief: '做一只狗啃骨头的视频' })
-    expect(readdirSync(wsDir).filter((name) => /^film/.test(name)).sort()).toEqual(['film', 'film-2'])
+    expect(readFilmMeta(join(wsDir, 'di-er-bu'))).toMatchObject({ label: '小狗啃骨头', brief: '做一只狗啃骨头的视频' })
+    expect(readdirSync(wsDir).filter((name) => name.startsWith('di-')).sort()).toEqual(['di-er-bu', 'di-yi-bu'])
     // 用户明确要另开时,传 force 才开
     const forced = await executeTool('create_film', { title: '第三部', brief: '再开一部', force: true }, ctx)
     expect(forced.result.ok).toBe(true)
-    expect(forced.result.film).toBe('film-3')
+    expect(forced.result.film).toBe('di-san-bu')
   })
 
   it('坏片名不写进片子:create_film 略过,update_film 保留原名并说明', async () => {

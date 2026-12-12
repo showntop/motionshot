@@ -20,6 +20,7 @@
   },
   "homepage": "https://github.com/showntop/motionshot#readme",
   "dependencies": {
-    "node-html-parser": "9.0.10"
+    "node-html-parser": "9.0.10",
+    "pinyin-pro": "3.29.5"
   }
 }

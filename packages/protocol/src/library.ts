@@ -8,6 +8,7 @@
 // 下面这些函数收的 root 一律是库根(libraryRoot(baseDir)),不是用户给的那个目录。
 import { copyFileSync, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
+import { pinyin } from 'pinyin-pro'
 import { serializeFilm } from './film-doc.js'
 import { STATE_DIR } from './paths.js'
 import { createFilm, writeFileInProject } from './project.js'
@@ -103,9 +104,11 @@ export function validName(name: string): boolean {
   return /^[a-z0-9][a-z0-9-]{0,63}$/.test(name)
 }
 
-/** 从一句话生成文件夹名:小写、连字符;取不出名字(比如全是中文)给 fallback */
+/** 从一句话生成文件夹名:小写、连字符;中文先转成无声调拼音;取不出名字(比如全是符号)给 fallback */
 export function slug(title: string, fallback: string): string {
-  const base = title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48)
+  // 中文标题压不出小写字母,以前一律退回 fallback(untitled、film);先转拼音,英文、数字、连字符原样留着
+  const romanized = pinyin(String(title ?? ''), { toneType: 'none', type: 'array', nonZh: 'consecutive' }).join(' ')
+  const base = romanized.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48)
   return validName(base) ? base : fallback
 }
 

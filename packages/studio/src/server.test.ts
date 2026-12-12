@@ -102,7 +102,12 @@ function withFilmRecord<T>(workspace: string, film: string, dir: string, run: (w
 describe('工作台:两级库', () => {
   it('文件夹名从标题取,重名顺延', () => {
     expect(slug('Brand X', 'x')).toBe('brand-x')
-    expect(slug('品牌', 'untitled')).toBe('untitled')
+    // 中文标题转成无声调拼音,不再一律退回 untitled
+    expect(slug('品牌', 'untitled')).toBe('pin-pai')
+    expect(slug('世界是一行代码', 'film')).toBe('shi-jie-shi-yi-hang-dai-ma')
+    // 取不出名字的仍然退回 fallback
+    expect(slug('!!!', 'untitled')).toBe('untitled')
+    expect(slug('', 'untitled')).toBe('untitled')
     expect(uniqueName(new Set(['main']), 'main')).toBe('main-2')
     expect(uniqueName(new Set(['teaser', 'teaser-2']), 'teaser')).toBe('teaser-3')
   })
@@ -202,16 +207,16 @@ describe('工作台:两级库', () => {
     expect(variant.state.variantOf).toBe('main')
     expect(variant.state.title).toBe('《brand》的变体')
     expect(readFileSync(join(root, 'brand/main-variant/treatment.md'), 'utf8')).toBe('# 策划')
-    // 中文标题取不出文件夹名:给 film,重名顺延
-    expect((await post('/api/workspaces/brand/films', { title: '竖版', variantOf: 'main' })).name).toBe('film-3')
-    expect((await post('/api/workspaces/brand/films', { title: '预告' })).name).toBe('film-4')
+    // 中文标题转成无声调拼音当文件夹名;中英混排的,英文部分原样留着
+    expect((await post('/api/workspaces/brand/films', { title: '竖版', variantOf: 'main' })).name).toBe('shu-ban')
+    expect((await post('/api/workspaces/brand/films', { title: '预告' })).name).toBe('yu-gao')
     const fresh = await post('/api/workspaces/brand/films', { title: 'Trailer 花絮' })
-    expect(fresh.name).toBe('trailer')
-    expect(existsSync(join(root, 'brand/trailer/treatment.md'))).toBe(false)
+    expect(fresh.name).toBe('trailer-hua-xu')
+    expect(existsSync(join(root, 'brand/trailer-hua-xu/treatment.md'))).toBe(false)
     const state = await get('/api/workspaces/brand/films/main')
     const titles = state.workspace.films.map((film: { title: string }) => film.title).sort()
     expect(titles).toEqual(['Trailer 花絮', 'brand', '《brand》的变体', '新片子', '新片子 2', '竖版', '预告'].sort())
-    expect(state.siblings.map((film: { name: string }) => film.name).sort()).toEqual(['film', 'film-2', 'film-3', 'film-4', 'main-variant', 'trailer'])
+    expect(state.siblings.map((film: { name: string }) => film.name).sort()).toEqual(['film', 'film-2', 'main-variant', 'shu-ban', 'trailer-hua-xu', 'yu-gao'])
     expect((await post('/api/workspaces/brand/films/main/rename', { title: '正片' })).state.title).toBe('正片')
   })
 
@@ -1417,18 +1422,18 @@ describe('工作台:工作区层的对话', () => {
       const text = await res.text()
       const events = text.split('\n').filter((line) => line.startsWith('data: ')).map((line) => JSON.parse(line.slice(6)) as Record<string, any>)
       expect(events.find((event) => event.type === 'tool')).toMatchObject({ name: 'update_workspace', ok: true })
-      expect(events).toContainEqual({ type: 'film', film: 'film' })
+      expect(events).toContainEqual({ type: 'film', film: 'yu-gao' })
       expect(events.at(-1)).toMatchObject({ type: 'done', status: 'done' })
     } finally {
       await talking.close()
     }
     // 工作区层的信息写回了工作区根;片子真的开出来了
     expect(JSON.parse(readFileSync(join(root, 'brand/.state/workspace.json'), 'utf8'))).toMatchObject({ background: '频道做给独立开发者', audience: '独立开发者' })
-    expect(existsSync(join(root, 'brand/film/film.html'))).toBe(true)
+    expect(existsSync(join(root, 'brand/yu-gao/film.html'))).toBe(true)
     // 工作区层的对话落在工作区目录,不在任何片子里
     expect(existsSync(join(root, 'brand/.state/conversation/0001.jsonl'))).toBe(true)
     const after = await get('/api/workspaces/brand')
-    expect(after.films.map((film: { name: string }) => film.name)).toEqual(['film'])
+    expect(after.films.map((film: { name: string }) => film.name)).toEqual(['yu-gao'])
     expect(after.conversation.length).toBeGreaterThan(0)
   })
 
