@@ -3,7 +3,7 @@
 // (实验:PSNR ≥ 49dB,音频 ≥ 165dB),所以拼接是无损的。
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { cpus } from 'node:os'
 import { join, relative, resolve, sep } from 'node:path'
 import { ffmpegPath, normalizeLoudness, type LoudnessFix } from '@motionshot/review'
@@ -235,6 +235,9 @@ export async function renderFilmSmart(filmDir: string, options: SmartRenderOptio
       const { segment } = plan[index]!
       const file = files[index]!
       if (existsSync(file) && statSync(file).size > 0) {
+        // 复用过:把 mtime 推到现在。淘汰看的是「最后使用时间」,不是「什么时候渲出来的」
+        const now = new Date()
+        utimesSync(file, now, now)
         reused++
         continue
       }
@@ -277,11 +280,44 @@ export async function renderFilmSmart(filmDir: string, options: SmartRenderOptio
   })
 }
 
-/** 清掉不再被引用的分段缓存(成片重渲后调用) */
-export function pruneSegmentCache(filmDir: string, film: FilmDoc, fps = DEFAULT_FPS, mergeSeconds = mergeSecondsFromEnv()): void {
-  const dir = resolve(filmDir)
-  const cache = cacheDirOf(dir)
-  if (!existsSync(cache)) return
-  const keep = new Set(mergeSegments(planSegments(film, fps), mergeSeconds).map((segment) => `${segmentKey(dir, film, segment)}.mp4`))
-  for (const name of readdirSync(cache)) if (name.endsWith('.mp4') && !keep.has(name)) rmSync(join(cache, name), { force: true })
+/** 分段缓存保留多少天:缺省 14 天 */
+const DEFAULT_KEEP_DAYS = 14
+
+/** 分段缓存保留多少天,每次调用时读环境变量;0 就是渲完即清空 */
+export function keepDaysFromEnv(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = env.MOTIONSHOT_SEGMENT_KEEP_DAYS?.trim()
+  const asked = raw ? Number(raw) : Number.NaN
+  return Number.isFinite(asked) && asked >= 0 ? asked : DEFAULT_KEEP_DAYS
+}
+
+export interface PruneSegmentCacheOptions {
+  /** 早于这么多天没再用过的分段删掉;缺省取环境变量 MOTIONSHOT_SEGMENT_KEEP_DAYS,再缺省 14 */
+  keepDays?: number
+  /** 现在的时间(毫秒);缺省 Date.now() */
+  now?: number
+}
+
+/**
+ * 淘汰分段缓存:删掉 mtime 早于 N 天没再用过的分段文件,返回删掉的文件名。
+ * 不看当前剪辑单:换算法版本或临时改了剪辑单留下的旧分段照样能用,回退到旧剪辑单不用全部重渲。
+ */
+export function pruneSegmentCache(filmDir: string, options: PruneSegmentCacheOptions = {}): string[] {
+  const cache = cacheDirOf(resolve(filmDir))
+  if (!existsSync(cache)) return []
+  const cutoff = (options.now ?? Date.now()) - (options.keepDays ?? keepDaysFromEnv()) * 86_400_000
+  const removed: string[] = []
+  for (const name of readdirSync(cache)) {
+    if (!name.endsWith('.mp4')) continue
+    const file = join(cache, name)
+    let used: number
+    try {
+      used = statSync(file).mtimeMs
+    } catch {
+      continue // 列出来之后被删掉的
+    }
+    if (used >= cutoff) continue
+    rmSync(file, { force: true })
+    removed.push(name)
+  }
+  return removed
 }

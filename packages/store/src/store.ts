@@ -34,6 +34,12 @@ export interface LibraryStore {
   refreshWorkspace(workspaceId: string, derived: { title: string | null; description: string | null }): void
   /** 派生列重算:打开片子或它的文件变了之后调用 */
   refreshFilm(filmId: string, derived: { label: string | null; status: FilmStatus; seconds: number | null; thumb: string | null }): void
+  /** 记下一次成功的整片渲染;之前记的失败作废 */
+  rememberRender(filmId: string, input: { key: string; out: string }): void
+  /** 记下一次整片渲染失败:旧成片还在,但已不是这一版剪辑单的产物 */
+  rememberRenderFailure(filmId: string, input: { out: string; message: string }): void
+  /** 渲染记录作废:记的成片已经不在了 */
+  forgetRender(filmId: string): void
 }
 
 /** 决策挂在哪:一部片子,或一个工作区 */

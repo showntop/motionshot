@@ -1,22 +1,22 @@
 // @motionshot/agent — 片子工作区:一个片子文件夹(OpenFilm 眼里的 project)加一份 .state/ 状态。
 // 状态是可读的 JSON,agent 不直接碰它,只通过工具读写。
-// 门禁、手改、决策审计与审查轮次不在文件里,在库里的那一份记录中(见 @motionshot/store 的 LibraryRecord):
-// 门禁与手改只能由人写,这个类只有读它们的份。
+// 门禁、手改、决策审计、审查轮次、素材索引与渲染记录不在文件里,在库里的那一份记录中
+// (见 @motionshot/store 的 LibraryRecord):门禁与手改只能由人写,这个类只有读它们的份。
 // 改文件只有一条路(write / writeVendored / remove / adopt)。有开着的一轮时,每次改动都先记进库里的变更集:
 // 改前的内容存进 .state/objects/<sha256>,记一行(改前 hash、改后 hash),最后才动文件。
 // 撤销一轮是「库里那一轮标成撤销」加「按相反的顺序把文件放回去」,不是一件事务:
 // 崩在半路时变更集里剩下的行就是没回滚完的,下次打开片子接着做。
-//   cache.json       内容寻址缓存(只缓存确定性步骤)
-//   stills.json      镜头 id → 关键帧
 //   credits.json     第三方素材与许可
 //   objects/         变更集引用的改前内容,按 sha256 命名
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, rmdirSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
 import { FILM_FILE, STATE_DIR, createFilm, readProject, serializeFilm, type CheckpointDecision, type Issue, type Override } from '@motionshot/protocol'
-import type { JournalRow, LibraryRecord } from '@motionshot/store'
+import type { JournalRow, LibraryRecord, RenderFailure } from '@motionshot/store'
 
 const OBJECTS_DIR = `${STATE_DIR}/objects`
+/** 联系表的调用键前缀:镜头 id → 关键帧,记在库里的素材索引中 */
+const STILL_KEY = 'shot:'
 /**
  * 不进变更集的路径:缓存、静帧、样片、对话分片、参考、对象库与渲染器的内部目录。
  * 它们不是「这一轮改出来的内容」:撤销不该动它们,记下来只会让回滚去删用户要留的东西。
@@ -62,15 +62,6 @@ export interface Checkpoints {
     /** 用户在提案里选中的那一版;主区、进度与审批都读它 */
     decision?: CheckpointDecision
   }
-}
-
-export interface Cache {
-  /** 工具调用键 → 产物路径 */
-  refs: Record<string, string>
-  /** 上次成功渲染:键与输出 */
-  film: { key: string; out: string } | null
-  /** 上次整片渲染失败:旧成片还在,但已不是这一版剪辑单的产物 */
-  failed?: { at: string; out: string; message: string } | null
 }
 
 export interface Credit {
@@ -352,30 +343,65 @@ export class FilmWorkspace {
     this.writeHuman(`${STATE_DIR}/${name}`, `${JSON.stringify(value, null, 2)}\n`)
   }
 
-  cache(): Cache {
-    return this.readJson<Cache>('cache.json', { refs: {}, film: null })
-  }
-
+  /**
+   * 调用级缓存:这个调用键上次产出的文件还在就直接用它(同一句话、同一音色不重复合成)。
+   * 文件不在了(被删、被撤销回滚)就当没有,顺手销掉那条索引。
+   */
   cached(key: string): string | null {
-    const ref = this.cache().refs[key]
-    return ref && existsSync(this.path(ref)) ? ref : null
+    const row = this.record.findAsset(key)
+    if (!row) return null
+    if (!existsSync(this.path(row.ref))) {
+      this.record.forgetAsset(row.id)
+      return null
+    }
+    this.record.touchAsset(row.id)
+    return row.ref
   }
 
-  remember(key: string, ref: string): void {
-    const cache = this.cache()
-    cache.refs[key] = ref
-    this.writeJson('cache.json', cache)
+  /** 记下这次调用的产物:同一个调用键下次直接用它。bytes 不给就按文件现在的内容算 */
+  remember(key: string, ref: string, bytes?: Uint8Array): void {
+    const content = bytes ?? readFileSync(this.path(ref))
+    this.record.rememberAsset({ callKey: key, ref, sha256: hashOf(content), bytes: content.length })
   }
 
   /** 镜头 id → 关键帧(联系表)相对路径:分镜墙按它取图 */
   stillsByShot(): Record<string, string> {
-    return this.readJson<Record<string, string>>('stills.json', {})
+    const out: Record<string, string> = {}
+    for (const row of this.record.assets()) {
+      if (row.callKey.startsWith(STILL_KEY)) out[row.callKey.slice(STILL_KEY.length)] = row.ref
+    }
+    return out
   }
 
+  /** 把关键帧挂到镜头上:联系表按镜头 id 记,换了关键帧就覆盖 */
   attachStill(shot: string, ref: string): void {
-    const all = this.stillsByShot()
-    all[shot] = ref
-    this.writeJson('stills.json', all)
+    this.remember(`${STILL_KEY}${shot}`, ref)
+  }
+
+  /** 上一次成功渲染的成片:整片键与输出文件名;记的成片不在了就算没有 */
+  rendered(): { key: string; out: string } | null {
+    const { key, out } = this.record.render()
+    if (!key || !out) return null
+    if (!existsSync(this.path(out))) {
+      this.record.forgetRender()
+      return null
+    }
+    return { key, out }
+  }
+
+  /** 上一次整片渲染失败的原因:旧成片还在,但已不是这一版剪辑单的产物 */
+  renderFailure(): RenderFailure | null {
+    return this.record.render().failed
+  }
+
+  /** 记下一次成功的整片渲染:整片键与输出文件名 */
+  rememberRender(key: string, out: string): void {
+    this.record.rememberRender({ key, out })
+  }
+
+  /** 记下一次整片渲染失败 */
+  rememberRenderFailure(input: { out: string; message: string }): void {
+    this.record.rememberRenderFailure(input)
   }
 
   /** 人工手改:按片段 id;put_film 落盘时按片段合并回剪辑单,agent 覆盖不掉 */
@@ -461,7 +487,7 @@ export class FilmWorkspace {
     }
     const ref = `assets/${bytesHash(bytes)}.${ext}`
     if (!existsSync(this.path(ref))) this.write(ref, bytes)
-    if (key) this.remember(key, ref)
+    if (key) this.remember(key, ref, bytes)
     return { ref, created: true }
   }
 

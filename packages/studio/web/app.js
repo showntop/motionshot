@@ -3599,7 +3599,7 @@ function renderPlans(pause, options = {}) {
   // 时间刻度:整片平均分五段,标到秒
   const clock = (t) => `${String(Math.floor(t / 60)).padStart(2, '0')}:${String(Math.floor(t % 60)).padStart(2, '0')}`
   const ruler = total > 0 ? `<div class="pl-ruler">${Array.from({ length: 6 }, (_, i) => `<span>${clock((total * i) / 5)}</span>`).join('')}</div>` : ''
-  // 每镜的关键帧:render_stills 按 shots/<id>.html 记在 stills.json 里
+  // 每镜的关键帧:render_stills 按 shots/<id>.html 记在库里的素材索引里(调用键 shot:<镜头 id>)
   const stillOf = (shot, i) => S.state?.stillsByShot?.[shot.id ?? String(i + 1).padStart(2, '0')] ?? ''
   const wall = plan.shots.some((shot, i) => stillOf(shot, i))
   const wallHtml = `<div class="pl-wall">${plan.shots.map((shot, i) => {

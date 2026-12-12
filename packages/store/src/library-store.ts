@@ -1,12 +1,19 @@
 // @motionshot/store — 工作区与片子:列表、权威列与派生摘要。
 import { randomUUID } from 'node:crypto'
-import type { SqlDriver } from './driver.js'
+import { json, parseJson, type SqlDriver } from './driver.js'
 import { stamp } from './stamp.js'
 import type { LibraryStore } from './store.js'
-import type { FilmRow, WorkspaceRow } from './types.js'
+import type { FilmRow, RenderFailure, WorkspaceRow } from './types.js'
 
 const WORKSPACE_COLUMNS = `id, slug, created_at AS "createdAt", updated_at AS "updatedAt", idx_title AS "idxTitle", idx_description AS "idxDescription"`
-const FILM_COLUMNS = `id, workspace_id AS "workspaceId", slug, variant_of AS "variantOf", review_rounds AS "reviewRounds", created_at AS "createdAt", updated_at AS "updatedAt", idx_label AS "idxLabel", idx_status AS "idxStatus", idx_seconds AS "idxSeconds", idx_thumb AS "idxThumb"`
+const FILM_COLUMNS = `id, workspace_id AS "workspaceId", slug, variant_of AS "variantOf", review_rounds AS "reviewRounds", created_at AS "createdAt", updated_at AS "updatedAt", idx_label AS "idxLabel", idx_status AS "idxStatus", idx_seconds AS "idxSeconds", idx_thumb AS "idxThumb", idx_render_key AS "idxRenderKey", idx_render_out AS "idxRenderOut", render_failed AS "renderFailed"`
+
+/** 库里的原样:JSON 列存文本,读出来再解析 */
+interface RawFilm extends Omit<FilmRow, 'renderFailed'> {
+  renderFailed: string | null
+}
+
+const toFilm = (row: RawFilm): FilmRow => ({ ...row, renderFailed: parseJson(row.renderFailed) as RenderFailure | null })
 
 export function libraryStore(driver: SqlDriver): LibraryStore {
   const workspaceById = (id: string): WorkspaceRow => {
@@ -15,17 +22,23 @@ export function libraryStore(driver: SqlDriver): LibraryStore {
     return row
   }
   const filmById = (id: string): FilmRow => {
-    const row = driver.get<FilmRow>(`SELECT ${FILM_COLUMNS} FROM film WHERE id = ?`, [id])
+    const row = driver.get<RawFilm>(`SELECT ${FILM_COLUMNS} FROM film WHERE id = ?`, [id])
     if (!row) throw new Error(`库里没有这部片子:${id}`)
-    return row
+    return toFilm(row)
   }
 
   return {
     listWorkspaces: () => driver.all<WorkspaceRow>(`SELECT ${WORKSPACE_COLUMNS} FROM workspace ORDER BY slug`),
     findWorkspace: (slug) => driver.get<WorkspaceRow>(`SELECT ${WORKSPACE_COLUMNS} FROM workspace WHERE slug = ?`, [slug]) ?? null,
-    listFilms: (workspaceId) => driver.all<FilmRow>(`SELECT ${FILM_COLUMNS} FROM film WHERE workspace_id = ? ORDER BY created_at, slug`, [workspaceId]),
-    findFilm: (workspaceId, slug) => driver.get<FilmRow>(`SELECT ${FILM_COLUMNS} FROM film WHERE workspace_id = ? AND slug = ?`, [workspaceId, slug]) ?? null,
-    findFilmById: (filmId) => driver.get<FilmRow>(`SELECT ${FILM_COLUMNS} FROM film WHERE id = ?`, [filmId]) ?? null,
+    listFilms: (workspaceId) => driver.all<RawFilm>(`SELECT ${FILM_COLUMNS} FROM film WHERE workspace_id = ? ORDER BY created_at, slug`, [workspaceId]).map(toFilm),
+    findFilm: (workspaceId, slug) => {
+      const row = driver.get<RawFilm>(`SELECT ${FILM_COLUMNS} FROM film WHERE workspace_id = ? AND slug = ?`, [workspaceId, slug])
+      return row ? toFilm(row) : null
+    },
+    findFilmById: (filmId) => {
+      const row = driver.get<RawFilm>(`SELECT ${FILM_COLUMNS} FROM film WHERE id = ?`, [filmId])
+      return row ? toFilm(row) : null
+    },
 
     createWorkspace: ({ slug, createdAt }) => {
       const id = randomUUID()
@@ -81,6 +94,17 @@ export function libraryStore(driver: SqlDriver): LibraryStore {
         stamp(),
         filmId,
       ])
+    },
+
+    rememberRender: (filmId, { key, out }) => {
+      driver.run('UPDATE film SET idx_render_key = ?, idx_render_out = ?, render_failed = NULL, updated_at = ? WHERE id = ?', [key, out, stamp(), filmId])
+    },
+    rememberRenderFailure: (filmId, { out, message }) => {
+      const at = stamp()
+      driver.run('UPDATE film SET render_failed = ?, updated_at = ? WHERE id = ?', [json({ at, out, message }), at, filmId])
+    },
+    forgetRender: (filmId) => {
+      driver.run('UPDATE film SET idx_render_key = NULL, idx_render_out = NULL, render_failed = NULL, updated_at = ? WHERE id = ?', [stamp(), filmId])
     },
   }
 }

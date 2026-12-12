@@ -19,13 +19,13 @@ describe('连接管理', () => {
   it('空库启动:建出 db/library.db 并升到最新结构;再开一次数据还在', () => {
     const database = openLibraryDatabase(root)
     expect(existsSync(libraryDatabaseFile(root))).toBe(true)
-    expect(database.schemaVersion).toBe(3)
+    expect(database.schemaVersion).toBe(4)
     database.driver.run('INSERT INTO workspace (id, slug, created_at, updated_at) VALUES (?, ?, ?, ?)', ['w1', 'brand', 'now', 'now'])
     expect(database.driver.get('SELECT slug FROM workspace WHERE id = ?', ['w1'])).toEqual({ slug: 'brand' })
     database.close()
 
     const again = openLibraryDatabase(root)
-    expect(again.schemaVersion).toBe(3)
+    expect(again.schemaVersion).toBe(4)
     expect(again.driver.get('SELECT slug FROM workspace WHERE id = ?', ['w1'])).toEqual({ slug: 'brand' })
     again.close()
   })

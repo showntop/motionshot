@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createCapabilities } from '@motionshot/capabilities'
 import { libraryRoot } from '@motionshot/protocol'
 import { ScriptedLLM, toolCall, FilmWorkspace, type LLM, type LLMMessage, type LLMRequest } from '@motionshot/agent'
-import { filmRecord, libraryService, libraryStore, openDatabase, openLibraryDatabase, openSqlite } from '@motionshot/store'
+import { filmRecord, libraryService, openLibraryDatabase } from '@motionshot/store'
 import { ffmpegPath } from '@motionshot/review'
 import { SETTING_KEYS } from './settings.js'
 import { slug, startStudioServer, trustedHost, trustedOrigin, uniqueName } from './server.js'
@@ -84,13 +84,19 @@ function makeFilm(dir: string): void {
   writeFileSync(join(dir, 'shots/one.html'), PAGE)
 }
 
-/** 只用 outName / writeJson 的用例:给片子一份内存库里的记录就够 */
-function filmOf(dir: string): FilmWorkspace {
-  const database = openDatabase(openSqlite(':memory:'))
-  const library = libraryStore(database.driver)
-  const ws = library.createWorkspace({ slug: 'test' })
-  const film = library.createFilm({ workspaceId: ws.id, slug: 'film' })
-  return new FilmWorkspace(dir, filmRecord(database.driver, film.id))
+/**
+ * 往服务端自己的库里给这部片子记东西:素材索引与渲染记录都在库里,不在片子里的文件。
+ * 用完就关掉这条连接,不留一个占着库文件的句柄。
+ */
+function withFilmRecord<T>(workspace: string, film: string, dir: string, run: (ws: FilmWorkspace) => T): T {
+  const database = openLibraryDatabase(root)
+  try {
+    const found = libraryService(root, database.driver).findFilm(workspace, film)
+    if (!found) throw new Error(`库里没有这部片子:${workspace}/${film}`)
+    return run(new FilmWorkspace(dir, filmRecord(database.driver, found.film.id)))
+  } finally {
+    database.close()
+  }
 }
 
 describe('工作台:两级库', () => {
@@ -735,9 +741,10 @@ describe('工作台:对话与撤销', () => {
     const state = await get('/api/workspaces/demo/films/main')
     expect(state.decision).toMatchObject({ structure: { id: 'plan-b', title: '方案二' } })
     expect(state.checkpoints.treatment).toMatchObject({ approved: true })
-    // 关键帧按镜头记;分镜墙读这份映射
-    mkdirSync(join(root, 'demo/main/.state'), { recursive: true })
-    writeFileSync(join(root, 'demo/main/.state/stills.json'), JSON.stringify({ '01': '.state/stills/a.png' }))
+    // 关键帧按镜头记在库里的素材索引;分镜墙读这份映射
+    mkdirSync(join(root, 'demo/main/.state/stills'), { recursive: true })
+    writeFileSync(join(root, 'demo/main/.state/stills/a.png'), 'png')
+    withFilmRecord('demo', 'main', join(root, 'demo/main'), (ws) => ws.attachStill('01', '.state/stills/a.png'))
     expect((await get('/api/workspaces/demo/films/main')).stillsByShot).toEqual({ '01': '.state/stills/a.png' })
     await talking.close()
   })
@@ -804,10 +811,12 @@ describe('工作台:对话与撤销', () => {
     const film = await post('/api/workspaces/chat/films', {})
     const dir = join(root, 'chat', film.name)
     makeFilm(dir)
-    const ws = filmOf(dir)
-    const out = ws.outName()
-    writeFileSync(join(dir, out), 'mp4')
-    ws.writeJson('cache.json', { refs: {}, film: { key: 'k', out } })
+    const out = withFilmRecord('chat', film.name, dir, (ws) => {
+      const name = ws.outName()
+      writeFileSync(join(dir, name), 'mp4')
+      ws.rememberRender('k', name)
+      return name
+    })
     const state = await get(`/api/workspaces/chat/films/${film.name}`)
     expect(state.out).toMatchObject({ name: out })
     expect(state.diagnostics.out).toBe(out)
@@ -822,10 +831,14 @@ describe('工作台:对话与撤销', () => {
     const film = await post('/api/workspaces/chat/films', {})
     const dir = join(root, 'chat', film.name)
     makeFilm(dir)
-    const ws = filmOf(dir)
-    const out = ws.outName()
-    writeFileSync(join(dir, out), 'old')
-    ws.writeJson('cache.json', { refs: {}, film: { key: 'k', out }, failed: { at: new Date().toISOString(), out, message: '渲染器退出码 1' } })
+    // 旧成片还在,但库里的渲染记录记着上一次整片渲染失败
+    const out = withFilmRecord('chat', film.name, dir, (ws) => {
+      const name = ws.outName()
+      writeFileSync(join(dir, name), 'old')
+      ws.rememberRender('k', name)
+      ws.rememberRenderFailure({ out: name, message: '渲染器退出码 1' })
+      return name
+    })
     const state = await get(`/api/workspaces/chat/films/${film.name}`)
     expect(state.out).toMatchObject({ name: out })
     expect(state.renderFailed).toMatchObject({ message: '渲染器退出码 1' })

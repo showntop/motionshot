@@ -51,7 +51,7 @@ describe('渲染键', () => {
       const before = filmKey(dir)
       expect(filmKey(dir)).toBe(before)
       writeFileSync(join(dir, 'out.mp4'), 'video')
-      writeFileInProject(dir, '.state/cache.json', '{}')
+      writeFileInProject(dir, '.state/credits.json', '[]')
       expect(filmKey(dir)).toBe(before)
       // 交付物(海报、致谢、重建脚本)不影响画面:交付完一次之后缓存还要能命中
       writeFileSync(join(dir, 'poster.png'), 'png')

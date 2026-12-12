@@ -28,6 +28,27 @@ export interface FilmRow {
   idxStatus: FilmStatus
   idxSeconds: number | null
   idxThumb: string | null
+  /** 派生:上一次成功渲染时的整片键;与现在的键一样就说明成片还是这一版 */
+  idxRenderKey: string | null
+  /** 派生:上一次成功渲染的输出文件名;没有就按文件夹名取 */
+  idxRenderOut: string | null
+  /** 状态:上一次整片渲染失败的原因;没有失败过是 null */
+  renderFailed: RenderFailure | null
+}
+
+/** 上一次整片渲染失败:旧成片还在,但已不是这一版剪辑单的产物 */
+export interface RenderFailure {
+  at: string
+  /** 这次想渲到哪个文件名 */
+  out: string
+  message: string
+}
+
+/** 一部片子的渲染记录:上一次成功渲染的整片键与输出文件名,以及上一次整片渲染失败的原因 */
+export interface FilmRender {
+  key: string | null
+  out: string | null
+  failed: RenderFailure | null
 }
 
 export interface CheckpointRow {

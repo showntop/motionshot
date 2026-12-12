@@ -1,14 +1,15 @@
 // @motionshot/store — 一部片子(或一个工作区)在库里的记录,以及带着用户决定的那条写路径。
-// agent 拿到的 LibraryRecord 只能读门禁与手改、追加决策、记审查轮次;
+// agent 拿到的 LibraryRecord 只能读门禁与手改、追加决策、记审查轮次、记素材索引与渲染记录;
 // 门禁批准、提案里的选择与手改补丁走 HumanDecisions,只有带着用户动作的那一层拿得到
 // (工作台的 API、命令行、测试里扮演用户的那一段)——agent 的工具只拿得到 LibraryRecord。
 import type { Override } from '@motionshot/protocol'
+import { assetStore } from './asset-store.js'
 import { conversationStore } from './conversation-store.js'
 import { decisionStore } from './decision-store.js'
 import type { SqlDriver } from './driver.js'
 import { journalStore } from './journal-store.js'
 import { libraryStore } from './library-store.js'
-import type { CheckpointRow, ConversationRow, ConversationUsage, DecisionRow, JournalRow, OverrideRow } from './types.js'
+import type { AssetRow, CheckpointRow, ConversationRow, ConversationUsage, DecisionRow, FilmRender, JournalRow, OverrideRow } from './types.js'
 
 export interface LibraryRecord {
   /** 门禁:哪些阶段被人批准过、各自的说明与用户在提案里选的那一版 */
@@ -42,6 +43,24 @@ export interface LibraryRecord {
   abandonRound(id: string): ConversationRow
   /** 标成了撤销却还留着变更的轮次:文件没回滚完,下次打开片子时接着做 */
   pendingRollbacks(): Array<{ conversationId: string; round: number }>
+  /** 素材索引:调用键 → 片子里的文件(同一句话、同一音色不重复合成);联系表用 shot:<镜头 id> */
+  findAsset(callKey: string): AssetRow | null
+  /** 记下这次调用的产物:同一个调用键下次直接用它 */
+  rememberAsset(input: { callKey: string; ref: string; sha256?: string; bytes?: number }): AssetRow
+  /** 命中一次:hits + 1,更新最后使用时间 */
+  touchAsset(id: string): void
+  /** 素材索引的全部行,按调用键 */
+  assets(): AssetRow[]
+  /** 索引指向的文件不在了:销掉这一行 */
+  forgetAsset(id: string): void
+  /** 渲染记录:上一次成功渲染的整片键与输出文件名,以及上一次整片渲染失败的原因 */
+  render(): FilmRender
+  /** 记下一次成功的整片渲染;之前记的失败作废 */
+  rememberRender(input: { key: string; out: string }): void
+  /** 记下一次整片渲染失败:旧成片还在,但已不是这一版剪辑单的产物 */
+  rememberRenderFailure(input: { out: string; message: string }): void
+  /** 渲染记录作废:记的成片已经不在了 */
+  forgetRender(): void
 }
 
 /** 只能由人写的决定:门禁批准、提案里的选择、手改补丁 */
@@ -59,6 +78,7 @@ const fieldOf = (entry: Override): string => entry.at ?? ''
 const toEntry = (row: OverrideRow): Override => (row.field ? { at: row.field, ...(row.value as Override) } : (row.value as Override))
 
 export function filmRecord(driver: SqlDriver, filmId: string): LibraryRecord {
+  const assets = assetStore(driver)
   const decisions = decisionStore(driver)
   const library = libraryStore(driver)
   const conversations = conversationStore(driver)
@@ -90,10 +110,22 @@ export function filmRecord(driver: SqlDriver, filmId: string): LibraryRecord {
         return round
       }),
     pendingRollbacks: () => journal.pendingRollbacks(filmId),
+    findAsset: (callKey) => assets.find(filmId, callKey),
+    rememberAsset: (input) => assets.remember({ filmId, ...input }),
+    touchAsset: (id) => assets.touch(id),
+    assets: () => assets.list(filmId),
+    forgetAsset: (id) => assets.forget(id),
+    render: () => {
+      const row = library.findFilmById(filmId)
+      return row ? { key: row.idxRenderKey, out: row.idxRenderOut, failed: row.renderFailed } : { key: null, out: null, failed: null }
+    },
+    rememberRender: (input) => library.rememberRender(filmId, input),
+    rememberRenderFailure: (input) => library.rememberRenderFailure(filmId, input),
+    forgetRender: () => library.forgetRender(filmId),
   }
 }
 
-/** 工作区层的记录:只有决策审计与对话;门禁、手改、审查轮次与变更集都属于片子 */
+/** 工作区层的记录:只有决策审计与对话;门禁、手改、审查轮次、变更集、素材索引与渲染记录都属于片子 */
 export function workspaceRecord(driver: SqlDriver, workspaceId: string): LibraryRecord {
   const decisions = decisionStore(driver)
   const conversations = conversationStore(driver)
@@ -119,6 +151,15 @@ export function workspaceRecord(driver: SqlDriver, workspaceId: string): Library
     undoRound: (id) => ({ round: conversations.void(id), changes: [] }),
     abandonRound: (id) => conversations.void(id),
     pendingRollbacks: () => [],
+    findAsset: () => null,
+    rememberAsset: () => filmOnly('素材索引'),
+    touchAsset: () => filmOnly('素材索引'),
+    assets: () => [],
+    forgetAsset: () => filmOnly('素材索引'),
+    render: () => ({ key: null, out: null, failed: null }),
+    rememberRender: () => filmOnly('渲染记录'),
+    rememberRenderFailure: () => filmOnly('渲染记录'),
+    forgetRender: () => filmOnly('渲染记录'),
   }
 }
 

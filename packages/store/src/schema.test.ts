@@ -10,6 +10,7 @@ const canonical = (sql: string, dialect: Dialect): string =>
     .replace(`decision ${dialect.jsonType}`, 'decision <json>')
     .replace(`value ${dialect.jsonType} NOT NULL`, 'value <json> NOT NULL')
     .replace(`payload ${dialect.jsonType} NOT NULL`, 'payload <json> NOT NULL')
+    .replace(`render_failed ${dialect.jsonType}`, 'render_failed <json>')
     .replace(dialect.identityColumn, '<identity>')
 
 const tableNames = (sql: string): string[] => [...sql.matchAll(/CREATE TABLE (?:IF NOT EXISTS )?(\w+)/g)].map((match) => match[1]!)
@@ -38,8 +39,8 @@ describe('库结构', () => {
     expect(sqlite).not.toContain('jsonb')
     expect(postgres).toContain('id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY')
     expect(postgres).not.toContain('AUTOINCREMENT')
-    for (const column of ['decision jsonb', 'value jsonb NOT NULL', 'payload jsonb NOT NULL']) expect(postgres).toContain(column)
-    for (const column of ['decision TEXT', 'value TEXT NOT NULL', 'payload TEXT NOT NULL']) expect(sqlite).toContain(column)
+    for (const column of ['decision jsonb', 'value jsonb NOT NULL', 'payload jsonb NOT NULL', 'render_failed jsonb']) expect(postgres).toContain(column)
+    for (const column of ['decision TEXT', 'value TEXT NOT NULL', 'payload TEXT NOT NULL', 'render_failed TEXT']) expect(sqlite).toContain(column)
   })
 
   it('外键都带 ON DELETE CASCADE:删工作区/片子/一轮,跟着的行走级联', () => {
@@ -48,7 +49,7 @@ describe('库结构', () => {
   })
 
   it('v2:决策可以挂在工作区上,film_id 与 workspace_id 二选一', () => {
-    expect(MIGRATIONS.map((migration) => migration.version)).toEqual([1, 2, 3])
+    expect(MIGRATIONS.map((migration) => migration.version)).toEqual([1, 2, 3, 4])
     const rebuild = statementsOf(SQLITE, 1)
     expect(rebuild).toHaveLength(4)
     expect(rebuild[0]).toContain('workspace_id TEXT REFERENCES workspace(id) ON DELETE CASCADE')
@@ -69,5 +70,14 @@ describe('库结构', () => {
     expect(rebuild[0]).toContain('UNIQUE(workspace_id, round)')
     expect(rebuild[0]).toContain('CHECK ((film_id IS NULL) <> (workspace_id IS NULL))')
     expect(rebuild[1]).toContain('SELECT id, film_id, NULL, round, status, model,')
+  })
+
+  it('v4:渲染记录进 film:整片键与输出是派生列,失败原因是一个 JSON 列', () => {
+    expect(statementsOf(SQLITE, 3)).toEqual([
+      'ALTER TABLE film ADD COLUMN idx_render_key TEXT',
+      'ALTER TABLE film ADD COLUMN idx_render_out TEXT',
+      'ALTER TABLE film ADD COLUMN render_failed TEXT',
+    ])
+    expect(statementsOf(POSTGRES, 3)[2]).toBe('ALTER TABLE film ADD COLUMN render_failed jsonb')
   })
 })

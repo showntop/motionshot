@@ -26,7 +26,7 @@ async function main(): Promise<void> {
   const film = await renderFilmSmart(dir, { out })
   if (film.code !== 0) throw new Error(`渲染失败:\n${film.log}`)
   const report = await review(film.out)
-  pruneSegmentCache(dir, readProject(dir).project.film)
+  pruneSegmentCache(dir)
   console.log(`成片:${film.out}`)
   if (film.mode === 'segments') console.log(`分段渲染:${film.segments} 段,复用 ${film.reused},重渲 ${film.rendered}`)
   for (const finding of report.findings) console.log(`  [${finding.level}] ${finding.message}`)

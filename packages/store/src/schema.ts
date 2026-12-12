@@ -164,4 +164,13 @@ export const MIGRATIONS: readonly Migration[] = [
       'ALTER TABLE conversation_new RENAME TO conversation',
     ],
   },
+  {
+    version: 4,
+    note: '渲染记录进 film:上一次成功渲染的整片键与输出(派生列)、上一次整片渲染失败的原因',
+    statements: (dialect) => [
+      'ALTER TABLE film ADD COLUMN idx_render_key TEXT',
+      'ALTER TABLE film ADD COLUMN idx_render_out TEXT',
+      `ALTER TABLE film ADD COLUMN render_failed ${dialect.jsonType}`,
+    ],
+  },
 ]

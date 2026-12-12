@@ -1,10 +1,10 @@
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { parseFilm, writeFileInProject, writeFilm, type FilmDoc } from '@motionshot/protocol'
 import { probe } from '@motionshot/review'
-import { mergeSegments, planSegments, pruneSegmentCache, renderFilmSmart, segmentKey } from './index.js'
+import { keepDaysFromEnv, mergeSegments, planSegments, pruneSegmentCache, renderFilmSmart, segmentKey } from './index.js'
 
 const clip = (id: string, src: string, at: number, end: number) => ({ id, kind: 'page' as const, src, at, start: 0, end, overrides: [], extra: {} })
 const two = (secondAt = 2): FilmDoc => ({ width: 640, height: 360, lang: 'zh', css: '', tracks: [{ clips: [clip('one', 'shots/one.html', 0, 2), clip('two', 'shots/two.html', secondAt, 2)] }] })
@@ -26,7 +26,7 @@ describe('切点', () => {
 
   it('切点向前对齐到帧;时长未知时整片一段', () => {
     expect(planSegments(two(2.43))).toEqual([{ start: 0, end: Number((Math.floor(2.43 * 30 + 1e-6) / 30).toFixed(10)) }, { start: Math.floor(2.43 * 30 + 1e-6) / 30, end: 4.43 }])
-    const open: FilmDoc = { width: 1, height: 1, lang: 'zh', css: '', tracks: [{ clips: [clip('a', 'a.html', 0, 2)] }, { clips: [{ ...clip('m', 'm.mp3', 0, 0), kind: 'audio' as const, start: null, end: null }] }] }
+    const open: FilmDoc = { width: 1, height: 1, lang: 'zh', css: '', tracks: [{ clips: [{ ...clip('a', 'a.html', 0, 2) }] }, { clips: [{ ...clip('m', 'm.mp3', 0, 0), kind: 'audio' as const, start: null, end: null }] }] }
     expect(planSegments(open)).toEqual([{ start: 0, end: 0 }])
   })
 })
@@ -73,6 +73,58 @@ describe('分段缓存键', () => {
   })
 })
 
+describe('分段缓存淘汰', () => {
+  let dir = ''
+  const cache = (): string => join(dir, '.state/cache/render')
+
+  /** 放一个分段文件,把它最后使用的时间挪到 daysAgo 天前 */
+  const put = (name: string, daysAgo: number): void => {
+    mkdirSync(cache(), { recursive: true })
+    const file = join(cache(), name)
+    writeFileSync(file, 'segment')
+    const at = new Date(Date.now() - daysAgo * 86_400_000)
+    utimesSync(file, at, at)
+  }
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'motionshot-prune-'))
+  })
+  afterEach(() => rmSync(dir, { recursive: true, force: true }))
+
+  it('删掉早于保留期没再用过的分段;最近用过的留着;不是分段的文件不动', () => {
+    put('old.mp4', 30)
+    put('fresh.mp4', 1)
+    put('notes.txt', 30)
+    expect(pruneSegmentCache(dir, { keepDays: 14 })).toEqual(['old.mp4'])
+    expect(readdirSync(cache()).sort()).toEqual(['fresh.mp4', 'notes.txt'])
+  })
+
+  it('保留期从环境变量读;没配或配错按缺省的 14 天', () => {
+    expect(keepDaysFromEnv({})).toBe(14)
+    expect(keepDaysFromEnv({ MOTIONSHOT_SEGMENT_KEEP_DAYS: '' })).toBe(14)
+    expect(keepDaysFromEnv({ MOTIONSHOT_SEGMENT_KEEP_DAYS: '两周' })).toBe(14)
+    expect(keepDaysFromEnv({ MOTIONSHOT_SEGMENT_KEEP_DAYS: '3' })).toBe(3)
+    expect(keepDaysFromEnv({ MOTIONSHOT_SEGMENT_KEEP_DAYS: '0' })).toBe(0)
+
+    put('old.mp4', 30)
+    put('mid.mp4', 5)
+    // 缺省 14 天:5 天前用过的还留着
+    expect(pruneSegmentCache(dir, { keepDays: keepDaysFromEnv({}) })).toEqual(['old.mp4'])
+    process.env.MOTIONSHOT_SEGMENT_KEEP_DAYS = '3'
+    try {
+      // 配成 3 天:5 天前用过的也删
+      expect(pruneSegmentCache(dir)).toEqual(['mid.mp4'])
+    } finally {
+      delete process.env.MOTIONSHOT_SEGMENT_KEEP_DAYS
+    }
+    expect(existsSync(join(cache(), 'mid.mp4'))).toBe(false)
+  })
+
+  it('没有缓存目录时什么都不做', () => {
+    expect(pruneSegmentCache(dir)).toEqual([])
+  })
+})
+
 describe.skipIf(!process.env.MOTIONSHOT_NET)('真实分段渲染', () => {
   it('改一镜只重渲一段;只改文档一段都不重渲;帧数与整片一致', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'motionshot-partial-real-'))
@@ -101,11 +153,15 @@ describe.skipIf(!process.env.MOTIONSHOT_NET)('真实分段渲染', () => {
       const third = await renderFilmSmart(dir, { minSeconds: 0 })
       expect(third).toMatchObject({ code: 0, reused: 2, rendered: 0 })
 
+      // 换版本、改剪辑单留下的旧分段不误删:淘汰只看最后使用时间,不看当前剪辑单
       const film = parseFilm(readFileSync(join(dir, 'film.html'), 'utf8')).doc
-      pruneSegmentCache(dir, film)
+      expect(pruneSegmentCache(dir)).toEqual([])
       const kept = [0, 2].map((start) => segmentKey(dir, film, { start, end: start + 2 }))
-      const files = (await import('node:fs')).readdirSync(join(dir, '.state/cache/render')).sort()
-      expect(files).toEqual(kept.map((key) => `${key}.mp4`).sort())
+      const files = readdirSync(join(dir, '.state/cache/render')).sort()
+      expect(files).toEqual(expect.arrayContaining(kept.map((key) => `${key}.mp4`)))
+      // 保留期设成 0:渲完即清空
+      expect(pruneSegmentCache(dir, { keepDays: 0, now: Date.now() + 1_000 })).toHaveLength(files.length)
+      expect(readdirSync(join(dir, '.state/cache/render'))).toEqual([])
       expect(existsSync(whole.out)).toBe(true)
       expect(statSync(whole.out).size).toBeGreaterThan(0)
     } finally {

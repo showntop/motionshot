@@ -18,6 +18,11 @@ export function isJsonParam(value: SqlParam): value is JsonParam {
   return typeof value === 'object' && value !== null && 'json' in value
 }
 
+/** JSON 列读出来的值:两种适配都给文本,这里统一解析;已经是对象就原样给 */
+export function parseJson(value: unknown): unknown {
+  return typeof value === 'string' ? (JSON.parse(value) as unknown) : value
+}
+
 export interface RunResult {
   /** 影响的行数 */
   changes: number

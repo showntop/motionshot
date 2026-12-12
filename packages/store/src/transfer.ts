@@ -75,15 +75,22 @@ export function importFilmState(driver: SqlDriver, state: FilmState): ImportedFi
     const filmId = exists(driver, 'film', state.film.id) ? randomUUID() : state.film.id
     const slug = taken.has(state.film.slug) ? uniqueName(taken, state.film.slug) : state.film.slug
     const source = state.film.variantOf !== null && exists(driver, 'film', state.film.variantOf) ? state.film.variantOf : null
-    driver.run('INSERT INTO film (id, workspace_id, slug, variant_of, review_rounds, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)', [
-      filmId,
-      workspaceId,
-      slug,
-      source,
-      state.film.reviewRounds,
-      state.film.createdAt,
-      state.film.updatedAt,
-    ])
+    // 渲染记录跟着片子走:导出包里有成片,导入后照样认得它是哪一版渲染出来的
+    driver.run(
+      'INSERT INTO film (id, workspace_id, slug, variant_of, review_rounds, created_at, updated_at, idx_render_key, idx_render_out, render_failed) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      [
+        filmId,
+        workspaceId,
+        slug,
+        source,
+        state.film.reviewRounds,
+        state.film.createdAt,
+        state.film.updatedAt,
+        state.film.idxRenderKey,
+        state.film.idxRenderOut,
+        state.film.renderFailed === null ? null : json(state.film.renderFailed),
+      ],
+    )
 
     const conversationIds = new Map<string, string>()
     for (const row of state.conversations) {

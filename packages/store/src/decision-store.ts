@@ -1,6 +1,6 @@
 // @motionshot/store — 门禁、手改补丁、决策审计:只能由人写的走这里,agent 拿不到这个 Store。
 import { randomUUID } from 'node:crypto'
-import { json, type SqlDriver } from './driver.js'
+import { json, parseJson, type SqlDriver } from './driver.js'
 import { stamp } from './stamp.js'
 import type { DecisionOwner, DecisionStore } from './store.js'
 import type { CheckpointRow, DecisionRow, OverrideRow } from './types.js'
@@ -34,7 +34,6 @@ interface RawDecision {
   payload: string
 }
 
-const parseJson = (value: unknown): unknown => (typeof value === 'string' ? (JSON.parse(value) as unknown) : value)
 const toCheckpoint = (row: RawCheckpoint): CheckpointRow => ({ ...row, approved: row.approved === 1, decision: parseJson(row.decision) })
 const toOverride = (row: RawOverride): OverrideRow => ({ ...row, value: parseJson(row.value) })
 const toDecision = (row: RawDecision): DecisionRow => ({ ...row, payload: parseJson(row.payload) })

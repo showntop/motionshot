@@ -2,7 +2,7 @@
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { dirname, extname } from 'node:path'
 import { clipLength, filmDuration, normalizeClip, STATE_DIR, type Clip, type FilmDoc } from '@motionshot/protocol'
-import { filmKey, renderFilmSmart, renderStills } from '@motionshot/render'
+import { filmKey, pruneSegmentCache, renderFilmSmart, renderStills } from '@motionshot/render'
 import { DEFAULT_REVIEW_LIMITS, MAX_SHEET_BYTES, contactSheet, grabFrame, probe, review, reviewTracks, stillShots, type Finding, type ReviewLimits } from '@motionshot/review'
 import { shortHash } from '../film-workspace.js'
 import { critiqueFilm, type Critique } from '../reviewer.js'
@@ -307,8 +307,8 @@ export const filmTools: ToolDefinition[] = [
         }
       }
       const key = filmKey(workspace.home)
-      const cache = workspace.cache()
-      const deliverOut = cache.film?.out ?? workspace.outName()
+      const rendered = workspace.rendered()
+      const deliverOut = rendered?.out ?? workspace.outName()
       const asked = typeof args.out === 'string' && args.out.trim() ? args.out.trim() : ''
       // 样片有独立输出名:即使传了 out 也不许覆盖已交付的成片
       const out = range ? (asked && asked !== deliverOut && asked !== workspace.outName() ? asked : sampleOut(range)) : asked || workspace.outName()
@@ -321,7 +321,7 @@ export const filmTools: ToolDefinition[] = [
       } catch {
         return fail(`输出路径必须在片子里:${out}`)
       }
-      if (!range && cache.film?.key === key && cache.film.out === out && existsSync(target)) {
+      if (!range && rendered?.key === key && rendered.out === out && existsSync(target)) {
         return done({ out: target, cached: true, ...(warnings.length > 0 ? { warnings } : {}) })
       }
       // 渲染器会原地改写输出文件(拼接、响度归一),没法边写边记账:
@@ -332,12 +332,12 @@ export const filmTools: ToolDefinition[] = [
       if (film.code !== 0) {
         rmSync(workspace.path(staged), { force: true })
         // 整片失败时旧成片还在,但它已经不代表这一版剪辑单:记下来,别再当已交付
-        if (!range) workspace.writeJson('cache.json', { ...cache, failed: { at: new Date().toISOString(), out, message: film.log.slice(-2_000) } })
+        if (!range) workspace.rememberRenderFailure({ out, message: film.log.slice(-2_000) })
         return fail(`渲染失败:\n${film.log.slice(-2_500)}`)
       }
       workspace.adopt(out, workspace.path(staged))
       if (!range) {
-        workspace.writeJson('cache.json', { ...cache, film: { key, out }, failed: null })
+        workspace.rememberRender(key, out)
         // 整片出来了:每一章都记成已渲染
         const chapters = workspace.chapters()
         if (chapters.length > 0) {
@@ -345,6 +345,8 @@ export const filmTools: ToolDefinition[] = [
           workspace.setChapters(chapters)
         }
       }
+      // 渲完顺手淘汰过期的分段:早于保留期没再用过的旧段删掉,最近用过的留着
+      pruneSegmentCache(workspace.home)
       // 整片按镜头分段:没改到的段直接复用,只重渲改过的。出片时已自动把整体响度调到目标
       return done({
         out: target,
@@ -376,11 +378,11 @@ export const filmTools: ToolDefinition[] = [
           .map(([key]) => key)
         if (wrong.length > 0) return fail(`limits 里的键不对或不是有限数字:${wrong.join('、')}。可用的键:${LIMIT_KEYS.join(' / ')}`)
       }
-      const cache = workspace.cache()
       const asked = typeof args.out === 'string' && args.out.trim() ? args.out.trim() : null
       // 上次整片渲染失败:缺省的 out 指向的是更早的成片,审它没有意义
-      if (!asked && cache.failed) return fail(`上一次渲染失败了,现在 disk 上的是更早的成片,先修好再渲一次再来体检:\n${cache.failed.message.slice(-800)}`)
-      const out = (asked ?? cache.film?.out) ?? workspace.outName()
+      const failure = workspace.renderFailure()
+      if (!asked && failure) return fail(`上一次渲染失败了,现在 disk 上的是更早的成片,先修好再渲一次再来体检:\n${failure.message.slice(-800)}`)
+      const out = (asked ?? workspace.rendered()?.out) ?? workspace.outName()
       const target = workspace.path(out)
       if (!existsSync(target)) return fail(`成片不存在:${out}(先 render_film)`)
       const maxRounds = typeof args.maxRounds === 'number' && args.maxRounds > 0 ? args.maxRounds : qualityProfile().maxReviewRounds
@@ -492,7 +494,7 @@ export const filmTools: ToolDefinition[] = [
       // 海报不能盖掉剪辑单或锚点表:那两份只能由 put_film / voice_cues 维护
       const guarded = guardedOut(workspace, out)
       if (guarded) return fail(guarded)
-      const source = workspace.cache().film?.out ?? workspace.outName()
+      const source = workspace.rendered()?.out ?? workspace.outName()
       if (!existsSync(workspace.path(source))) return fail(`成片不存在:${source}(先 render_film)`)
       const info = statSync(workspace.path(source))
       const at = typeof args.at === 'number' && args.at >= 0 ? args.at : Math.round((((await probe(workspace.path(source))).duration || 1) / 2) * 100) / 100

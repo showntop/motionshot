@@ -1312,7 +1312,7 @@ describe('剪辑单与门禁', () => {
     // 命中缓存,不真的渲:门禁这一层只看到"没有被样片拦住"
     const out = defaultOut(dir)
     writeFileSync(join(dir, out), '')
-    workspace.writeJson('cache.json', { refs: {}, film: { key: filmKey(dir), out } })
+    workspace.rememberRender(filmKey(dir), out)
     const rendered = await run('render_film')
     expect(rendered.result.ok, JSON.stringify(rendered.result)).toBe(true)
     expect(rendered.result.cached).toBe(true)
@@ -1337,7 +1337,7 @@ describe('剪辑单与门禁', () => {
     human.approve('look')
     const out = defaultOut(dir)
     writeFileSync(join(dir, out), '')
-    workspace.writeJson('cache.json', { refs: {}, film: { key: filmKey(dir), out } })
+    workspace.rememberRender(filmKey(dir), out)
     const rendered = await run('render_film')
     expect(rendered.result.ok, JSON.stringify(rendered.result)).toBe(true)
     expect(rendered.result.cached).toBe(true)
@@ -1373,9 +1373,10 @@ describe('剪辑单与门禁', () => {
     await run('write_file', { file: 'shots/one.html', content: PAGE })
     await run('put_film', { film: film() })
     const out = defaultOut(dir)
-    // 旧成片还在,但 cache 记着它属于一次失败的渲染
+    // 旧成片还在,但库里的渲染记录记着上一次整片渲染失败
     writeFileSync(join(dir, out), 'old')
-    workspace.writeJson('cache.json', { refs: {}, film: { key: filmKey(dir), out }, failed: { at: new Date().toISOString(), out, message: '渲染器退出码 1' } })
+    workspace.rememberRender(filmKey(dir), out)
+    workspace.rememberRenderFailure({ out, message: '渲染器退出码 1' })
     const result = await run('review_film', { critique: false })
     expect(result.result.ok).toBe(false)
     expect(String(result.result.error)).toContain('上一次渲染失败')
@@ -1856,7 +1857,7 @@ describe.skipIf(!process.env.MOTIONSHOT_NET)('真实出图', () => {
     human.approve('sample')
     const out = defaultOut(dir)
     writeFileSync(join(dir, out), '')
-    workspace.writeJson('cache.json', { refs: {}, film: { key: filmKey(dir), out } })
+    workspace.rememberRender(filmKey(dir), out)
     // 单个 35 秒的讲解镜头:密度门禁要放宽才放行
     const full = await run('render_film', { maxShotSeconds: 40, minShotsPerMinute: 1 })
     expect(full.result.ok, JSON.stringify(full.result)).toBe(true)

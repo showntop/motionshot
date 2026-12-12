@@ -62,10 +62,40 @@ function closeRound(id: string): void {
   workspace.endChanges()
 }
 
-describe('镜头关键帧索引', () => {
-  it('stills.json 记住镜头 → 关键帧', () => {
+describe('素材索引与渲染记录', () => {
+  it('联系表:镜头 id → 关键帧,记在库里的素材索引中;换一张就覆盖', () => {
+    workspace.write('.state/stills/a.png', 'png')
     workspace.attachStill('01', '.state/stills/a.png')
     expect(workspace.stillsByShot()).toEqual({ '01': '.state/stills/a.png' })
+    workspace.write('.state/stills/b.png', 'png')
+    workspace.attachStill('01', '.state/stills/b.png')
+    expect(workspace.stillsByShot()).toEqual({ '01': '.state/stills/b.png' })
+  })
+
+  it('调用级缓存:同一个键不重复产出;命中记次数;文件没了就当没有', () => {
+    const first = workspace.writeAsset(Buffer.from('mp3'), 'mp3', 'voice:1')
+    expect(first.created).toBe(true)
+    // 同一句话、同一音色:直接用上次那份,不再合成
+    expect(workspace.writeAsset(Buffer.from('换一句话'), 'mp3', 'voice:1')).toEqual({ ref: first.ref, created: false })
+    expect(workspace.record.findAsset('voice:1')).toMatchObject({ ref: first.ref, hits: 1 })
+    // 文件不在了(被删、被撤销回滚):索引跟着作废,下次重新产出
+    rmSync(join(dir, first.ref))
+    expect(workspace.cached('voice:1')).toBeNull()
+    expect(workspace.record.findAsset('voice:1')).toBeNull()
+    expect(workspace.writeAsset(Buffer.from('mp3'), 'mp3', 'voice:1').created).toBe(true)
+  })
+
+  it('渲染记录:成功记整片键与输出;失败记原因;成片不在了整条作废', () => {
+    expect(workspace.rendered()).toBeNull()
+    expect(workspace.renderFailure()).toBeNull()
+    workspace.write('main.mp4', '成片')
+    workspace.rememberRender('k1', 'main.mp4')
+    expect(workspace.rendered()).toEqual({ key: 'k1', out: 'main.mp4' })
+    workspace.rememberRenderFailure({ out: 'main.mp4', message: '渲染器退出码 1' })
+    expect(workspace.renderFailure()).toMatchObject({ out: 'main.mp4', message: '渲染器退出码 1' })
+    workspace.remove('main.mp4')
+    expect(workspace.rendered()).toBeNull()
+    expect(workspace.record.render()).toEqual({ key: null, out: null, failed: null })
   })
 
   it('成片名按文件夹名取;源文件清单不含 assets', () => {

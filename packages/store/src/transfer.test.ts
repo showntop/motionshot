@@ -62,6 +62,9 @@ function seed(service: LibraryService, driver: SqlDriver) {
     '2026-01-01T00:00:00.000Z',
   ])
   driver.run('INSERT INTO journal (film_id, conversation_id, path, before_hash, after_hash, at) VALUES (?, ?, ?, ?, ?, ?)', [film.id, 'c-1', 'film.html', null, 'h1', '2026-01-01T00:00:30.000Z'])
+  // 渲染记录:成功过一次,之后又失败了一次(旧成片还在,但不是这一版的产物)
+  service.library.rememberRender(film.id, { key: 'k1', out: 'intro.mp4' })
+  service.library.rememberRenderFailure(film.id, { out: 'intro.mp4', message: '渲染器退出码 1' })
   return { workspace, film }
 }
 
@@ -69,8 +72,15 @@ describe('导出与导入', () => {
   it('状态行:UUID 保持不变,导进去再导出来一模一样', () => {
     const { film } = seed(source.service, source.database.driver)
     const state = exportFilmState(source.database.driver, film.id)
-    expect(state.schemaVersion).toBe(3)
-    expect(state.film).toMatchObject({ id: film.id, slug: 'intro', reviewRounds: 1 })
+    expect(state.schemaVersion).toBe(4)
+    expect(state.film).toMatchObject({
+      id: film.id,
+      slug: 'intro',
+      reviewRounds: 1,
+      idxRenderKey: 'k1',
+      idxRenderOut: 'intro.mp4',
+      renderFailed: { out: 'intro.mp4', message: '渲染器退出码 1' },
+    })
     expect(state.checkpoints).toHaveLength(1)
     expect(state.overrides).toHaveLength(1)
     expect(state.decisions).toHaveLength(1)

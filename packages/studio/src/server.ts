@@ -415,7 +415,7 @@ const progressOf = (workspace: FilmWorkspace): MakeProgress => {
   const sound = clips.filter((clip) => clip.kind === 'audio' && !clip.shot)
   const files = workspace.sourceFileStats().map((file) => file.ref)
   const checkpoints = workspace.checkpoints()
-  const outName = workspace.cache().film?.out ?? workspace.outName()
+  const outName = workspace.rendered()?.out ?? workspace.outName()
   return {
     treatment: files.includes('treatment.md') || Boolean(checkpoints.treatment?.decision),
     stills: workspace.images().filter((image) => !POSTER_REF.test(image.ref) && !REVIEW_REF.test(image.ref)).length,
@@ -752,7 +752,7 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
   /** 片子现在算出来的摘要写回库里(派生列):列表页下一回直接读库,不用再读文件 */
   const indexFilm = (row: FilmRow, workspace: FilmWorkspace): void => {
     const doc = readFilmDoc(workspace.home)
-    const outName = workspace.cache().film?.out ?? workspace.outName()
+    const outName = workspace.rendered()?.out ?? workspace.outName()
     library.library.refreshFilm(row.id, {
       label: readFilmMeta(workspace.home).label ?? null,
       status: statusOf(workspace, doc, existsSync(workspace.path(outName)), pendingOf(workspace.home, aliveRounds(workspace))),
@@ -874,11 +874,10 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
     const dir = workspace.home
     const read = existsSync(join(dir, FILM_FILE)) ? readProject(dir) : null
     const checkpoints = workspace.checkpoints()
-    const cache = workspace.cache()
-    const outName = cache.film?.out ?? workspace.outName()
+    const outName = workspace.rendered()?.out ?? workspace.outName()
     const outFile = existsSync(workspace.path(outName)) ? workspace.path(outName) : null
     const outExists = outFile !== null
-    const failed = cache.failed ?? null
+    const failed = workspace.renderFailure()
     const files = workspace.sourceFileStats()
     const savedAt = files.length ? Math.max(...files.map((file) => file.mtimeMs)) : null
     const agent = session.agent
@@ -1810,16 +1809,15 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
           const errors = read.issues.filter((issue) => issue.level === 'error')
           if (errors.length > 0) return json(res, 400, { error: `片子不合规,先修好再渲:\n${errors.map((issue) => issue.message).join('\n')}` })
           if (clipsOf(read.project.film).length === 0) return json(res, 400, { error: '剪辑单里一个片段都没有:让 agent 重新排剪辑单(put_film),再渲染' })
-          const cache = session.workspace.cache()
-          const out = cache.film?.out ?? session.workspace.outName()
+          const out = session.workspace.rendered()?.out ?? session.workspace.outName()
           const result = await renderFilmSmart(session.workspace.home, { out })
           if (result.code !== 0) {
             // 失败时旧成片还在,但它已经不是这一版的产物:记下来,状态页别再说"已交付"
-            session.workspace.writeHumanState('cache.json', { ...cache, failed: { at: new Date().toISOString(), out, message: result.log.slice(-2_000) } })
+            session.workspace.rememberRenderFailure({ out, message: result.log.slice(-2_000) })
             return json(res, 500, { error: `渲染失败:\n${result.log.slice(-2_000)}` })
           }
-          session.workspace.writeHumanState('cache.json', { ...cache, film: { key: filmKey(session.workspace.home), out }, failed: null })
-          pruneSegmentCache(session.workspace.home, read.project.film)
+          session.workspace.rememberRender(filmKey(session.workspace.home), out)
+          pruneSegmentCache(session.workspace.home)
           return json(res, 200, { ok: true, mode: result.mode, segments: result.segments, reused: result.reused, rendered: result.rendered, loudness: result.loudness, report: await review(result.out), state: stateOf(ws, film) })
         }
       }
