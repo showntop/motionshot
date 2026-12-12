@@ -13,7 +13,7 @@ import { lemoPackInfo, listReferences, type ReferenceOptions } from '@motionshot
 import { filmKey, pruneSegmentCache, renderFilmSmart, renderStills } from '@motionshot/render'
 import { SETTING_GROUPS, SETTING_KEYS, SettingsError, formatEnvValue, settingsView, updateEnv, validateSettings } from './settings.js'
 import { usageLogger } from './usage.js'
-import { filmRecord, humanDecisions, libraryService, openLibraryDatabase, workspaceRecord, type FilmRow, type HumanDecisions, type WorkspaceRow } from '@motionshot/store'
+import { filmRecord, humanDecisions, libraryService, openLibraryDatabase, workspaceRecord, type FilmRow, type FilmStatus, type HumanDecisions, type WorkspaceRow } from '@motionshot/store'
 import { ffmpegPath, grabFrame, probe, review } from '@motionshot/review'
 import {
   FILM_FILE, STATE_DIR, cleanFilmTitle, clipLength, filmDuration, findFilm, isCapabilityQuestion, isChitchat, isPureDirective, libraryRoot, listCases, listWorkspaces, markHumanPlan, markHumanWorkspaceFields, normalizePlan, parseFilm, readCase, readFilmMeta, readHumanWorkspaceFields, readPlan, readProject, readWorkspaceInfo, slug, uniqueName, validName, writeFilm, writeFilmMeta, writePlan, writeWorkspaceInfo,
@@ -182,6 +182,9 @@ interface Viewer {
 
 interface Session {
   key: string
+  /** 所属工作区的目录名;工作区层的会话没有片子 */
+  workspaceSlug: string
+  filmSlug: string | null
   /**
    * 构造 agent 要重放整条 trace,首屏与列表不该付这个钱:会话先建着,agent 等真的要发消息时再造。
    * 没有配模型时返回 null。
@@ -596,6 +599,8 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
     const kept = sticky.get(key)
     const session: Session = {
       key,
+      workspaceSlug: ws,
+      filmSlug: film,
       makeAgent: () =>
         llm
           ? new Agent({
@@ -643,6 +648,8 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
     const kept = sticky.get(key)
     const session: Session = {
       key,
+      workspaceSlug: workspace,
+      filmSlug: null,
       makeAgent: () =>
         llm
           ? new Agent({
@@ -688,11 +695,11 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
   const fileUrl = (ws: string, film: string, ref: string): string => `/files/${ws}/${film}/${ref.split('\\').join('/')}`
 
   /** 工作区层的信息:列表、片子状态、改工作区信息都用它。意图、目标、受众、平台、风格是所有片子共同的约束 */
-  const workspaceView = (workspace: WorkspaceEntry): Record<string, unknown> => {
-    const info = readWorkspaceInfo(workspace.dir)
+  const workspaceView = (name: string, dir: string): Record<string, unknown> => {
+    const info = readWorkspaceInfo(dir)
     return {
-      name: workspace.name,
-      title: info?.title ?? workspace.name,
+      name,
+      title: info?.title ?? name,
       description: info?.description ?? null,
       background: info?.background ?? null,
       intent: info?.intent ?? null,
@@ -701,11 +708,11 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
       platform: info?.platform ?? null,
       style: info?.style ?? null,
       cover: info?.cover ?? null,
-      coverUrl: info?.cover ? `/api/workspaces/${workspace.name}/cover` : null,
+      coverUrl: info?.cover ? `/api/workspaces/${name}/cover` : null,
       /** 工作区层的整体规划:打算做哪些片子、每部表达什么。只是参考,不与片子绑定 */
-      plan: readPlan(workspace.dir),
+      plan: readPlan(dir),
       /** 用户在工作台手改过的工作区字段:agent 不再覆盖,界面上标出来 */
-      humanFields: readHumanWorkspaceFields(workspace.dir),
+      humanFields: readHumanWorkspaceFields(dir),
     }
   }
 
@@ -727,21 +734,51 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
     return fileUrl(ws, film, ref)
   }
 
-  /** 一部片子的摘要:片子条与左侧工作区列表用 */
-  const summaryOf = (ws: string, dir: string, session: Session): Record<string, unknown> => {
-    const { workspace } = session
+  /**
+   * 一部片子到哪一步了:按磁盘上的实物算(挂起的问题、草稿标记、成片、剪辑单)。
+   * 「这一轮在跑」是进程内的事,列表读库时再叠加,不落库。
+   */
+  const statusOf = (workspace: FilmWorkspace, doc: FilmDoc | null, outExists: boolean, pending: Pause | null): FilmStatus =>
+    pending ? 'waiting' : workspace.inDraft ? 'draft' : outExists ? 'ready' : doc && clipsOf(doc).length > 0 ? 'cut' : 'empty'
+
+  /** 库里的一行 → 列表里的一部片子:只读派生列,不碰文件 */
+  const filmView = (ws: string, row: FilmRow): Record<string, unknown> => ({
+    name: row.slug,
+    title: row.idxLabel ?? row.slug,
+    variantOf: row.variantOf ? (library.library.findFilmById(row.variantOf)?.slug ?? null) : null,
+    status: sessions.get(`${ws}/${row.slug}`)?.busy ? 'busy' : row.idxStatus,
+    seconds: row.idxSeconds,
+    thumb: row.idxThumb ? fileUrl(ws, row.slug, row.idxThumb) : null,
+  })
+
+  /** 这个工作区里磁盘上有的片子在库里的行(顺带把缺行的补上) */
+  const filmRowsOf = (ws: string): FilmRow[] => library.sync().find((entry) => entry.workspace.slug === ws)?.films ?? []
+
+  /** 片子现在算出来的摘要写回库里(派生列):列表页下一回直接读库,不用再读文件 */
+  const indexFilm = (row: FilmRow, workspace: FilmWorkspace): void => {
     const doc = readFilmDoc(workspace.dir)
     const outName = workspace.cache().film?.out ?? workspace.outName()
-    const thumb = workspace.images()[0]?.ref
-    const meta = readFilmMeta(dir)
-    return {
-      name: dir.split('/').pop(),
-      title: meta.label ?? dir.split('/').pop(),
-      variantOf: meta.variantOf ?? null,
-      status: session.busy ? 'busy' : pendingOf(workspace.home) ? 'waiting' : workspace.inDraft ? 'draft' : existsSync(workspace.path(outName)) ? 'ready' : doc && clipsOf(doc).length > 0 ? 'cut' : 'empty',
+    library.library.refreshFilm(row.id, {
+      label: readFilmMeta(workspace.home).label ?? null,
+      status: statusOf(workspace, doc, existsSync(workspace.path(outName)), pendingOf(workspace.home)),
       seconds: doc ? filmDuration(doc) : null,
-      thumb: thumb ? fileUrl(ws, dir.split('/').pop()!, thumb) : null,
-    }
+      thumb: workspace.images()[0]?.ref ?? null,
+    })
+  }
+
+  /** 工作区的标题与描述写回库里(派生列):workspace.json 变了之后调用 */
+  const indexWorkspace = (ws: string): void => {
+    const row = workspaceRowOf(ws)
+    if (!row) return
+    const info = readWorkspaceInfo(join(root, ws))
+    library.library.refreshWorkspace(row.id, { title: info?.title ?? null, description: info?.description ?? null })
+  }
+
+  /** 一轮收尾:片子与工作区现在的摘要写回库里 */
+  const reindex = (session: Session): void => {
+    indexWorkspace(session.workspaceSlug)
+    const row = session.filmSlug ? filmRowOf(session.workspaceSlug, session.filmSlug) : null
+    if (row) indexFilm(row, session.workspace)
   }
 
   /** 长片的章:进度与是否已被用户确认 */
@@ -850,9 +887,12 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
 
   const stateOf = (ws: string, film: string): Record<string, unknown> | null => {
     const session = sessionOf(ws, film)
-    const entryWorkspace = listWorkspaces(root).find((item) => item.name === ws)
-    if (!session || !entryWorkspace) return null
+    if (!session) return null
     const { workspace } = session
+    const row = filmRowOf(ws, film)
+    // 打开这部片子:它现在算出来的摘要写回库里,列表页下一回直接读库
+    if (row) indexFilm(row, workspace)
+    const siblings = filmRowsOf(ws)
     const dir = workspace.dir
     const read = existsSync(join(dir, FILM_FILE)) ? readProject(dir) : null
     const checkpoints = workspace.checkpoints()
@@ -882,7 +922,7 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
     return {
       name: film,
       title: meta.label ?? film,
-      variantOf: meta.variantOf ?? null,
+      variantOf: row?.variantOf ? (library.library.findFilmById(row.variantOf)?.slug ?? null) : null,
       /** 这部片子的一句话需求、主题与叙事、旁白音色 */
       brief: meta.brief ?? null,
       topic: meta.topic ?? null,
@@ -890,11 +930,11 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
       voiceProvider: meta.voiceProvider ?? null,
       voice: meta.voice ?? null,
       workspace: {
-        ...workspaceView(entryWorkspace),
-        films: entryWorkspace.films.map((item) => ({ name: item.name, ...summaryOf(ws, item.dir, sessionFor(ws, item.name, item.dir)) })),
+        ...workspaceView(ws, join(root, ws)),
+        films: siblings.map((item) => filmView(ws, item)),
       },
       /** 同工作区里的其它片子:新建变体时选来源 */
-      siblings: entryWorkspace.films.filter((item) => item.dir !== workspace.home).map((item) => ({ name: item.name, title: readFilmMeta(item.dir).label ?? item.name })),
+      siblings: siblings.filter((item) => item.slug !== film).map((item) => ({ name: item.slug, title: item.idxLabel ?? item.slug })),
       /** 这一轮在草稿里做(第一次制作也一样):交付且合规才合并;停在半路就留着这份草稿 */
       draft: workspace.draft(),
       dir: workspace.home,
@@ -967,9 +1007,11 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
     const shown = session.busy ? items.filter((item) => item.round <= session.roundBefore) : items
     const pending = agent?.pending?.pause ?? pendingOf(entry.dir)
     const legacy = !existsSync(conversationFile) && !existsSync(join(entry.dir, `${STATE_DIR}/trace.jsonl`))
+    // 打开工作区:它现在算出来的标题与描述写回库里
+    indexWorkspace(workspace)
     return {
-      ...workspaceView(entry),
-      films: entry.films.map((item) => ({ name: item.name, ...summaryOf(workspace, item.dir, sessionFor(workspace, item.name, item.dir)) })),
+      ...workspaceView(workspace, entry.dir),
+      films: filmRowsOf(workspace).map((row) => filmView(workspace, row)),
       busy: session.busy,
       llm: Boolean(llm),
       conversation: legacy ? chatOf(workspace, '', session.workspace, legacyMessages(join(entry.dir, `${STATE_DIR}/conversation.json`))) : chatOfItems(workspace, '', session.workspace, shown),
@@ -1159,6 +1201,7 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
             viewer.res.end()
           }
         }
+        reindex(session)
       })
   }
 
@@ -1280,11 +1323,13 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
     return { code: 200, body: { ok: true, state: stateOf(ws, film) } }
   }
 
-    /** 左侧工作区列表:每个工作区下有哪些片子、各自到哪一步了 */
+  /** 左侧工作区列表:每个工作区下有哪些片子、各自到哪一步了。一条查询的事,不建会话也不读文件 */
   const libraryView = () => ({
-    workspaces: listWorkspaces(root).map((workspace) => ({
-      ...workspaceView(workspace),
-      films: workspace.films.map((film) => summaryOf(workspace.name, film.dir, sessionFor(workspace.name, film.name, film.dir))),
+    workspaces: library.sync().map(({ workspace, films }) => ({
+      name: workspace.slug,
+      title: workspace.idxTitle ?? workspace.slug,
+      description: workspace.idxDescription,
+      films: films.map((film) => filmView(workspace.slug, film)),
     })),
     llm: Boolean(llm),
     capabilities: capabilitySummary(capabilities),
@@ -1462,9 +1507,12 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
         if (title && taken.has(name)) return json(res, 400, { error: `已经有这个名字的工作区:${name}` })
         const label = title || `未命名工作区${name === 'untitled' ? '' : ` ${name.split('-').pop()}`}`
         const workspace = library.createWorkspace({ name, info: { title: label, ...workspaceFields(body) } })
+        indexWorkspace(workspace.slug)
         // 默认只建工作区:先聊清楚共同约束,再显式加片子(body.film 给出时才顺手带一部 main)
         if (body.film !== true) return json(res, 200, { name: workspace.slug })
         const film = library.createFilm({ workspace: workspace.slug, name: 'main', options: { label: title || '未命名' } })
+        const session = sessionOf(workspace.slug, film.slug)
+        if (session) reindex(session)
         return json(res, 200, { name: workspace.slug, film: film.slug })
       }
       // 改工作区层的信息:名称、描述、意图、目标、受众、平台、风格。给空串就是清掉那一项
@@ -1489,6 +1537,7 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
         }
         if (!next.title) next.title = entry.name
         writeWorkspaceInfo(entry.dir, next)
+        indexWorkspace(entry.name)
         // 用户手改过的字段记在工作区根:agent 的 update_workspace 不再覆盖它们(每部片子都读得到)
         const touched = ['title', 'description', 'background', 'intent', 'audience', 'platform', 'style', 'goals'].filter((key) => body[key] !== undefined)
         if (touched.length > 0) markHumanWorkspaceFields(entry.dir, touched)
@@ -1507,7 +1556,7 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
           writePlan(entry.dir, plan)
           if (rows.length > 0 || note) markHumanPlan(entry.dir, { ...(note ? { note: true } : {}), rows })
         }
-        return json(res, 200, { workspace: workspaceView(entry) })
+        return json(res, 200, { workspace: workspaceView(entry.name, entry.dir) })
       }
       // 工作区层的对话:只聊共同约束、开新片子;它自己也有状态、事件流与叫停
       const workspaceApi = /^\/api\/workspaces\/([a-z0-9-]+)(?:\/(agent|answer|events|stop))?$/.exec(path)
@@ -1556,7 +1605,7 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
         if (info.cover && info.cover !== `cover${extension}`) rmSync(join(entry.dir, info.cover), { force: true })
         writeFileSync(join(entry.dir, `cover${extension}`), data)
         writeWorkspaceInfo(entry.dir, { ...info, cover: `cover${extension}` })
-        return json(res, 200, { workspace: workspaceView(entry) })
+        return json(res, 200, { workspace: workspaceView(entry.name, entry.dir) })
       }
       if (cover && req.method === 'GET') {
         const entry = listWorkspaces(root).find((item) => item.name === cover[1])
@@ -1786,6 +1835,7 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
               session.directing = false
               // 挂起的问题与这一章的对话都在磁盘上:会话里的 agent 重读一遍,对话栏才接得上
               session.agent?.reload()
+              reindex(session)
             })
           return json(res, 202, { started: true, chapters: chaptersOf(session) })
         }

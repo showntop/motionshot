@@ -17,6 +17,7 @@ import {
   slug,
   uniqueName,
   validName,
+  writeFilmMeta,
   type WorkspaceInfo,
 } from '@motionshot/protocol'
 import { decisionStore } from './decision-store.js'
@@ -36,16 +37,23 @@ export interface FilmOptions {
   narrative?: string
 }
 
+/** 一个工作区与它下面的片子在库里的行 */
+export interface LibraryEntry {
+  workspace: WorkspaceRow
+  films: FilmRow[]
+}
+
 export interface LibraryService {
   /** 库根:<用户给的目录>/.motionshot */
   readonly root: string
   readonly library: LibraryStore
   readonly decisions: DecisionStore
-  list(): Array<{ workspace: WorkspaceRow; films: FilmRow[] }>
+  /** 库里的全部行(磁盘上已经不在的也留着:门禁与手改是纯库数据) */
+  list(): LibraryEntry[]
   findWorkspace(slug: string): WorkspaceRow | null
   findFilm(workspace: string, film: string): { workspace: WorkspaceRow; film: FilmRow } | null
-  /** 让库里的行跟上磁盘:磁盘上有的工作区与片子,库里缺行就补上 */
-  sync(): void
+  /** 让库里的行跟上磁盘:磁盘上有的工作区与片子,库里缺行就补上;只补不删。返回磁盘上有的那些 */
+  sync(): LibraryEntry[]
   createWorkspace(input: { name: string; info?: Omit<WorkspaceInfo, 'name' | 'createdAt'> }): WorkspaceRow
   createFilm(input: { workspace: string; name: string; options?: FilmOptions }): FilmRow
   renameFilm(workspace: string, film: string, next: string): FilmRow
@@ -66,17 +74,14 @@ export function libraryService(root: string, driver: SqlDriver): LibraryService 
   const library = libraryStore(driver)
   const decisions = decisionStore(driver)
 
-  const sync = (): void => {
-    for (const entry of listWorkspaces(root)) {
+  const sync = (): LibraryEntry[] =>
+    listWorkspaces(root).map((entry) => {
       const workspace =
         library.findWorkspace(entry.name) ?? library.createWorkspace({ slug: entry.name, ...createdAtOf(readWorkspaceInfo(entry.dir)?.createdAt) })
-      const known = new Set(library.listFilms(workspace.id).map((row) => row.slug))
-      for (const film of entry.films) {
-        if (known.has(film.name)) continue
-        library.createFilm({ workspaceId: workspace.id, slug: film.name, ...createdAtOf(readFilmMeta(film.dir).createdAt) })
-      }
-    }
-  }
+      const rows = new Map(library.listFilms(workspace.id).map((row) => [row.slug, row]))
+      const films = entry.films.map((film) => rows.get(film.name) ?? library.createFilm({ workspaceId: workspace.id, slug: film.name, ...createdAtOf(readFilmMeta(film.dir).createdAt) }))
+      return { workspace, films }
+    })
 
   /** 已经占用的工作区名:库里的行与库根下已有的文件夹(空文件夹也算,建不了同名工作区) */
   const takenWorkspaceNames = (): Set<string> => {
@@ -159,6 +164,13 @@ export function libraryService(root: string, driver: SqlDriver): LibraryService 
     deleteFilm: (workspace, film) => {
       sync()
       const found = requireFilm(workspace, film)
+      // 变体是独立的片子:来源没了它们还在,只是不再是谁的变体(先改内容,再撤状态)
+      for (const row of library.listFilms(found.workspace.id)) {
+        if (row.variantOf !== found.film.id) continue
+        const dir = join(root, workspace, row.slug)
+        if (readFilmMeta(dir).variantOf === undefined) continue
+        writeFilmMeta(dir, { ...readFilmMeta(dir), variantOf: undefined })
+      }
       // 先撤状态再删内容:崩在中间只留下一个没人认的文件夹,列表不会指向一部已经不存在的片子
       library.deleteFilm(found.film.id)
       rmSync(join(root, workspace, film), { recursive: true, force: true })

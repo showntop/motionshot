@@ -47,10 +47,18 @@ export function libraryStore(driver: SqlDriver): LibraryStore {
       return filmById(filmId)
     },
     deleteFilm: (filmId) => {
-      driver.run('DELETE FROM film WHERE id = ?', [filmId])
+      driver.transaction(() => {
+        // 变体是独立的片子:来源没了它们还在,只是不再是谁的变体
+        driver.run('UPDATE film SET variant_of = NULL WHERE variant_of = ?', [filmId])
+        driver.run('DELETE FROM film WHERE id = ?', [filmId])
+      })
     },
     deleteWorkspace: (workspaceId) => {
-      driver.run('DELETE FROM workspace WHERE id = ?', [workspaceId])
+      driver.transaction(() => {
+        // 别的库位置上不会有变体指向这里的片子;有也先摘掉,不让外键挡住删除
+        driver.run('UPDATE film SET variant_of = NULL WHERE variant_of IN (SELECT id FROM film WHERE workspace_id = ?)', [workspaceId])
+        driver.run('DELETE FROM workspace WHERE id = ?', [workspaceId])
+      })
     },
     addReviewRound: (filmId) => {
       driver.run('UPDATE film SET review_rounds = review_rounds + 1, updated_at = ? WHERE id = ?', [stamp(), filmId])

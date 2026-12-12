@@ -140,7 +140,7 @@ describe('库的业务操作', () => {
     expect(() => service.deleteFilm('brand', 'teaser')).toThrow(/找不到片子/)
   })
 
-  it('sync:磁盘上有、库里没有的补上行;只补不删', () => {
+  it('sync:磁盘上有、库里没有的补上行;只补不删;返回磁盘上有的那些', () => {
     // 用户自己拷进来的工作区与片子,库里没有行
     mkdirSync(join(root, 'hand/film/.state'), { recursive: true })
     writeFileSync(join(root, 'hand/film/film.html'), FILM)
@@ -154,11 +154,21 @@ describe('库的业务操作', () => {
     service.sync()
     expect(service.list()).toHaveLength(1)
     expect(service.list()[0]!.films).toHaveLength(1)
+    expect(service.sync()).toEqual([{ workspace: expect.objectContaining({ slug: 'hand' }), films: [expect.objectContaining({ slug: 'film' })] }])
 
-    // 文件夹被手工删掉:行留着(门禁与手改是纯库数据,不能因为磁盘上一时读不到就没了)
+    // 文件夹被手工删掉:行留着(门禁与手改是纯库数据,不能因为磁盘上一时读不到就没了),但列表不再给出来
     rmSync(join(root, 'hand'), { recursive: true, force: true })
-    service.sync()
+    expect(service.sync()).toEqual([])
     expect(service.findFilm('hand', 'film')).not.toBeNull()
+  })
+
+  it('删来源片子:变体还在,只是不再是谁的变体', () => {
+    service.createWorkspace({ name: 'brand' })
+    service.createFilm({ workspace: 'brand', name: 'intro' })
+    service.createFilm({ workspace: 'brand', name: 'vertical', options: { variantOf: 'intro' } })
+    service.deleteFilm('brand', 'intro')
+    expect(service.findFilm('brand', 'vertical')?.film.variantOf).toBeNull()
+    expect(JSON.parse(readFileSync(join(root, 'brand/vertical/.state/film.json'), 'utf8')).variantOf).toBeUndefined()
   })
 
   it('照案例开工:源文件与素材带过去,成片、状态、门禁不带;工作区信息取案例的', () => {

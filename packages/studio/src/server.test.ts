@@ -224,13 +224,16 @@ describe('工作台:两级库', () => {
 
   it('工作区层信息:新建时写入,PATCH 修改,封面上传后可读取', async () => {
     await post('/api/workspaces', { film: true, title: 'brand', description: '一个工作区', background: '频道做给独立开发者', intent: '发布前预热', goals: ['3 秒内出现名字', '  '], audience: '老用户', platform: '竖屏 9:16', style: '暗色科技' })
-    const library = await get('/api/library')
-    expect(library.workspaces[0]).toMatchObject({ name: 'brand', description: '一个工作区', background: '频道做给独立开发者', intent: '发布前预热', goals: ['3 秒内出现名字'], audience: '老用户', platform: '竖屏 9:16', style: '暗色科技', cover: null, coverUrl: null })
+    // 列表只带标题与描述(库里的派生列);其余字段打开工作区才读文件
+    expect((await get('/api/library')).workspaces[0]).toMatchObject({ name: 'brand', title: 'brand', description: '一个工作区' })
+    expect(await get('/api/workspaces/brand')).toMatchObject({ name: 'brand', description: '一个工作区', background: '频道做给独立开发者', intent: '发布前预热', goals: ['3 秒内出现名字'], audience: '老用户', platform: '竖屏 9:16', style: '暗色科技', cover: null, coverUrl: null })
     await get('/api/workspaces/brand/films/main')
     const patch = (body: unknown): Promise<Response> => fetch(`${base}/api/workspaces/brand`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
     // 没提到的字段不动;给了空串的清掉
     const patched = (await (await patch({ title: '品牌', intent: '', goals: ['拉新'], platform: '横屏 16:9' })).json()) as { workspace: Record<string, unknown> }
     expect(patched.workspace).toMatchObject({ title: '品牌', description: '一个工作区', background: '频道做给独立开发者', intent: null, goals: ['拉新'], platform: '横屏 16:9' })
+    // 改了工作区信息,列表页下一回直接读到新标题
+    expect((await get('/api/library')).workspaces[0].title).toBe('品牌')
     // 用户手改过的字段记下来,agent 的 update_workspace 不再覆盖
     expect(JSON.parse(readFileSync(join(root, 'brand/.state/workspace-human.json'), 'utf8'))).toEqual(['title', 'intent', 'platform', 'goals'])
     expect((await patch({})).status).toBe(200)
@@ -305,10 +308,13 @@ describe('工作台:文件服务', () => {
   it('文件服务支持 Range,拒绝工作区外路径与片子外的文件', async () => {
     await post('/api/workspaces', { title: 'brand', film: true })
     makeFilm(join(root, 'brand', 'main'))
-    const library = await get('/api/library')
-    expect(library.workspaces[0].films.map((film: { name: string; status: string }) => [film.name, film.status])).toEqual([['main', 'cut']])
+    // 剪辑单是在工作台之外落盘的:列表读库里的派生列,打开这部片子时才重算
+    const stale = await get('/api/library')
+    expect(stale.workspaces[0].films.map((film: { name: string; status: string }) => [film.name, film.status])).toEqual([['main', 'empty']])
     const state = await get('/api/workspaces/brand/films/main')
     expect(state.film.tracks).toHaveLength(1)
+    const library = await get('/api/library')
+    expect(library.workspaces[0].films.map((film: { name: string; status: string }) => [film.name, film.status])).toEqual([['main', 'cut']])
     const full = await fetch(`${base}/files/brand/main/film.html`)
     expect(full.headers.get('accept-ranges')).toBe('bytes')
     const part = await fetch(`${base}/files/brand/main/film.html`, { headers: { range: 'bytes=0-9' } })
