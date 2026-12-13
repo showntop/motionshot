@@ -8,5 +8,5 @@
   "platform": "竖屏 9:16",
   "style": "手绘感",
   "say": "做一支 30 分钟竖屏课程,教人从零做一支短片:分六节课,每节 5 分钟左右,每节结尾留一个练习,全程有旁白和大字幕。",
-  "expect": { "seconds": 1800, "orientation": "portrait", "voice": true, "music": true, "chapters": true }
+  "expect": { "seconds": 1800, "orientation": "portrait", "voice": true, "music": true, "parts": true }
 }

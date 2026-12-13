@@ -8,7 +8,7 @@ import { json, type SqlDriver } from './driver.js'
 import { libraryStore } from './library-store.js'
 import type { AssetRow, CheckpointRow, ConversationRow, DecisionRow, FilmRow, JournalRow, OverrideRow, WorkspaceRow } from './types.js'
 
-const CONVERSATION_COLUMNS = `id, film_id AS "filmId", workspace_id AS "workspaceId", round, status, model, requests, prompt_tokens AS "promptTokens", completion_tokens AS "completionTokens", cached_tokens AS "cachedTokens", elapsed_ms AS "elapsedMs", started_at AS "startedAt", committed_at AS "committedAt", voided_at AS "voidedAt"`
+const CONVERSATION_COLUMNS = `id, film_id AS "filmId", workspace_id AS "workspaceId", round, status, model, agent_key AS "agentKey", batch_id AS "batchId", requests, prompt_tokens AS "promptTokens", completion_tokens AS "completionTokens", cached_tokens AS "cachedTokens", elapsed_ms AS "elapsedMs", started_at AS "startedAt", committed_at AS "committedAt", voided_at AS "voidedAt"`
 const ASSET_COLUMNS = `id, film_id AS "filmId", call_key AS "callKey", ref, sha256, bytes, hits, last_used_at AS "lastUsedAt"`
 const JOURNAL_COLUMNS = `id, film_id AS "filmId", conversation_id AS "conversationId", path, before_hash AS "beforeHash", after_hash AS "afterHash", at`
 
@@ -97,8 +97,8 @@ export function importFilmState(driver: SqlDriver, state: FilmState): ImportedFi
       const id = exists(driver, 'conversation', row.id) ? randomUUID() : row.id
       conversationIds.set(row.id, id)
       driver.run(
-        'INSERT INTO conversation (id, film_id, workspace_id, round, status, model, requests, prompt_tokens, completion_tokens, cached_tokens, elapsed_ms, started_at, committed_at, voided_at) VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-        [id, filmId, row.round, row.status, row.model, row.requests, row.promptTokens, row.completionTokens, row.cachedTokens, row.elapsedMs, row.startedAt, row.committedAt, row.voidedAt],
+        'INSERT INTO conversation (id, film_id, workspace_id, round, status, model, agent_key, batch_id, requests, prompt_tokens, completion_tokens, cached_tokens, elapsed_ms, started_at, committed_at, voided_at) VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        [id, filmId, row.round, row.status, row.model, row.agentKey ?? 'main', row.batchId ?? null, row.requests, row.promptTokens, row.completionTokens, row.cachedTokens, row.elapsedMs, row.startedAt, row.committedAt, row.voidedAt],
       )
     }
     for (const row of state.checkpoints) {

@@ -7,7 +7,7 @@ import { spawn } from 'node:child_process'
 import { copyFileSync, createReadStream, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { dirname, extname, join, resolve } from 'node:path'
-import { Agent, FilmWorkspace, audioSources, fillOpenClips, llmFromEnv, llmProviders, providerBaseUrl, readPending, readViews, referenceNote, resolveLLMProvider, roundLabel, runChapters, shardFile, storeReferences, workspaceScopeTools, workspaceSystemPrompt, type AgentEvent, type AgentOutcome, type ConversationItem, type LLM, type Pause, type RoundUsage, type StoredReference } from '@motionshot/agent'
+import { Agent, FilmWorkspace, audioSources, fillOpenClips, llmFromEnv, llmProviders, providerBaseUrl, readPending, readViews, referenceNote, resolveLLMProvider, roundLabel, runParts, runShots, shardFile, storeReferences, workspaceScopeTools, workspaceSystemPrompt, type AgentEvent, type AgentOutcome, type ConversationItem, type LLM, type Pause, type RoundUsage, type StoredReference } from '@motionshot/agent'
 import { capabilitySummary, createCapabilities, selectTts, type Capabilities } from '@motionshot/capabilities'
 import { lemoPackInfo, listReferences, type ReferenceOptions } from '@motionshot/guides'
 import { filmKey, pruneSegmentCache, renderFilmSmart, renderStills } from '@motionshot/render'
@@ -16,7 +16,7 @@ import { filmRecord, humanDecisions, libraryService, openLibraryDatabase, worksp
 import { ffmpegPath, grabFrame, probe, review } from '@motionshot/review'
 import {
   FILM_FILE, PLAN_NOTE_LOCK, STATE_DIR, cleanFilmTitle, clipLength, filmDuration, findFilm, isCapabilityQuestion, isChitchat, isPureDirective, libraryRoot, listCases, listWorkspaces, normalizePlan, parseFilm, planRowLock, prunePlanLocks, readCase, readFilmMeta, readPlan, readProject, readWorkspaceInfo, serializeFilm, slug, uniqueName, validName, writeFilmMeta, writePlan, writeWorkspaceInfo,
-  type Clip, type FilmDoc, type Override, type WorkspaceEntry, type WorkspaceInfo, type WorkspacePlan,
+  type Clip, type FilmDoc, type Override, type PlanShot, type WorkspaceEntry, type WorkspaceInfo, type WorkspacePlan,
 } from '@motionshot/protocol'
 
 export interface StudioOptions {
@@ -194,9 +194,9 @@ interface Session {
   /** 人的决定通道:门禁批准、提案里的选择与手改都走它;工作区层没有门禁,为 null */
   human: HumanDecisions | null
   busy: boolean
-  /** 按章推进在后台跑:这一轮不走事件流,前端按状态轮询 */
+  /** 按段推进在后台跑:这一轮不走事件流,前端按状态轮询 */
   directing: boolean
-  /** 按章推进为什么停下:等用户确认、等用户答复、预算用完 */
+  /** 按段推进为什么停下:等用户确认、等用户答复、预算用完 */
   directNote: string | null
   /** 这一轮之前的最后一轮是第几轮;进行中给界面的对话只到这一轮,这一轮的进展走事件 */
   roundBefore: number
@@ -339,7 +339,8 @@ export interface ToolLine {
 }
 
 export interface ChatItem {
-  kind: 'user' | 'agent'
+  /** error = 这一轮停下来的原因;text 是错误本身 */
+  kind: 'user' | 'agent' | 'error'
   text: string
   tools?: ToolLine[]
   /** 这一轮的 token 用量与耗时:只接在这一轮最后一条消息上,界面在它下面补一行小字 */
@@ -776,12 +777,6 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
     if (row) indexFilm(row, session.workspace)
   }
 
-  /** 长片的章:进度与是否已被用户确认 */
-  const chaptersOf = (session: Session): Array<Record<string, unknown>> => {
-    const checkpoints = session.workspace.checkpoints()
-    return session.workspace.chapters().map((chapter) => ({ ...chapter, approved: checkpoints[`chapter:${chapter.id}`]?.approved === true }))
-  }
-
   /**
    * 没写起止的片段按素材时长补全并落盘。
    * 存量片子与用户手改的剪辑单走这里:补完之后成片时长、逐镜分段、时间线都是确切值,不用估。
@@ -794,17 +789,28 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
     return result
   }
 
-  /** 还活着的轮次:库里的行说了算,分片文件只按这几轮读 */
+  /**
+   * 还活着的轮次:库里的行说了算,分片文件只按这几轮读。
+   * 只算主对话:并行写镜头的写手各有各的轮次,它们不进主对话,也不该被当成主对话的挂起。
+   */
   const aliveRounds = (workspace: FilmWorkspace): number[] =>
     workspace.record
       .rounds()
-      .filter((row) => row.status !== 'voided')
+      .filter((row) => row.status !== 'voided' && row.agentKey === 'main')
       .map((row) => row.round)
 
-  /** 现在撤销会撤掉哪一轮:第几轮、用户当时说的第一句话(界面上确认时用);没有可撤的一轮返回 null */
-  const undoable = (workspace: FilmWorkspace): { round: number; label: string | null } | null => {
-    const round = aliveRounds(workspace).at(-1)
-    return round === undefined ? null : { round, label: roundLabel(workspace.home, round) }
+  /**
+   * 现在撤销会撤掉哪一轮:第几轮、用户当时说的第一句话(界面上确认时用);没有可撤的一轮返回 null。
+   * rounds 是会一起撤掉的轮次:最近一轮属于某一批并行写镜头时,整批一起撤。
+   */
+  const undoable = (workspace: FilmWorkspace): { round: number; rounds: number[]; label: string | null } | null => {
+    const rows = workspace.record.rounds().filter((row) => row.status !== 'voided')
+    const target = rows.at(-1)
+    if (!target) return null
+    const batch = target.batchId === null ? [target] : rows.filter((row) => row.batchId === target.batchId)
+    // 写手那一轮的第一句话是分镜简报,又长又不像人话:整批撤时只说这是什么
+    const label = target.batchId === null ? roundLabel(workspace.home, target.round) : `并行写镜头,${batch.length} 个写手`
+    return { round: target.round, rounds: batch.map((row) => row.round), label }
   }
 
   /**
@@ -911,7 +917,7 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
       undo: undoable(workspace),
       dir: workspace.home,
       busy: session.busy,
-      /** 按章推进在后台跑:前端按状态轮询,不走事件流 */
+      /** 按段推进在后台跑:前端按状态轮询,不走事件流 */
       directing: session.directing,
       directNote: session.directNote,
       llm: Boolean(llm),
@@ -921,8 +927,6 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
       /** seconds 为 null(有片段没写起止)时退回到这个值,时间线照样画 */
       knownSeconds: knownSecondsOf(read?.project.film ?? null),
       checkpoints,
-      /** 长片的章:进度与是否已被用户确认 */
-      chapters: chaptersOf(session),
       reviewRounds: workspace.reviewRounds(),
       credits: workspace.credits(),
       files: fileRefs,
@@ -1010,6 +1014,8 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
         if (item.text.trim()) out.push({ kind: 'user', text: item.text })
       } else if (item.kind === 'agent') {
         if (item.text.trim()) out.push({ kind: 'agent', text: item.text, tools: [] })
+      } else if (item.kind === 'error') {
+        if (item.message.trim()) out.push({ kind: 'error', text: item.message })
       } else if (item.kind === 'tool') {
         // 挂起时落下的那一行没有结果;后面有用户的答复就算已答,不再显示"等你答复"
         const waiting = item.pending === true && !items.slice(index + 1).some((later) => later.kind === 'answer')
@@ -1052,7 +1058,7 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
     res.writeHead(200, SSE_HEADERS)
     // 没有可补发的事件时也要立刻把头发出去:浏览器收到头才算订阅建立,页面才敢开始这一轮
     res.flushHeaders()
-    // 按章推进那一轮没有事件可补:events 里是上一轮对话的,补发出去会被当成这一轮的进展
+    // 按段推进那一轮没有事件可补:events 里是上一轮对话的,补发出去会被当成这一轮的进展
     const from = after !== null && after <= session.seq ? after : session.busy && !session.directing ? 0 : session.seq
     for (const { seq, event } of session.events) if (seq > from) res.write(`id: ${seq}\ndata: ${JSON.stringify(event)}\n\n`)
     const viewer: Viewer = { res, closeAtEnd }
@@ -1104,8 +1110,10 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
         if (label) publish(session, { type: 'title', title: label })
       }
     }
-    // 这一轮之前的最后一轮是第几轮:进行中给界面的对话只到这一轮,这一轮的进展走事件
-    const roundBefore = agent.currentRound
+    // 这一轮之前的最后一轮是第几轮:进行中给界面的对话只到这一轮,这一轮的进展走事件。
+    // 挂起后接着答时这一轮在库里已经存在(running),基线要退到它前面:
+    // 否则快照已经含这一轮的气泡,重放事件再加一遍,刷新后就会看到两条一样的消息
+    const roundBefore = agent.pending ? agent.currentRound - 1 : agent.currentRound
     const running = task(session)
     session.roundBefore = roundBefore
     running
@@ -1614,7 +1622,7 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
         }
         return json(res, 200, { name })
       }
-      const api = /^\/api\/workspaces\/([a-z0-9-]+)\/films\/([a-z0-9-]+)(?:\/(agent|answer|events|stop|overrides|undo|render|rename|voice|thumb|chapters|direct|fix-clips))?$/.exec(path)
+      const api = /^\/api\/workspaces\/([a-z0-9-]+)\/films\/([a-z0-9-]+)(?:\/(agent|answer|events|stop|overrides|undo|render|rename|voice|thumb|direct|shots|fix-clips))?$/.exec(path)
       if (api) {
         const [, ws, film, action] = api as unknown as [string, string, string, string | undefined]
         const session = sessionOf(ws, film)
@@ -1650,7 +1658,6 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
           res.end()
           return
         }
-        if (action === 'chapters' && req.method === 'GET') return json(res, 200, { chapters: chaptersOf(session) })
         if (req.method !== 'POST') return json(res, 405, { error: '不支持的方法' })
         const body = await readBody(req, maxBody)
         if (action === 'agent' || action === 'answer') {
@@ -1737,27 +1744,18 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
           session.agent.abort()
           return json(res, 200, { ok: true })
         }
-        if (action === 'chapters') {
-          // POST 带 id:用户直接确认这一章(门禁只能由用户给)
-          const id = String(body.id ?? '').trim()
-          if (!session.workspace.chapters().some((chapter) => chapter.id === id)) return json(res, 404, { error: `没有这一章:${id}` })
-          if (!session.human) return json(res, 400, { error: '工作区层没有门禁' })
-          const approved = session.human.approve(`chapter:${id}`, { summary: '用户在工作台确认了这一章' })
-          session.workspace.confirmChapter(id, approved.at)
-          return json(res, 200, { ok: true, state: stateOf(ws, film) })
-        }
         if (action === 'direct') {
-          // 按章推进:每章一个干净上下文,后台跑;批准仍要用户给,跑到等确认的章就停
-          if (!llm) return json(res, 409, { error: '没有配置模型,不能按章推进' })
+          // 按制作段落推进:每段一个干净上下文,后台跑;批准仍要用户给,跑到等确认的段就停
+          if (!llm) return json(res, 409, { error: '没有配置模型,不能按段推进' })
           if (session.busy) return json(res, 409, { error: '这一轮还在进行,等它结束再操作' })
-          const chapters = session.workspace.chapters()
-          if (chapters.length === 0) return json(res, 400, { error: '这部片子还没有分章' })
+          const parts = session.workspace.parts()
+          if (parts.length === 0) return json(res, 400, { error: '这部片子还没有拆制作段落' })
           session.busy = true
           session.directing = true
           session.directNote = null
           if (typeof body.autopilot === 'boolean') session.autopilot = body.autopilot
           remember(session)
-          void runChapters({
+          void runParts({
             filmDir: session.workspace.home,
             record: session.workspace.record,
             ...(session.human ? { human: session.human } : {}),
@@ -1771,16 +1769,59 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
               session.directNote = result.stopped ?? null
             })
             .catch(() => {
-              session.directNote = '按章推进出错了:看看对话与文件,再接着推进'
+              session.directNote = '按段推进出错了:看看对话与文件,再接着推进'
             })
             .finally(() => {
               session.busy = false
               session.directing = false
-              // 挂起的问题与这一章的对话都在磁盘上:会话里的 agent 重读一遍,对话栏才接得上
+              // 挂起的问题与这一段的对话都在磁盘上:会话里的 agent 重读一遍,对话栏才接得上
               session.agent?.reload()
               reindex(session)
             })
-          return json(res, 202, { started: true, chapters: chaptersOf(session) })
+          return json(res, 202, { started: true })
+        }
+        if (action === 'shots') {
+          // 并行写镜头:把选定的分镜分给几个写手同时写,后台跑;剪辑单、旁白与渲染仍由主对话在收工之后做
+          if (!llm) return json(res, 409, { error: '没有配置模型,不能并行写镜头' })
+          if (session.busy) return json(res, 409, { error: '这一轮还在进行,等它结束再操作' })
+          const structure = session.workspace.decision('treatment')?.structure
+          const shots = (Array.isArray(body.shots) ? body.shots : (structure?.shots ?? [])) as PlanShot[]
+          if (shots.length === 0) return json(res, 400, { error: '这部片子还没有选定的分镜结构:先让 agent 出分镜并选定一版' })
+          session.busy = true
+          session.directing = true
+          session.directNote = null
+          // 写手各开各的轮次,主对话这期间没有新轮次:已有的对话照常显示
+          session.roundBefore = aliveRounds(session.workspace).at(-1) ?? 0
+          remember(session)
+          void runShots({
+            filmDir: session.workspace.home,
+            shots,
+            record: session.workspace.record,
+            llm,
+            capabilities,
+            references: { casesDir, ...(options.references ?? {}) },
+            ...(typeof body.workers === 'number' ? { workers: body.workers } : {}),
+          })
+            .then((result) => {
+              const failed = result.workers.filter((worker) => worker.status === 'error').length
+              session.directNote =
+                result.missing.length > 0
+                  ? `并行写镜头收工:还有 ${result.missing.length} 镜没写出页面(${result.missing.join('、')}),让 agent 补写或再跑一次`
+                  : failed > 0
+                    ? `并行写镜头收工:${failed} 个写手出错,已经写好的镜头留在片子里`
+                    : `并行写镜头收工:${result.workers.length} 个写手写完 ${shots.length} 镜,接着让 agent 排剪辑单、合成旁白并渲染`
+            })
+            .catch((error) => {
+              session.directNote = `并行写镜头出错了:${error instanceof Error ? error.message : String(error)}`
+            })
+            .finally(() => {
+              session.busy = false
+              session.directing = false
+              // 写手的轮次与改动都在磁盘上:会话里的 agent 重读一遍,列表里的状态也重算
+              session.agent?.reload()
+              reindex(session)
+            })
+          return json(res, 202, { started: true, shots: shots.length })
         }
         if (session.busy) return json(res, 409, { error: '这一轮还在进行,等它结束再操作' })
         if (action === 'overrides') {

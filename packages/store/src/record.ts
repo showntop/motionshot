@@ -30,7 +30,7 @@ export interface LibraryRecord {
   /** 对话的全部轮次,从旧到新(撤销掉的也在,status 说了算);分片文件在 .state/conversation/ 下 */
   rounds(): ConversationRow[]
   /** 开一轮:库里有了一行 running,编号接在最后一轮后面;分片文件由 agent 落 */
-  beginRound(input?: { model?: string }): ConversationRow
+  beginRound(input?: { model?: string; agentKey?: string; batchId?: string }): ConversationRow
   /** 一轮收尾:记下这一轮的用量并标记 committed */
   commitRound(id: string, usage?: ConversationUsage): ConversationRow
   /** 撤销一轮:标记 voided,分片文件不动 */
@@ -43,6 +43,11 @@ export interface LibraryRecord {
   resolveChange(id: number): void
   /** 撤销一轮并取出它的变更集(同一个事务):文件按变更集逆序回滚 */
   undoRound(id: string): { round: ConversationRow; changes: JournalRow[] }
+  /**
+   * 撤销一批轮次并取出它们的变更集(同一个事务):并行轮次要一起撤,回滚顺序按变更集全局从新到旧。
+   * 先全部标成撤销再回滚:崩在半路时剩下的都是"已撤销未回滚",下次打开按全局顺序接着做。
+   */
+  undoRounds(ids: string[]): { rounds: ConversationRow[]; changes: JournalRow[] }
   /** 撤销一轮并作废它的变更集(同一个事务):文件不回滚,只清掉这一轮的对话 */
   abandonRound(id: string): ConversationRow
   /** 标成了撤销却还留着变更的轮次:文件没回滚完,下次打开片子时接着做 */
@@ -112,6 +117,14 @@ export function filmRecord(driver: SqlDriver, filmId: string): LibraryRecord {
     changesOf: (conversationId) => journal.entries(conversationId),
     resolveChange: (id) => journal.resolve(id),
     undoRound: (id) => driver.transaction(() => ({ round: conversations.void(id), changes: journal.entries(id) })),
+    undoRounds: (ids) =>
+      driver.transaction(() => ({
+        rounds: ids.map((id) => conversations.void(id)),
+        // 全局从新到旧:同一个文件被几轮改过时,必须按写入的相反顺序放回去
+        changes: ids
+          .flatMap((id) => journal.entries(id))
+          .sort((a, b) => b.id - a.id),
+      })),
     abandonRound: (id) =>
       driver.transaction(() => {
         const round = conversations.void(id)
@@ -161,6 +174,7 @@ export function workspaceRecord(driver: SqlDriver, workspaceId: string): Library
     changesOf: () => [],
     resolveChange: () => filmOnly('变更集'),
     undoRound: (id) => ({ round: conversations.void(id), changes: [] }),
+    undoRounds: (ids) => ({ rounds: ids.map((id) => conversations.void(id)), changes: [] }),
     abandonRound: (id) => conversations.void(id),
     pendingRollbacks: () => [],
     referencedObjects: () => [],

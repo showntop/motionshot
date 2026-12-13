@@ -149,6 +149,8 @@ describe('记账的写入', () => {
 
   it('文件名必须全小写;第三方库目录豁免(包自带的 LICENSE 与字体不能改名)', () => {
     expect(() => workspace.write('Shots/One.html', PAGE)).toThrow('文件名必须全小写')
+    // 报错要顺手说清正确写法:中文标题写进正文,不要当文件名
+    expect(() => workspace.write('Shots/One.html', PAGE)).toThrow(/小写字母.*treatment\.md/)
     expect(() => workspace.path('../escape.html')).toThrow('路径落在片子外')
     workspace.writeVendored('assets/lib/katex/KaTeX_Main-Regular.woff2', 'font')
     expect(text('assets/lib/katex/KaTeX_Main-Regular.woff2')).toBe('font')
@@ -205,13 +207,34 @@ describe('撤销一轮', () => {
     workspace.remove('assets/a.wav')
     closeRound(second)
 
-    expect(workspace.undoLastRound()).toEqual({ round: 2, restored: 3, kept: [] })
+    expect(workspace.undoLastRound()).toEqual({ round: 2, rounds: [2], restored: 3, kept: [] })
     expect(text('shots/one.html')).toBe('v2')
     expect(existsSync(join(dir, 'shots/two.html'))).toBe(false)
     expect(text('assets/a.wav')).toBe('wav')
 
-    expect(workspace.undoLastRound()).toEqual({ round: 1, restored: 1, kept: [] })
+    expect(workspace.undoLastRound()).toEqual({ round: 1, rounds: [1], restored: 1, kept: [] })
     expect(text('shots/one.html')).toBe(PAGE)
+    expect(workspace.undoLastRound()).toBeNull()
+  })
+
+  it('并行的一批轮次一起撤:同一个文件被两个写手先后改过,按写入的相反顺序放回去', () => {
+    const first = workspace.record.beginRound({ agentKey: 'shots:b1:1', batchId: 'b1' })
+    workspace.beginChanges(first.id)
+    workspace.write('shots/one.html', '写手一改的')
+    workspace.endChanges()
+    const second = workspace.record.beginRound({ agentKey: 'shots:b1:2', batchId: 'b1' })
+    workspace.beginChanges(second.id)
+    workspace.write('shots/one.html', '写手二改的')
+    workspace.write('shots/two.html', PAGE)
+    workspace.endChanges()
+    workspace.record.commitRound(first.id)
+    workspace.record.commitRound(second.id)
+
+    // 用户看到的是「最近一轮」,撤掉的是那一次并行写镜头的整批
+    expect(workspace.undoLastRound()).toEqual({ round: 2, rounds: [1, 2], restored: 3, kept: [] })
+    expect(text('shots/one.html')).toBe(PAGE)
+    expect(existsSync(join(dir, 'shots/two.html'))).toBe(false)
+    // 整批都撤掉了:没有剩下可撤的
     expect(workspace.undoLastRound()).toBeNull()
   })
 
@@ -229,7 +252,7 @@ describe('撤销一轮', () => {
     const id = openRound()
     workspace.write('shots/two.html', PAGE)
     expect(workspace.inRound).toBe(true)
-    expect(workspace.undoLastRound()).toEqual({ round: 1, restored: 1, kept: [] })
+    expect(workspace.undoLastRound()).toEqual({ round: 1, rounds: [1], restored: 1, kept: [] })
     expect(workspace.inRound).toBe(false)
     workspace.write('shots/three.html', PAGE)
     expect(workspace.record.changesOf(id)).toEqual([])
@@ -243,7 +266,7 @@ describe('撤销一轮', () => {
     workspace.adopt('main.mp4', staged)
     workspace.writeAsset(Buffer.from('mp3'), 'mp3')
     closeRound(id)
-    expect(workspace.undoLastRound()).toEqual({ round: 1, restored: 2, kept: [] })
+    expect(workspace.undoLastRound()).toEqual({ round: 1, rounds: [1], restored: 2, kept: [] })
     expect(existsSync(join(dir, 'main.mp4'))).toBe(false)
     expect(workspace.sourceFiles()).toEqual(['film.html', 'shots/one.html'])
   })
@@ -257,7 +280,7 @@ describe('人改保护', () => {
     workspace.write('shots/two.html', PAGE)
     // 用户在这一轮里自己改了它
     writeFileSync(join(dir, 'shots/one.html'), '用户手改')
-    expect(workspace.undoLastRound()).toEqual({ round: 1, restored: 1, kept: ['shots/one.html'] })
+    expect(workspace.undoLastRound()).toEqual({ round: 1, rounds: [1], restored: 1, kept: ['shots/one.html'] })
     expect(text('shots/one.html')).toBe('用户手改')
     expect(existsSync(join(dir, 'shots/two.html'))).toBe(false)
   })
@@ -266,7 +289,7 @@ describe('人改保护', () => {
     openRound()
     workspace.write('shots/one.html', 'v2')
     rmSync(join(dir, 'shots/one.html'))
-    expect(workspace.undoLastRound()).toEqual({ round: 1, restored: 0, kept: ['shots/one.html'] })
+    expect(workspace.undoLastRound()).toEqual({ round: 1, rounds: [1], restored: 0, kept: ['shots/one.html'] })
     expect(existsSync(join(dir, 'shots/one.html'))).toBe(false)
   })
 
@@ -274,7 +297,7 @@ describe('人改保护', () => {
     openRound()
     workspace.write('film.html', 'agent 写的剪辑单')
     workspace.writeHuman('film.html', '人手改的剪辑单')
-    expect(workspace.undoLastRound()).toEqual({ round: 1, restored: 0, kept: ['film.html'] })
+    expect(workspace.undoLastRound()).toEqual({ round: 1, rounds: [1], restored: 0, kept: ['film.html'] })
     expect(text('film.html')).toBe('人手改的剪辑单')
   })
 
@@ -282,7 +305,7 @@ describe('人改保护', () => {
     openRound()
     workspace.write('shots/one.html', 'v2')
     rmSync(join(dir, '.state/objects', hashOf(PAGE)))
-    expect(workspace.undoLastRound()).toEqual({ round: 1, restored: 0, kept: ['shots/one.html'] })
+    expect(workspace.undoLastRound()).toEqual({ round: 1, rounds: [1], restored: 0, kept: ['shots/one.html'] })
     expect(text('shots/one.html')).toBe('v2')
   })
 })
@@ -304,6 +327,23 @@ describe('崩溃后恢复', () => {
     expect(again.record.pendingRollbacks()).toEqual([])
     expect(text('shots/one.html')).toBe(PAGE)
     expect(existsSync(join(dir, 'shots/two.html'))).toBe(false)
+  })
+
+  it('两轮都欠着回滚:按全局从新到旧一起放回去,不会把后写的版本当成用户手改', () => {
+    const first = openRound()
+    workspace.write('shots/one.html', '写手一')
+    workspace.endChanges()
+    const second = openRound()
+    workspace.write('shots/one.html', '写手二')
+    workspace.endChanges()
+    // 两轮都标成了撤销,文件却都还没回滚(崩在中间)
+    workspace.record.undoRound(first)
+    workspace.record.undoRound(second)
+    expect(workspace.record.pendingRollbacks()).toHaveLength(2)
+
+    const again = new FilmWorkspace(dir, workspace.record)
+    expect(text('shots/one.html')).toBe(PAGE)
+    expect(again.record.pendingRollbacks()).toEqual([])
   })
 
   it('记了行、文件却没落盘(崩在记完与写入之间):不当成人改,也不动它', () => {
@@ -360,21 +400,21 @@ describe('agent 循环里的记账与撤销', () => {
     expect(workspace.record.rounds().map((row) => row.status)).toEqual(['committed', 'committed'])
 
     // 撤销:库里那一轮标成撤销,文件按变更集还原;分片文件留着不动
-    expect(workspace.undoLastRound()).toEqual({ round: 2, restored: 1, kept: [] })
+    expect(workspace.undoLastRound()).toEqual({ round: 2, rounds: [2], restored: 1, kept: [] })
     agent.reload()
     expect(text('shots/one.html')).toBe(PAGE)
     expect(agent.history.map((message) => message.content)).toEqual(['第一次做', '做好了'])
     expect(workspace.record.rounds().map((row) => row.status)).toEqual(['committed', 'voided'])
     expect(existsSync(join(dir, '.state/conversation/0002.jsonl'))).toBe(true)
     // 第一次制作那一轮没改文件:撤掉它只是清掉对话
-    expect(workspace.undoLastRound()).toEqual({ round: 1, restored: 0, kept: [] })
+    expect(workspace.undoLastRound()).toEqual({ round: 1, rounds: [1], restored: 0, kept: [] })
   })
 
   it('提问卡还挂着时撤销:对话回到提问之前', async () => {
     const agent = loop([{ role: 'assistant', content: null, tool_calls: [toolCall('q', 'ask_user', { question: '要多久?' })] }])
     expect((await agent.send('返修')).status).toBe('paused')
     expect(agent.pending).not.toBeNull()
-    expect(workspace.undoLastRound()).toEqual({ round: 2, restored: 0, kept: [] })
+    expect(workspace.undoLastRound()).toEqual({ round: 2, rounds: [2], restored: 0, kept: [] })
     agent.reload()
     expect(agent.pending).toBeNull()
     expect(agent.history.map((message) => message.content)).toEqual(['第一次做', '做好了'])
@@ -395,7 +435,7 @@ describe('agent 循环里的记账与撤销', () => {
     expect(workspace.inRound).toBe(true)
     expect((await agent.answer('3 秒')).status).toBe('done')
     expect(workspace.inRound).toBe(false)
-    expect(workspace.undoLastRound()).toEqual({ round: 2, restored: 1, kept: [] })
+    expect(workspace.undoLastRound()).toEqual({ round: 2, rounds: [2], restored: 1, kept: [] })
     expect(text('shots/one.html')).toBe(PAGE)
   })
 
@@ -404,7 +444,7 @@ describe('agent 循环里的记账与撤销', () => {
     agent.options.maxSteps = 1
     expect((await agent.send('改一版')).status).toBe('max_steps')
     expect(text('shots/one.html')).toContain('duration: 5')
-    expect(workspace.undoLastRound()).toEqual({ round: 2, restored: 1, kept: [] })
+    expect(workspace.undoLastRound()).toEqual({ round: 2, rounds: [2], restored: 1, kept: [] })
     expect(text('shots/one.html')).toBe(PAGE)
   })
 
@@ -422,7 +462,7 @@ describe('agent 循环里的记账与撤销', () => {
     // 三次"交付"各查一次:前两次让模型修,第三次不再拦
     expect(events.filter((event) => (event as { type: string }).type === 'done')).toHaveLength(1)
     // 改动留在片子里:撤销这一轮能收回去
-    expect(workspace.undoLastRound()).toEqual({ round: 2, restored: 1, kept: [] })
+    expect(workspace.undoLastRound()).toEqual({ round: 2, rounds: [2], restored: 1, kept: [] })
     expect(text('film.html')).toBe(FILM)
   })
 
@@ -489,7 +529,7 @@ describe('状态文件跟着变更集走', () => {
     closeRound(id)
     expect(state('research.json')).toEqual({ entries: [{ id: 'r1', claim: '装机量 500 台' }] })
 
-    expect(workspace.undoLastRound()).toEqual({ round: 1, restored: 2, kept: [] })
+    expect(workspace.undoLastRound()).toEqual({ round: 1, rounds: [1], restored: 2, kept: [] })
     expect(state('research.json')).toEqual({ from: '开工前' })
     expect(existsSync(join(dir, '.state/memory.json'))).toBe(false)
   })
@@ -530,10 +570,25 @@ describe('保留策略', () => {
     expect(readShard(dir, 2)).toHaveLength(3)
     // 两轮的变更集都还在:改前内容留着,两轮都撤得回去
     expect(readdirSync(join(dir, '.state/objects'))).toHaveLength(1)
-    expect(workspace.undoLastRound()).toEqual({ round: 2, restored: 1, kept: [] })
-    expect(workspace.undoLastRound()).toEqual({ round: 1, restored: 1, kept: [] })
+    expect(workspace.undoLastRound()).toEqual({ round: 2, rounds: [2], restored: 1, kept: [] })
+    expect(workspace.undoLastRound()).toEqual({ round: 1, rounds: [1], restored: 1, kept: [] })
     expect(text('shots/one.html')).toBe(PAGE)
     expect(existsSync(join(dir, 'shots/two.html'))).toBe(false)
+  })
+
+  it('正在写的轮次不压:并行写镜头时它可能比最近几轮都老,压掉就把还在写的对话丢了', () => {
+    const first = openRound()
+    workspace.write('shots/two.html', PAGE)
+    closeRound(first)
+    // 第二个写手开着一轮还没收工
+    const running = workspace.record.beginRound({ agentKey: 'shots:b1:1', batchId: 'b1' })
+    workspace.beginChanges(running.id)
+    workspace.write('shots/three.html', PAGE)
+    for (const round of [1, 2]) writeShard(round)
+
+    expect(workspace.applyRetention({ keepRounds: 1 })).toMatchObject({ shards: [1] })
+    expect(readShard(dir, 1).map((event) => event.type)).toEqual(['user', 'done'])
+    expect(readShard(dir, 2)).toHaveLength(3)
   })
 
   it('每轮收尾顺手做保留策略:旧轮的分片压成首末两行,这一轮的完整过程留着', async () => {

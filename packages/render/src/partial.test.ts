@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { parseFilm, writeFileInProject, writeFilm, type FilmDoc } from '@motionshot/protocol'
 import { probe } from '@motionshot/review'
-import { keepDaysFromEnv, mergeSegments, planSegments, pruneSegmentCache, renderFilmSmart, segmentKey } from './index.js'
+import { concurrencyFromEnv, keepDaysFromEnv, mergeSecondsFromEnv, mergeSegments, planSegments, pruneSegmentCache, renderFilmSmart, segmentKey } from './index.js'
 
 const clip = (id: string, src: string, at: number, end: number) => ({ id, kind: 'page' as const, src, at, start: 0, end, overrides: [], extra: {} })
 const two = (secondAt = 2): FilmDoc => ({ width: 640, height: 360, lang: 'zh', css: '', tracks: [{ clips: [clip('one', 'shots/one.html', 0, 2), clip('two', 'shots/two.html', secondAt, 2)] }] })
@@ -16,6 +16,15 @@ describe('切点', () => {
     expect(mergeSegments(six, 25)).toEqual([{ start: 0, end: 30 }, { start: 30, end: 60 }])
     expect(mergeSegments(six, 60)).toEqual([{ start: 0, end: 60 }])
     expect(mergeSegments([{ start: 0, end: 60 }], 60)).toEqual([{ start: 0, end: 60 }])
+  })
+
+  it('并发与并段从环境变量读:缺省 4 核以上并发 2、不并段(保住「改一镜只重渲一镜」的粒度)', () => {
+    expect(concurrencyFromEnv({ MOTIONSHOT_RENDER_CONCURRENCY: '3' })).toBe(3)
+    expect(concurrencyFromEnv({ MOTIONSHOT_RENDER_CONCURRENCY: '0' })).toBeGreaterThanOrEqual(1)
+    expect(concurrencyFromEnv({})).toBeGreaterThanOrEqual(1)
+    expect(concurrencyFromEnv({})).toBeLessThanOrEqual(2)
+    expect(mergeSecondsFromEnv({})).toBe(0)
+    expect(mergeSecondsFromEnv({ MOTIONSHOT_SEGMENT_MERGE_SECONDS: '60' })).toBe(60)
   })
 
   it('干净切点分段;交叉淡化把两镜连成一段', () => {

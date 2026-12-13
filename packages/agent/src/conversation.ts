@@ -6,7 +6,7 @@
 import { createHash } from 'node:crypto'
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { shrinkArgs } from './context.js'
+import { alignToolResults, shrinkArgs } from './context.js'
 import { localImageMessage, userImageMessage, type LLMMessage } from './llm.js'
 import { CONVERSATION_DIR, SHARD_LINE_VERSION, readLine, shardFile, shardRounds, warnUnknownLine } from './shards.js'
 import { toolNote, type Pause } from './tools/index.js'
@@ -25,6 +25,8 @@ export type ConversationView =
   | { kind: 'agent'; text: string; status?: 'done' | 'max_steps' | 'aborted' }
   | { kind: 'tool'; name: string; args: unknown; ok: boolean; note: string | null; images: string[]; pending?: boolean }
   | { kind: 'answer'; text: string; choice?: string | null; auto?: boolean }
+  /** 这一轮为什么停了:留在对话里,刷新回来也看得到 */
+  | { kind: 'error'; message: string }
 
 export interface ShardLine {
   /** 行版本:读得懂的旧版本照读,认不出的版本原样留着并告警(见 shards.ts) */
@@ -200,8 +202,11 @@ export function rebuild(events: ShardEvent[]): Restored {
       pending = null
     }
   }
+  // 回执必须紧跟在发起它的 assistant 后面:旧分片里工具产出的图片(一条 user 消息)可能夹在
+  // 同一批调用的回执中间,那样整次请求会被接口拒掉(tool call result does not follow tool call)
+  const aligned = alignToolResults(messages)
   // 调用与回执必须成对:中止、崩溃留下的缺口在这里补上,恢复出来的对话直接能发给模型
-  return { messages: closeOpenCalls(messages, pending?.id), pending }
+  return { messages: closeOpenCalls(aligned, pending?.id), pending }
 }
 
 /**
@@ -271,16 +276,29 @@ export function readUsage(home: string, rounds: number[]): Map<number, RoundUsag
   return byRound
 }
 
-/** 追加器:每条事件一行 JSON,写进它所属那一轮的分片;写不进去不影响这一轮 */
-export class ConversationShard {
-  private seq: number
+/**
+ * 追加器:每条事件一行 JSON,写进它所属那一轮的分片;写不进去不影响这一轮。
+ *
+ * 序号是**全片**的:同一部片子的几个写手(并行写镜头)在同一个进程里各有一个追加器,
+ * 序号必须从同一个计数器往下走,否则并行轮次会撞号——recall 按 seq 取回原文,撞号就取错。
+ * 跨进程同时写同一部片子不在支持范围内(库与分片都按「一个进程拥有一部片子」设计)。
+ */
+const sequencers = new Map<string, number>()
 
-  constructor(readonly home: string) {
-    this.seq = maxSeq(home)
-  }
+/** 这个进程里这部片子下一个事件序号 */
+function nextSeq(home: string): number {
+  const known = sequencers.get(home)
+  // 第一次见这部片子:从分片文件里读出已有的最大序号;之后同一个进程里的写手共用这个计数器
+  const next = (known ?? maxSeq(home)) + 1
+  sequencers.set(home, next)
+  return next
+}
+
+export class ConversationShard {
+  constructor(readonly home: string) {}
 
   append(round: number, entry: { type: EventType; payload: Record<string, unknown>; view?: ConversationView | null }): ShardLine {
-    const line: ShardLine = { v: SHARD_LINE_VERSION, seq: ++this.seq, at: new Date().toISOString(), type: entry.type, payload: { pid: process.pid, ...entry.payload }, view: entry.view ?? null }
+    const line: ShardLine = { v: SHARD_LINE_VERSION, seq: nextSeq(this.home), at: new Date().toISOString(), type: entry.type, payload: { pid: process.pid, ...entry.payload }, view: entry.view ?? null }
     try {
       const file = shardFile(this.home, round)
       mkdirSync(dirname(file), { recursive: true })

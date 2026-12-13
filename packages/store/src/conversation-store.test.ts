@@ -40,6 +40,24 @@ describe('对话', () => {
     expect(() => conversations.commit('nope')).toThrow(/没有这一轮/)
   })
 
+  it('并行轮次:每一行记下是谁开的与属于哪一批;编号照样接在最后一轮后面', () => {
+    const { conversations, film } = setup()
+    const main = conversations.begin({ filmId: film.id })
+    const first = conversations.begin({ filmId: film.id }, { agentKey: 'shots:b1:1', batchId: 'b1' })
+    const second = conversations.begin({ filmId: film.id }, { agentKey: 'shots:b1:2', batchId: 'b1' })
+    expect([main.round, first.round, second.round]).toEqual([1, 2, 3])
+    // 不给键就是主对话
+    expect(main).toMatchObject({ agentKey: 'main', batchId: null })
+    expect(first).toMatchObject({ agentKey: 'shots:b1:1', batchId: 'b1' })
+    expect(second).toMatchObject({ agentKey: 'shots:b1:2', batchId: 'b1' })
+    // 读回来的行带着这两个字段:恢复对话与按批撤销都靠它们
+    expect(conversations.list({ filmId: film.id }).map((row) => [row.round, row.agentKey, row.batchId])).toEqual([
+      [1, 'main', null],
+      [2, 'shots:b1:1', 'b1'],
+      [3, 'shots:b1:2', 'b1'],
+    ])
+  })
+
   it('工作区层的会话有自己的一套轮次;删工作区时跟着没', () => {
     const { driver, library, conversations, workspace, film } = setup()
     expect(conversations.begin({ workspaceId: workspace.id }).round).toBe(1)

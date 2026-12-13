@@ -36,24 +36,25 @@ const UNJOURNALED = [
 /** 源文件清单里跳过的目录:渲染器内部、状态目录、版本库与依赖 */
 const SKIP_DIRS = new Set(['.openfilm', STATE_DIR, '.git', 'node_modules'])
 
-export type Stage = 'treatment' | 'look' | 'sample' | `chapter:${string}`
+export type Stage = 'treatment' | 'look' | 'sample' | `part:${string}`
 
 /** 撤销一轮的结果:撤的是第几轮、回滚了多少个文件、哪些文件因为用户在这一轮里改过而保留 */
 export interface UndoResult {
   round: number
+  /** 这一批一起撤掉的轮次(并行写镜头的一批);只撤一轮时就是 [round] */
+  rounds: number[]
   restored: number
   kept: string[]
 }
 
-/** 长片的章:进度落盘,中断后从断点接着做 */
-export interface Chapter {
+/** 长片的制作段落:进度落盘,中断后从断点接着做。段落只是进度表里的一行,不是用户确认单位 */
+export interface Part {
   /** 小写字母、数字、连字符 */
   id: string
   title: string
-  /** 这一章的秒数 */
+  /** 这一段的秒数 */
   seconds: number
-  status: 'todo' | 'making' | 'approved' | 'rendered'
-  approvedAt?: string
+  status: 'todo' | 'making' | 'rendered'
 }
 
 export interface Checkpoints {
@@ -184,7 +185,9 @@ export class FilmWorkspace {
    * 写坏会让片子不合规的内容由工具自己回退:回退也是一次记账的写入,撤销时两步一起还原。
    */
   write(file: string, content: string | Uint8Array): void {
-    if (file !== file.toLowerCase()) throw new Error(`文件名必须全小写:${file}`)
+    if (file !== file.toLowerCase()) {
+      throw new Error(`文件名必须全小写:${file}。片子里的路径只用小写字母、数字、连字符、下划线与斜杠(如 treatment.md、shots/01.html);中文标题写进文件正文,不要当文件名`)
+    }
     const target = this.path(file)
     this.change(this.rel(target), target, typeof content === 'string' ? Buffer.from(content, 'utf8') : content)
   }
@@ -252,14 +255,15 @@ export class FilmWorkspace {
   }
 
   /**
-   * 把一轮记下的变更逆序回滚,每条回滚完就销掉(崩在半路下次接着做)。
+   * 把一批记下的变更逆序回滚,每条回滚完就销掉(崩在半路下次接着做)。
+   * 顺序按变更集的全局 id 从新到旧:并行轮次改过同一个文件时,必须按写入的相反顺序放回去。
    * 文件现在的内容既不是这条记的改后内容、也不是改前内容,说明这一轮里有人改过它(用户的手改):
    * 保留用户的版本,这个文件更早的改动也不再回滚。
    */
   private rollback(changes: JournalRow[]): { restored: number; kept: string[] } {
     const kept = new Set<string>()
     let restored = 0
-    for (const change of [...changes].reverse()) {
+    for (const change of [...changes].sort((a, b) => b.id - a.id)) {
       const target = this.path(change.path)
       const current = existsSync(target) ? hashOf(readFileSync(target)) : null
       if (kept.has(change.path)) {
@@ -284,21 +288,29 @@ export class FilmWorkspace {
     return { restored, kept: [...kept] }
   }
 
-  /** 崩在半路的撤销:库里那一轮已经标成撤销,文件却没回滚完。接着做。 */
+  /**
+   * 崩在半路的撤销:库里那一轮已经标成撤销,文件却没回滚完。接着做。
+   * 所有欠着的轮次一起按全局顺序回滚:同一个文件被几轮改过时,按轮次分开回滚会把它当成"用户改过"而留着。
+   */
   private recover(): void {
-    for (const { conversationId } of this.record.pendingRollbacks()) {
-      this.rollback(this.record.changesOf(conversationId))
-    }
+    const pending = this.record.pendingRollbacks()
+    if (pending.length === 0) return
+    this.rollback(pending.flatMap(({ conversationId }) => this.record.changesOf(conversationId)))
   }
 
-  /** 撤销最近一轮:库里那一轮标成撤销,文件逆序回滚;没有可撤销的一轮返回 null */
+  /**
+   * 撤销最近一轮:库里那一轮标成撤销,文件逆序回滚;没有可撤销的一轮返回 null。
+   * 最近一轮属于某一批并行轮次时,整批一起撤(用户看到的「这一轮」就是那一次并行写镜头)。
+   */
   undoLastRound(): UndoResult | null {
-    const target = this.record.rounds().filter((row) => row.status !== 'voided').at(-1)
+    const alive = this.record.rounds().filter((row) => row.status !== 'voided')
+    const target = alive.at(-1)
     if (!target) return null
-    const { round, changes } = this.record.undoRound(target.id)
+    const batch = target.batchId === null ? [target] : alive.filter((row) => row.batchId === target.batchId)
+    const { changes } = this.record.undoRounds(batch.map((row) => row.id))
     // 撤掉的正是开着的那一轮(停在挂起时):之后的写入不能再记进它
-    if (this.roundId === target.id) this.endChanges()
-    return { round: round.round, ...this.rollback(changes) }
+    if (batch.some((row) => row.id === this.roundId)) this.endChanges()
+    return { round: target.round, rounds: batch.map((row) => row.round), ...this.rollback(changes) }
   }
 
   /**
@@ -315,12 +327,12 @@ export class FilmWorkspace {
    * 每轮收尾与撤销之后调用,长期做下去不无限增长;做不成不影响这一轮,下次收尾再试。
    */
   applyRetention(options: { keepRounds?: number } = {}): { shards: number[]; objects: string[]; spans: string[] } {
-    const alive = this.record
-      .rounds()
-      .filter((row) => row.status !== 'voided')
-      .map((row) => row.round)
+    const rows = this.record.rounds()
+    const alive = rows.filter((row) => row.status !== 'voided').map((row) => row.round)
+    // 正在写的轮次不压:并行写镜头时它们可能比最近几轮都老,压掉就把还在写的对话丢了
+    const running = rows.filter((row) => row.status === 'running').map((row) => row.round)
     try {
-      return { shards: compactShards(this.home, alive, options), objects: pruneObjects(this.home, this.record.referencedObjects()), spans: pruneSpans(this.home) }
+      return { shards: compactShards(this.home, alive, { ...options, running }), objects: pruneObjects(this.home, this.record.referencedObjects()), spans: pruneSpans(this.home) }
     } catch {
       return { shards: [], objects: [], spans: [] }
     }
@@ -452,22 +464,12 @@ export class FilmWorkspace {
     return (this.record.checkpoints().find((row) => row.stage === stage)?.decision as CheckpointDecision | undefined) ?? null
   }
 
-  chapters(): Chapter[] {
-    return this.readJson<Chapter[]>('chapters.json', [])
+  parts(): Part[] {
+    return this.readJson<Part[]>('parts.json', [])
   }
 
-  setChapters(chapters: Chapter[]): void {
-    this.writeJson('chapters.json', chapters)
-  }
-
-  /** 用户确认了某一章:门禁由人写进库,章的进度跟着门禁走 */
-  confirmChapter(id: string, at: string): void {
-    const chapters = this.chapters()
-    const chapter = chapters.find((item) => item.id === id)
-    if (!chapter || chapter.status === 'rendered') return
-    chapter.status = 'approved'
-    chapter.approvedAt = at
-    this.setChapters(chapters)
+  setParts(parts: Part[]): void {
+    this.writeJson('parts.json', parts)
   }
 
   reviewRounds(): number {

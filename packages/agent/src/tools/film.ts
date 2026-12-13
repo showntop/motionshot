@@ -1,12 +1,14 @@
 // @motionshot/agent — 剪辑单与出片类工具:排剪辑单、出静帧、渲成片、体检、出海报。
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, statSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
 import { dirname, extname } from 'node:path'
 import { clipLength, filmDuration, normalizeClip, STATE_DIR, type Clip, type FilmDoc } from '@motionshot/protocol'
-import { filmKey, pruneSegmentCache, renderFilmSmart, renderStills } from '@motionshot/render'
+import { filmKey, pruneSegmentCache, renderFilmSmart, renderStills, withProjectLock } from '@motionshot/render'
 import { DEFAULT_REVIEW_LIMITS, MAX_SHEET_BYTES, contactSheet, grabFrame, probe, review, reviewTracks, stillShots, type Finding, type ReviewLimits } from '@motionshot/review'
 import { shortHash } from '../film-workspace.js'
 import { critiqueFilm, type Critique } from '../reviewer.js'
-import { chapterSpan } from './chapters.js'
+import { LLMTimeoutError } from '../llm.js'
+import { partSpan } from './parts.js'
 import { densityOf, localScripts } from './checks.js'
 import { POSTER, commitFilm, done, fail, fileHash, fillOpenClips, guardedOut, mediaIssues, num, numbers, qualityProfile, schema, str, text, tryRead, type ToolDefinition } from './shared.js'
 import type { FilmWorkspace } from '../film-workspace.js'
@@ -126,7 +128,7 @@ export const filmTools: ToolDefinition[] = [
     name: 'patch_film',
     description:
       '局部改剪辑单:只给要动的那一批片段(upsert:按 id 新增或替换;remove:按 id 删掉),别的片段原样不动。' +
-      '长片或只改几个镜头时用它,比 put_film 省得多——put_film 要把全片所有片段重写一遍,30 分钟 180 镜时每章都要付一次。' +
+      '长片或只改几个镜头时用它,比 put_film 省得多——put_film 要把全片所有片段重写一遍,30 分钟 180 镜时每段都要付一次。' +
       '片段的字段与 put_film 相同(每个片段写 start 和 end,没写的由工具按素材时长补全)。' +
       '仍然整体校验:片段 id 不重复、at 不重叠、不超出页面时长、声画成对;不合规就回退并返回 issues,自己修不了就退回 put_film 整份重写。' +
       '用户的手改 overrides 自动保留,不要手写它们。',
@@ -230,11 +232,14 @@ export const filmTools: ToolDefinition[] = [
           if (shot) workspace.attachStill(shot, cached)
           return done({ image: cached, cached: true, shot }, [workspace.path(cached)])
         }
-        const { image } = await renderStills(workspace.home, { src, ts }, undefined, ctx.signal)
-        // OpenFilm 按时刻命名静帧,不同页面取同一时刻会互相覆盖;留一份按缓存键命名的副本
-        const kept = `${STATE_DIR}/stills/${key}${extname(image) || '.png'}`
-        mkdirSync(dirname(workspace.path(kept)), { recursive: true })
-        cpSync(workspace.path(image), workspace.path(kept))
+        // 渲染与收产物在同一个项目锁里:OpenFilm 按时刻命名静帧,下一个调用一启动就会盖掉这一张
+        const kept = await withProjectLock(workspace.home, async () => {
+          const { image } = await renderStills(workspace.home, { src, ts }, undefined, ctx.signal)
+          const copy = `${STATE_DIR}/stills/${key}${extname(image) || '.png'}`
+          mkdirSync(dirname(workspace.path(copy)), { recursive: true })
+          cpSync(workspace.path(image), workspace.path(copy))
+          return copy
+        })
         workspace.remember(key, kept)
         if (shot) workspace.attachStill(shot, kept)
         return done({ image: kept, cached: false, shot }, [workspace.path(kept)])
@@ -246,20 +251,20 @@ export const filmTools: ToolDefinition[] = [
   {
     name: 'render_film',
     description:
-      '渲染成片。整片渲染要求 look(分镜与关键帧)已被用户批准;range 或 chapter 可以只渲一小段做样片(样片写在 .state/samples/,不占用交付文件名;range 盖住整片时按整片处理,门禁照常)。画面密度(单个镜头最长 10 秒、每分钟至少 8 个镜头)只是参考:不达标照样渲,数字放在 warnings 里;阈值可以用 maxShotSeconds / minShotsPerMinute 改。要不要先渲样片给用户看由你判断,长片建议先渲 10–15 秒。剪辑单与页面没变时命中缓存。成片写回 cache 后用 review_film 体检。',
+      '渲染成片。整片渲染要求 look(分镜与关键帧)已被用户批准;range 或 part 可以只渲一小段做样片(样片写在 .state/samples/,不占用交付文件名;range 盖住整片时按整片处理,门禁照常)。画面密度(单个镜头最长 10 秒、每分钟至少 8 个镜头)只是参考:不达标照样渲,数字放在 warnings 里;阈值可以用 maxShotSeconds / minShotsPerMinute 改。要不要先渲样片给用户看由你判断,长片建议先渲 10–15 秒。剪辑单与页面没变时命中缓存。成片写回 cache 后用 review_film 体检。',
     parameters: schema({
       out: str('输出文件名,缺省 <片子名>.mp4'),
       range: { type: 'array', items: { type: 'number' }, description: '[起, 止] 秒,只渲一段' },
-      chapter: str('只渲某一章做样片:章 id(来自 plan_chapters)'),
+      part: str('只渲某一段做样片:段 id(来自 plan_parts)'),
       maxShotSeconds: num('放宽:单个镜头最长多少秒(缺省 10)'),
       minShotsPerMinute: num('放宽:每分钟至少多少个镜头(缺省 8)'),
     }),
     async run(args, ctx) {
       const { workspace } = ctx
       let range = Array.isArray(args.range) ? (args.range as number[]) : undefined
-      if (typeof args.chapter === 'string') {
-        const span = chapterSpan(workspace.chapters(), args.chapter)
-        if (!span) return fail(`没有这一章:${args.chapter}(先 plan_chapters)`)
+      if (typeof args.part === 'string') {
+        const span = partSpan(workspace.parts(), args.part)
+        if (!span) return fail(`没有这一段:${args.part}(先 plan_parts)`)
         range = [span.from, span.until]
       }
       if (range && range.length !== 2) return fail('range 必须是 [起, 止]')
@@ -325,8 +330,9 @@ export const filmTools: ToolDefinition[] = [
         return done({ out: target, cached: true, ...(warnings.length > 0 ? { warnings } : {}) })
       }
       // 渲染器会原地改写输出文件(拼接、响度归一),没法边写边记账:
-      // 先渲到缓存目录(不进变更集),渲成了再按内容记账搬进片子
-      const staged = `${STATE_DIR}/cache/staged/render${extname(out) || '.mp4'}`
+      // 先渲到缓存目录(不进变更集),渲成了再按内容记账搬进片子。
+      // 暂存文件名带一个随机后缀:并行时两个渲染不能共用一个暂存路径
+      const staged = `${STATE_DIR}/cache/staged/render-${randomUUID().slice(0, 8)}${extname(out) || '.mp4'}`
       mkdirSync(dirname(workspace.path(staged)), { recursive: true })
       const film = await renderFilmSmart(workspace.home, { out: staged, signal: ctx.signal, ...(range ? { range: [range[0]!, range[1]!] as [number, number] } : {}) })
       if (film.code !== 0) {
@@ -338,11 +344,11 @@ export const filmTools: ToolDefinition[] = [
       workspace.adopt(out, workspace.path(staged))
       if (!range) {
         workspace.rememberRender(key, out)
-        // 整片出来了:每一章都记成已渲染
-        const chapters = workspace.chapters()
-        if (chapters.length > 0) {
-          for (const chapter of chapters) chapter.status = 'rendered'
-          workspace.setChapters(chapters)
+        // 整片出来了:每一段都记成已渲染
+        const parts = workspace.parts()
+        if (parts.length > 0) {
+          for (const part of parts) part.status = 'rendered'
+          workspace.setParts(parts)
         }
       }
       // 渲完顺手淘汰过期的分段:早于保留期没再用过的旧段删掉,最近用过的留着
@@ -441,9 +447,11 @@ export const filmTools: ToolDefinition[] = [
       }
       // 独立审片:换一个干净的上下文看策划、实测与联系表,只列问题,不批准。
       // 审片失败(多半是超时)不能把已经跑完的数字体检一起丢掉:数字照样回,失败写进 critiqueError,
-      // 免得模型因为一次超时就放弃独立审片、改用 critique=false 蒙过去。失败后重试一次。
+      // 免得模型因为一次超时就放弃独立审片、改用 critique=false 蒙过去。
+      // 别的失败重试一次;超时不重试:重发同一个请求只会把这一轮再拖一遍,这一轮就停在数字体检上。
       let critique: Critique | null = null
       let critiqueError: string | null = null
+      let timedOut = false
       if (llm && args.critique !== false) {
         for (let attempt = 0; attempt < 2; attempt++) {
           try {
@@ -454,6 +462,10 @@ export const filmTools: ToolDefinition[] = [
             critiqueError = error instanceof Error ? error.message : String(error)
             // 用户叫停的这一轮不重试
             if (ctx.signal?.aborted) break
+            if (error instanceof LLMTimeoutError) {
+              timedOut = true
+              break
+            }
           }
         }
       }
@@ -463,7 +475,7 @@ export const filmTools: ToolDefinition[] = [
       if (sheetBytes > MAX_SHEET_BYTES) {
         notes.push(`联系表 ${(sheetBytes / 1_000_000).toFixed(1)}MB 超过 ${MAX_SHEET_BYTES / 1_000_000}MB 上限:你和独立审片都看不到这张图,这一轮只有数字体检;要画面意见就用 render_stills 分镜头自己看`)
       }
-      if (critiqueError) notes.push(`独立审片没有跑成(${critiqueError}):这一轮只有数字体检,没有人看过画面。修完再渲一次后重试 review_film,不要用 critique=false 绕过`)
+      if (critiqueError) notes.push(`独立审片没有跑成(${critiqueError}):这一轮只有数字体检,没有人看过画面。${timedOut ? '超时后没有重试(重发只会把这一轮再拖一遍);' : ''}修完再渲一次后重试 review_film,不要用 critique=false 绕过`)
       if (critique && critique.verdict === 'unsure') notes.push('审片对部分项目看不准(unsure):那不是问题,不要为它返工;看不清的地方自己用 render_stills 或渲一小段样片确认')
       if (rounds > maxRounds) notes.push(`已超过 ${maxRounds} 轮:把剩余问题列进交付说明,带警告交付`)
       return done(
@@ -500,8 +512,8 @@ export const filmTools: ToolDefinition[] = [
       const at = typeof args.at === 'number' && args.at >= 0 ? args.at : Math.round((((await probe(workspace.path(source))).duration || 1) / 2) * 100) / 100
       const key = shortHash('poster', out, String(at), String(info.size), String(info.mtimeMs))
       if (workspace.cached(key) && existsSync(workspace.path(out))) return done({ poster: out, at, cached: true })
-      // 取帧是外部写手:先落到缓存目录,再按内容记账搬进片子
-      const staged = `${STATE_DIR}/cache/staged/poster${extname(out) || '.png'}`
+      // 取帧是外部写手:先落到缓存目录,再按内容记账搬进片子;暂存名带随机后缀,并行时不共用一个路径
+      const staged = `${STATE_DIR}/cache/staged/poster-${randomUUID().slice(0, 8)}${extname(out) || '.png'}`
       mkdirSync(dirname(workspace.path(staged)), { recursive: true })
       await grabFrame(workspace.path(source), at, workspace.path(staged))
       workspace.adopt(out, workspace.path(staged))

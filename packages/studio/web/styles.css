@@ -284,7 +284,9 @@ h1, h2, h3, h4, p { margin: 0; }
 .crop-box { z-index: 2; background: rgb(240 160 60 / 16%); }
 .crop-mark { z-index: 1; }
 /* 选中一处之后立刻问这一处要改成什么 */
-.note-ask { position: fixed; left: 50%; bottom: 92px; transform: translateX(-50%); z-index: 80; display: flex; flex-direction: column; gap: 6px; width: min(420px, calc(100vw - 32px)); padding: 10px 12px 11px; border-radius: 12px; background: var(--card); border: 1px solid var(--accent-line); box-shadow: var(--shadow-pop); }
+/* 意见框:贴着刚选的那一处出现,位置由脚本给(见 askTargetNote) */
+.note-ask { position: fixed; left: 0; top: 0; z-index: 80; display: flex; flex-direction: column; gap: 6px; width: min(340px, calc(100vw - 32px)); padding: 9px 11px 10px; border-radius: 12px; background: var(--card); border: 1px solid var(--accent-line); box-shadow: var(--shadow-pop); animation: note-in .14s var(--ease); }
+@keyframes note-in { from { opacity: 0; transform: translateY(4px) scale(.98); } to { opacity: 1; transform: none; } }
 .note-ask b { font-size: 12px; font-weight: 600; color: var(--ink); }
 .note-ask input { width: 100%; padding: 7px 9px; border-radius: 8px; border: 1px solid var(--line-2); background: var(--raise); color: var(--ink); font: inherit; font-size: 13px; outline: 0; }
 .note-ask input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
@@ -305,7 +307,7 @@ h1, h2, h3, h4, p { margin: 0; }
 .overlay .make-stats span { padding: 3px 9px; }
 .overlay .make-stop { flex: none; }
 
-/* 概览视图:把画面这一块换成方案、镜头表、章节与规划参考 */
+/* 概览视图:把画面这一块换成方案、镜头表与规划参考 */
 .overview { position: absolute; inset: 0; z-index: 5; display: flex; flex-direction: column; gap: 10px; padding: 14px 16px; overflow: auto; border-radius: 12px; background: var(--panel); box-shadow: 0 0 0 1px var(--line); }
 .ov-head { display: flex; align-items: baseline; gap: 10px; flex: none; }
 .ov-head b { font-family: var(--serif); font-size: 15px; font-weight: 700; }
@@ -574,8 +576,28 @@ h1, h2, h3, h4, p { margin: 0; }
 }
 @media (max-width: 980px) { .cv-wall { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 
-.markbtn { flex: none; }
+/* 返修入口:和同排的分段控件一个体系——没开时低调,选过几处是描边加计数,开着是实心 */
+.markbtn { flex: none; display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 8px 0 9px; border-radius: var(--r-pill); background: var(--card-2); border: 1px solid var(--line); color: var(--ink-2); font-size: 11.5px; white-space: nowrap; cursor: pointer; transition: background .15s, color .15s, border-color .15s; }
+.markbtn:hover { background: var(--accent-soft); border-color: var(--accent-line); color: var(--accent-ink); }
+.markbtn .ic { width: 13px; height: 13px; }
+.markbtn.has { border-color: var(--accent-line); color: var(--accent-ink); }
 .markbtn.on { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
+.markbtn-count { display: inline-grid; place-items: center; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 999px; background: var(--accent); color: var(--on-accent); font-size: 10px; font-weight: 600; line-height: 1; font-variant-numeric: tabular-nums; }
+.markbtn.on .markbtn-count { background: var(--on-accent); color: var(--accent); }
+/* 快捷键标签:小、淡、等宽,和正文挤在一起也不抢眼 */
+kbd { display: inline-block; min-width: 16px; padding: 0 4px; border-radius: 4px; border: 1px solid var(--line-2); background: var(--raise); color: var(--muted); font-family: var(--mono); font-size: 10px; line-height: 14px; text-align: center; }
+.markbtn.on kbd, .mg-done kbd { border-color: color-mix(in srgb, currentColor 40%, transparent); background: transparent; color: inherit; }
+/* 返修态的操作说明:一条说清四种选法,钉帧与完成可以直接点 */
+.mark-guide { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin: 0 12px 6px; padding: 5px 6px 5px 10px; border-radius: 10px; border: 1px solid var(--accent-line); background: var(--accent-soft); color: var(--accent-ink); font-size: 11.5px; }
+.mark-guide[hidden] { display: none; }
+.mg-title { margin-right: 2px; font-weight: 600; color: var(--ink); }
+/* 手势说明只读、不带边框;能点的(钉帧、完成)才长成按钮,一眼分得开 */
+.mg-step { display: inline-flex; align-items: center; gap: 5px; padding: 2px 6px; color: var(--ink-2); white-space: nowrap; }
+.mg-step .ic { width: 13px; height: 13px; color: var(--accent-ink); }
+.mg-act { padding: 2px 8px; border-radius: var(--r-pill); border: 1px solid var(--accent-line); background: var(--card); font: inherit; font-size: 11.5px; color: var(--ink); cursor: pointer; transition: background .15s, border-color .15s, color .15s; }
+.mg-act:hover { border-color: var(--accent); background: var(--accent); color: var(--on-accent); }
+.mg-done { margin-left: auto; display: inline-flex; align-items: center; gap: 5px; padding: 2px 9px; border-radius: var(--r-pill); border: 1px solid var(--accent); background: var(--accent); color: var(--on-accent); font-size: 11.5px; font-weight: 600; white-space: nowrap; cursor: pointer; }
+.mg-done:hover { filter: brightness(1.07); }
 /* 返修态:时间线与画面都提示"现在选的地方会进返修位置" */
 .app.marking .timeline { border-color: var(--accent-line); }
 .app.marking .screen { box-shadow: 0 0 0 1px var(--accent-line), 0 30px 60px -40px rgb(0 0 0 / 80%); }
@@ -695,26 +717,8 @@ h1, h2, h3, h4, p { margin: 0; }
 .tl-frame::after { content: ""; position: absolute; left: -3px; top: -1px; width: 5px; height: 5px; border-radius: 50%; background: var(--accent); }
 .tl-empty { flex: 1; display: grid; place-items: center; padding: 22px 16px; text-align: center; font-size: 12.5px; line-height: 1.7; color: var(--muted); }
 
-/* 长片章节 */
-.chapters { flex: none; display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-card); }
-.chapters-head { display: flex; align-items: center; gap: 10px; }
-.chapters-head h2 { display: flex; align-items: center; gap: 6px; font-size: 12.5px; font-weight: 600; }
-.chapters-head h2 svg { width: 14px; height: 14px; color: var(--muted); }
-.chapters-sum { font-size: 11.5px; color: var(--muted); }
-.chapters-tools { margin-left: auto; display: inline-flex; gap: 6px; }
-.chapters-list { display: flex; flex-direction: column; gap: 4px; }
-.chapter-row { display: flex; align-items: center; gap: 10px; padding: 6px 8px; border-radius: 10px; background: var(--card-2); border: 1px solid var(--line); }
-.chapter-row.done { background: transparent; }
-.chapter-row.wait { border-color: var(--accent-line); background: var(--accent-soft); }
+/* 规划行编号 */
 .chapter-no { flex: none; font-size: 11px; color: var(--faint); }
-.chapter-title { flex: 1; min-width: 0; font-size: 12.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.chapter-title small { margin-left: 8px; font-size: 11px; font-weight: 400; color: var(--muted); }
-.chapter-badge { flex: none; padding: 2px 9px; border-radius: var(--r-pill); background: var(--raise); color: var(--muted); font-size: 11px; font-weight: 600; white-space: nowrap; }
-.chapter-badge.ok { background: var(--ok-soft); color: var(--ok); }
-.chapter-badge.busy { background: var(--accent-soft); color: var(--accent-ink); }
-.chapter-badge.wait { background: var(--warn-soft); color: var(--warn); }
-.chapter-row .btn { flex: none; }
-.chapters-note { margin: 0; padding: 6px 10px; border-radius: 10px; background: var(--warn-soft); border: 1px solid color-mix(in srgb, var(--warn) 35%, transparent); font-size: 11.5px; line-height: 1.6; color: var(--warn); }
 
 /* ───────── 工作区页:系列大标题 → 剧集规划 → 共同约束 ───────── */
 .wspage { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
@@ -883,6 +887,8 @@ h1, h2, h3, h4, p { margin: 0; }
 .m-body { display: flex; flex-direction: column; gap: 8px; min-width: 0; padding: 10px 12px 11px; border-radius: 13px; background: var(--card); border: 1px solid var(--line); }
 /* 这一轮的 token 用量与耗时:接在这一轮最后一条消息下面的一行小字,不抢正文 */
 .m-usage { font-size: 11px; line-height: 1.5; color: var(--faint); font-variant-numeric: tabular-nums; }
+/* 这一轮停下来的原因(落盘后会一直在):和 agent 正文左对齐,不带头像,免得像它自己说的话 */
+.m-error { padding-left: 34px; }
 .m-body p { margin: 0; }
 .m-body .md { font-size: 13px; line-height: 1.72; color: var(--ink); overflow-wrap: anywhere; }
 .md p { margin: 0 0 8px; } .md p:last-child { margin-bottom: 0; }
@@ -1035,6 +1041,10 @@ h1, h2, h3, h4, p { margin: 0; }
 .typing-dots i:nth-child(2) { animation-delay: .15s; } .typing-dots i:nth-child(3) { animation-delay: .3s; }
 .typing-label { min-width: 0; background: linear-gradient(90deg, var(--muted) 15%, var(--ink-2) 50%, var(--muted) 85%); background-size: 220% 100%; -webkit-background-clip: text; background-clip: text; color: transparent; animation: shimmer 2.4s linear infinite; }
 .typing-time { margin-left: auto; flex: none; font-size: 10.5px; color: var(--faint); }
+/* 预期与建议:比主文案淡一档;窄屏放不下就不占地方 */
+.typing-hint { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--faint); }
+.typing-hint:empty { display: none; }
+@media (max-width: 720px) { .typing-hint { display: none; } }
 @keyframes think { 50% { transform: translateY(-3px); opacity: .35; } }
 @keyframes shimmer { from { background-position: 120% 0; } to { background-position: -120% 0; } }
 @media (prefers-reduced-motion: reduce) {
@@ -1199,7 +1209,7 @@ h1, h2, h3, h4, p { margin: 0; }
   /* 窄屏:侧栏已经写着当前工作区,顶栏只留片子名 */
   .ws-head:has(#wsFilmTitle:not([hidden])) #wsTitle, .ws-head:has(#wsFilmTitle:not([hidden])) .ws-sep { display: none; }
   .ws-head b { max-width: 44vw; }
-  /* 时间线头部挤不下就换行,别把「标记返修位置」挤出屏幕 */
+  /* 时间线头部挤不下就换行,别把返修入口挤出屏幕 */
   .tl-head { flex-wrap: wrap; row-gap: 6px; }
   .markbtn { margin-left: auto; }
   .tl-zoom { flex: 0 1 120px; }

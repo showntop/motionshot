@@ -96,6 +96,10 @@ export interface ConversationRow extends ConversationUsage {
   round: number
   status: ConversationStatus
   model: string | null
+  /** 这一轮是谁开的:主对话是 'main';并行写镜头的每个写手各有各的键。恢复对话、重开对话只认自己的键 */
+  agentKey: string
+  /** 这一轮属于哪一批并行轮次(同一次并行写镜头开出的几轮);没有批次就是 null,撤销时只撤这一轮 */
+  batchId: string | null
   startedAt: string
   committedAt: string | null
   voidedAt: string | null

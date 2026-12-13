@@ -19,7 +19,7 @@
 ```
 工作区(为什么做、给谁看、什么调性)
 └── 片子(这一部讲什么、多长、什么画幅)
-    └── 章(长片内部的分段,不建文件夹)
+    └── 制作段落(长片内部的分段,不建文件夹)
 ```
 
 | 层 | 内容 | 位置 |
@@ -27,7 +27,7 @@
 | 工作区 | `title`、`description`(一句话);`background`、`intent`、`goals`、`audience`、`platform`、`style`、`cover`(选填) | `<工作区>/.state/workspace.json`、`cover.png` |
 | 片子 | 一句话需求(`brief`)、显示名、是否变体、本片音色(`voice`) | `<片>/.state/film.json` |
 | 片子 | 完整简报与策划,自由文本 | `<片>/treatment.md` |
-| 章 | 章节进度 | `<片>/.state/chapters.json` |
+| 制作段落 | 段落进度 | `<片>/.state/parts.json` |
 
 建工作区只填名称和一句话,其余不强制:用户多半说不清,这些信息在讨论里长出来。agent 第一次开工时先写出自己的理解让用户确认,再用 `update_workspace` 写回;用户在工作台手改过的字段记在 `.state/workspace-human.json`,agent 不覆盖。
 
@@ -58,7 +58,7 @@
 | 取库进片子 | 工具 `use_lib`:把 p5.js、Three.js、GSAP、Lottie、KaTeX 从 npm 复制到 `assets/lib/<库名>/`,版本和许可写进 credits;升级前提示整片要重渲 | 工具 |
 | 字体入库 | 工具 `use_font`:OFL 字体下载到 `assets/fonts/`,中文按本片用字子集化 | 工具 |
 | 风格指南 | 3 篇扩到 8 篇,纯文字 | 知识 |
-| 跨镜一致性 | 每章开工先读全片设定和上一章的两个镜头页面;审片专门看一致性 | 模型 |
+| 跨镜一致性 | 每段开工先读全片设定和上一段的两个镜头页面;审片专门看一致性 | 模型 |
 | 公式 | KaTeX 页面内排版;要 TeX 质量时用 mathjax-full 在 node 端预渲染成 SVG | 工具 |
 
 页面必须自包含、不访问外网:渲染时引用的每个资源都要来自片子文件夹内的相对路径。原因:确定性、可重建、分段缓存按片子内容哈希、离线与许可合规。
@@ -94,7 +94,7 @@ interface MusicProvider {
 | `sampler` | 采样音色库(CC0),按需下载到缓存目录,许可写进 credits |
 | `service` | 外部生成服务或正版曲库;能力缺失时明确降级到 `synth` |
 
-`make_music` 增加 `provider` 参数,缺省按可用性选。另有:按段落起落、让人声(`duck`)、长片按章生成并压缩。
+`make_music` 增加 `provider` 参数,缺省按可用性选。另有:按段落起落、让人声(`duck`)、长片按制作段落生成并压缩。
 
 ### 音效
 
@@ -127,11 +127,11 @@ interface MusicProvider {
 
 | 项 | 内容 |
 |---|---|
-| 上限 | 单片 30 分钟(1800 秒);超过 5 分钟时在内部拆成制作段落,每段 2–5 分钟;分章只是内部安排,不进入产品界面 |
-| 章的组织 | 不建第三层文件夹;镜头仍在 `shots/`,剪辑单仍一份,成片一次渲染,没改到的镜头走分段缓存 |
+| 上限 | 单片 30 分钟(1800 秒);超过 5 分钟时在内部拆成制作段落,每段 2–5 分钟;拆段只是内部安排,不进入产品界面 |
+| 段的组织 | 不建第三层文件夹;镜头仍在 `shots/`,剪辑单仍一份,成片一次渲染,没改到的镜头走分段缓存 |
 | 制作方式 | `director.ts` 每段开上下文干净的会话,共享工作区设定和全片风格 |
-| 门禁 | agent 每段渲一小段样片自审并记进度;整片样片仍走 `sample` 门禁,章节确认不出现 |
-| 续做 | 章节进度写进 `chapters.json`,中断后从断点接着做 |
+| 门禁 | agent 每段渲一小段样片自审并记进度;整片样片仍走 `sample` 门禁,段落确认不出现 |
+| 续做 | 段落进度写进 `parts.json`,中断后从断点接着做 |
 | 预算 | 环境变量设 token 或费用上限,超出停下等人 |
 
 本节是组织方式与门禁的结论。上下文分层、连续性台账、`patch_film` 写入模型与 5/10/30 分钟验收标准见 `docs/LONG-FILM.md`(待评审,评审通过后再动实现)。
@@ -143,7 +143,7 @@ interface MusicProvider {
 | P0 地基 | 测试集 `bench/`;五项可行性实测;清理旧兼容与历史数据;方案文档 | 一条命令出报告;每项实测都有数字 |
 | P1 轨道和谐与工具 | 工作区与片级字段;`use_lib`、`use_font`;配乐让路;人声配乐电平差、静音、音效压人声、过长静止镜头;字幕导出与断句计算器;旁白超时报警;音色一致;切点对拍点 | 测试集上硬指标全部达标 |
 | P2 画面与配乐提升 | 配乐三后端与引擎重做、音效扩充、8 篇风格指南、审片用干净上下文 | 人工评分比 P0 基线有可见提升 |
-| P3 长片 | `director.ts`、按章门禁、`chapters.json`、预算护栏、章节进度接口 | 30 分钟简报完整出片;中断后能续做 |
+| P3 长片 | `director.ts`、按段门禁、`parts.json`、预算护栏、段落进度接口 | 30 分钟简报完整出片;中断后能续做 |
 | P4 案例与灵感 | 案例数据与接口、示例片与真实封面;与另一会话的界面接入 | 每张卡都有示例片 |
 
 每个阶段单独提交,提交前跑 `pnpm typecheck` 和 `pnpm test`。
@@ -155,9 +155,9 @@ interface MusicProvider {
 | `protocol` | `library.ts`:`WorkspaceInfo` 扩充、`FilmMeta` 加 `brief` 与 `voice`、删旧结构兼容;`film-doc.ts`:`Override` 加 `volume` 曲线;新增 `cases.ts`(案例的列出与 fork) |
 | `render` | `synth.ts` 拆为 `audio/{wav,score,synth,sampler,service,sfx,duck,encode,index}.ts`(一份乐谱、三个后端);`partial.ts`:分段并发渲染、并段、`--workers` 透传 |
 | `review` | `inspect.ts` 增静音、真峰值;新增 `harmony.ts`:人声与配乐电平差、音效压人声、镜头里长时间不动 |
-| `agent` | `tools.ts` 拆为 `tools/` 目录;新增 `use_lib`、`use_font`、`mix_audio`、`export_subtitles`、`check_plan`、`check_subtitles`、`check_cues`、`plan_chapters`、`mark_chapter`;`render_film` 可按内部段落渲小样;`get_workspace` 返回工作区意图与片级简报;`film-workspace.ts`:段的进度写进真正的文件夹(仅内部);`prompt.ts` 按阶段重写;新增 `reviewer.ts`(独立审片)、`director.ts`(按段推进与预算护栏);CLI 加 `--chapters` |
+| `agent` | `tools.ts` 拆为 `tools/` 目录;新增 `use_lib`、`use_font`、`mix_audio`、`export_subtitles`、`check_plan`、`check_subtitles`、`check_cues`、`plan_parts`、`mark_part`;`render_film` 可按内部段落渲小样;`get_workspace` 返回工作区意图与片级简报;`film-workspace.ts`:段的进度写进真正的文件夹(仅内部);`prompt.ts` 按阶段重写;新增 `reviewer.ts`(独立审片)、`director.ts`(按段推进与预算护栏);CLI 加 `--parts` |
 | `guides` | 风格扩到 8 篇;新增声音、节奏、字幕三篇技法 |
-| `studio` | `server.ts`:`POST /api/workspaces` 接受新字段,新增 `PATCH /api/workspaces/:w`、封面上传、案例列表与 fork;章节进度仅服务端内部保留,前端不再渲染章节面板与确认 |
+| `studio` | `server.ts`:`POST /api/workspaces` 接受新字段,新增 `PATCH /api/workspaces/:w`、封面上传、案例列表与 fork;段落进度只在 agent 内部保留,前端不渲染段落面板与确认 |
 | `bench/` | 12 条测试简报、`run.ts`、实测脚本 `spikes/`、案例生成 `make-cases.ts`、结果 `results/` |
 | `cases/` | 两个可直接开工的案例(代码即画面、片头),带随片字体、真实封面与示例片。2026-12-12 起案例不随仓库提供,之后换质量更高的案例 |
 
@@ -170,7 +170,7 @@ interface MusicProvider {
 | `volume` 覆盖 | 生效,幅度线性:整段 0.5 → −6.0 dB,0.25 → −12.0 dB。让路曲线 `[0,1]→[10,0.1]→[20,1]` 的中段比首尾低 9.2 dB。配乐让路可以直接写进剪辑单,不必渲染后处理 |
 | `volume` 的时间基准 | 片段被 `#t=` 裁掉开头时,曲线的时间按**素材自己的时间**算(实测 `bench/spikes/volume-trim.ts`)。`mix_audio` 已按素材时间换算 |
 | 无头浏览器 WebGL | WebGL2 可用,但是软件渲染(SwiftShader):慢,且画面可能与 GPU 不同。Three.js 能用,重场景要提示用户 |
-| 配乐体积与耗时 | 旧引擎:60 秒 10.1 MB / 3.7 秒;10 分钟 100.9 MB / 38 秒;30 分钟 302.8 MB / 153 秒。新引擎(乐谱 + 合成):60 秒 7.7 秒;5 分钟 38 秒;10 分钟 76 秒。一段上限 10 分钟,更长的片子按章生成;超过 2 分钟自动压成 flac |
+| 配乐体积与耗时 | 旧引擎:60 秒 10.1 MB / 3.7 秒;10 分钟 100.9 MB / 38 秒;30 分钟 302.8 MB / 153 秒。新引擎(乐谱 + 合成):60 秒 7.7 秒;5 分钟 38 秒;10 分钟 76 秒。一段上限 10 分钟,更长的片子按制作段落生成;超过 2 分钟自动压成 flac |
 | 音频格式 | 渲染器接受 flac、m4a、mp3(都转成 AAC 进成片),所以长配乐可以放心压缩 |
 | 30 分钟剪辑单 | 180 个 10 秒镜头,校验 0 问题,切成 180 段 |
 | 60 秒整片 | 6 段,渲染 1.4 分钟,成片 1.2 MB,体检不到 0.1 分钟 |
@@ -190,7 +190,7 @@ P0–P4 的代码都已落地并已提交;当前 `pnpm typecheck` 通过,默认 
 
 | 项 | 落点 |
 |---|---|
-| 工具目录化 | `agent/src/tools.ts` 拆成 `tools/{shared,project,assets,film,mix,checks,subtitles,libs,fonts,chapters,index}.ts` |
+| 工具目录化 | `agent/src/tools.ts` 拆成 `tools/{shared,project,assets,film,mix,checks,subtitles,libs,fonts,parts,index}.ts` |
 | 工作区层字段 | `WorkspaceInfo` 加 `background`、`intent`、`goals`、`audience`、`platform`、`style`、`cover`;`POST /api/workspaces` 收这些字段;新增 `PATCH /api/workspaces/:w` 与封面上传、读取;首句改为写进片子的 `film.json` |
 | 工作区层写回 | 新增 `update_workspace`:agent 把讨论出来的背景、意图、目标、受众写回 `workspace.json`;用户手改过的字段不覆盖(`force=true` 才覆盖);空串不清空 |
 | 片级状态 | `FilmMeta` 加 `brief`、`voice`;`generate_voice` 记住第一次给的音色,之后缺省沿用 |
@@ -218,13 +218,13 @@ P0–P4 的代码都已落地并已提交;当前 `pnpm typecheck` 通过,默认 
 
 | 项 | 落点 |
 |---|---|
-| 分章 | `plan_chapters` 写 `.state/chapters.json`(每段 2–5 分钟,合计 ≤30 分钟);`mark_chapter` 记进度。仅内部使用,不暴露为用户确认 |
-| 段落门禁 | 超过 5 分钟时在内部拆段;`request_approval` 只接受 `treatment` / `look` / `sample`,`chapter:<id>` 会被拒绝;`render_film(chapter="<id>")` 只用于渲一段小样自审 |
+| 拆段 | `plan_parts` 写 `.state/parts.json`(每段 2–5 分钟,合计 ≤30 分钟);`mark_part` 记进度。仅内部使用,不暴露为用户确认 |
+| 段落门禁 | 超过 5 分钟时在内部拆段;`request_approval` 只接受 `treatment` / `look` / `sample`,`part:<id>` 会被拒绝;`render_film(part="<id>")` 只用于渲一段小样自审 |
 | 跨轮次状态 | 段的进度写进真正的文件夹,草稿丢掉也还在 |
-| 按段推进 | `agent/src/director.ts`:每段一个干净上下文,已渲过的段记进度;不停下来向用户确认段落;CLI `--chapters`;工作台 `POST …/direct` |
+| 按段推进 | `agent/src/director.ts`:每段一个干净上下文,已渲过的段记进度;不停下来向用户确认段落;CLI `--parts`;工作台 `POST …/direct` |
 | 预算护栏 | `MOTIONSHOT_BUDGET`(工具调用数),用完就停 |
 | 渲染提速 | 分段并发(`MOTIONSHOT_RENDER_CONCURRENCY`,缺省 2)、并段(`MOTIONSHOT_SEGMENT_MERGE_SECONDS`)、渲染器 workers(`MOTIONSHOT_RENDER_WORKERS`) |
-| 章节接口 | 状态里带 `chapters` 供内部进度展示;`GET …/chapters` 读进度(前端不再渲染章节面板) |
+| 段落接口 | 无:段落进度只在 agent 内部(`parts.json`),状态与接口都不暴露;界面不渲染段落面板 |
 
 **P4 案例与灵感**
 

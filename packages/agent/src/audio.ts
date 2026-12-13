@@ -11,7 +11,7 @@ const scoreOf = (request: AudioRequest): Score => {
   if (!request.mood || !isMusicMood(request.mood)) throw new Error(`mood 只能是:${MUSIC_MOODS.map((mood) => mood.id).join(' / ')}`)
   const seconds = Number(request.seconds)
   if (!(seconds > 0)) throw new Error('seconds 必须大于 0')
-  if (seconds > MUSIC_MAX_SECONDS) throw new Error(`一段配乐最多 ${MUSIC_MAX_SECONDS} 秒:更长的片子按章生成`)
+  if (seconds > MUSIC_MAX_SECONDS) throw new Error(`一段配乐最多 ${MUSIC_MAX_SECONDS} 秒:更长的片子按制作段落生成`)
   const bpm = request.bpm && request.bpm > 0 ? request.bpm : MUSIC_MOODS.find((mood) => mood.id === request.mood)!.bpm
   // 直接写乐谱:只校验,不再生成任何音符
   if (request.notes !== undefined) {

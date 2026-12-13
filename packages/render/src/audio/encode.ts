@@ -1,4 +1,4 @@
-// @motionshot/render — 长音频压缩:配乐按章生成后压成 flac(无损)或 m4a,
+// @motionshot/render — 长音频压缩:配乐按制作段落生成后压成 flac(无损)或 m4a,
 // 免得 30 分钟的 WAV 占 300MB。
 import { spawnSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'

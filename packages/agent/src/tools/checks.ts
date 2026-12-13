@@ -9,7 +9,7 @@ import { clipLength, type Clip, type FilmDoc } from '@motionshot/protocol'
 import { checkFilm } from '@motionshot/render'
 import type { FilmWorkspace } from '../film-workspace.js'
 import { musicRecordOf } from './assets.js'
-import { CHAPTER_FILM_SECONDS } from './chapters.js'
+import { PART_FILM_SECONDS } from './parts.js'
 import { fontSubsetReport } from './fonts.js'
 import { done, fail, num, schema, str, tryRead, type ToolDefinition, type ToolRun } from './shared.js'
 import { VOICE_FILE, anchorDriftMs, computeVoiceAnchors, pairOf, parseVoiceFile } from './voice.js'
@@ -146,7 +146,7 @@ export const checkTools: ToolDefinition[] = [
       const total = round2(segments.reduce((sum, segment) => sum + segment.seconds, 0))
       const notes: string[] = []
       if (target > MAX_FILM_SECONDS) notes.push(`目标 ${target} 秒超过单片上限 ${MAX_FILM_SECONDS} 秒(30 分钟)`)
-      if (target > CHAPTER_FILM_SECONDS && segments.length < 2) notes.push(`超过 ${CHAPTER_FILM_SECONDS} 秒的片子可以在内部拆段:每段 2–5 分钟,不需要请用户确认`)
+      if (target > PART_FILM_SECONDS && segments.length < 2) notes.push(`超过 ${PART_FILM_SECONDS} 秒的片子可以在内部拆段:每段 2–5 分钟,不需要请用户确认`)
       const rows = segments.map((segment) => {
         const chars = spokenChars(segment.narration)
         const needs = round2(chars / rate)

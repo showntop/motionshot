@@ -27,12 +27,12 @@ describe('createCapabilities(缺密钥 = 明确不可用)', () => {
       available: true,
       default: 'edge',
       providers: [
-        { id: 'edge', available: true },
-        { id: 'openai', available: false, reason: '未配置 MOTIONSHOT_OPENAI_TTS_KEY' },
-        { id: 'minimax', available: false, reason: '未配置 MOTIONSHOT_MINIMAX_KEY' },
-        { id: 'mimo', available: false, reason: '未配置 MOTIONSHOT_MIMO_KEY' },
-        { id: 'elevenlabs', available: false, reason: '未配置 MOTIONSHOT_ELEVENLABS_KEY' },
-        { id: 'volcengine', available: false, reason: '未配置 MOTIONSHOT_VOLCENGINE_KEY' },
+        { id: 'edge', label: 'edge', protocol: 'edge', available: true },
+        { id: 'openai', label: 'openai', protocol: 'openai', available: false, reason: '未配置 MOTIONSHOT_OPENAI_TTS_KEY' },
+        { id: 'minimax', label: 'minimax', protocol: 'minimax', available: false, reason: '未配置 MOTIONSHOT_MINIMAX_KEY' },
+        { id: 'mimo', label: 'mimo', protocol: 'mimo', available: false, reason: '未配置 MOTIONSHOT_MIMO_KEY' },
+        { id: 'elevenlabs', label: 'elevenlabs', protocol: 'elevenlabs', available: false, reason: '未配置 MOTIONSHOT_ELEVENLABS_KEY' },
+        { id: 'volcengine', label: 'volcengine', protocol: 'volcengine', available: false, reason: '未配置 MOTIONSHOT_VOLCENGINE_KEY' },
       ],
     })
     expect(summary.audio).toMatchObject({ available: false, reason: '没有配置任何音频来源', auto: [] })
@@ -104,6 +104,90 @@ describe('createCapabilities(缺密钥 = 明确不可用)', () => {
     expect(selected.reason).toContain('不认识的 MOTIONSHOT_TTS_PROVIDER:acme')
     expect(capabilitySummary(unknown).tts.available).toBe(false)
     expect(capabilitySummary(unknown).tts.reason).toBe(selected.reason)
+  })
+})
+
+describe('TTS 多入口(同一协议可以挂多份)', () => {
+  it('另起的入口:TYPE + KEY + 地址 → 与内置入口并存,各自用自己的参数', async () => {
+    const calls: Array<{ url: string; auth?: string }> = []
+    const capabilities = createCapabilities({
+      env: {
+        // 旧写法:内置的 MiniMax 入口(国际站缺省)
+        MOTIONSHOT_MINIMAX_KEY: 'intl',
+        // 新写法:同一个协议再挂一个国内站入口
+        MOTIONSHOT_TTS_PROVIDER_MINIMAXCN_TYPE: 'minimax',
+        MOTIONSHOT_TTS_PROVIDER_MINIMAXCN_KEY: 'cn',
+        MOTIONSHOT_TTS_PROVIDER_MINIMAXCN_BASE_URL: 'https://api.minimax.cn/v1',
+        MOTIONSHOT_TTS_PROVIDER_MINIMAXCN_VOICE: 'female-tianmei',
+        MOTIONSHOT_TTS_PROVIDER_MINIMAXCN_LABEL: 'MiniMax 国内',
+        MOTIONSHOT_TTS_PROVIDER: 'minimaxcn',
+      },
+      fetchImpl: (async (input: string | URL | Request, init?: RequestInit) => {
+        calls.push({ url: String(input), auth: (init?.headers as Record<string, string> | undefined)?.Authorization })
+        return jsonResponse({ data: { audio: '494433', status: 2 }, base_resp: { status_code: 0 } })
+      }) as typeof globalThis.fetch,
+    })
+
+    expect(capabilities.tts.default).toBe('minimaxcn')
+    const cn = requireTts(capabilities, 'minimaxcn')
+    expect(cn.provider).toBe('minimaxcn')
+    // provider 是入口 id,protocol 才是适配器
+    expect(cn.protocol).toBe('minimax')
+    await cn.synthesize({ text: '你好' })
+    expect(calls[0]).toMatchObject({ url: 'https://api.minimax.cn/v1/t2a_v2', auth: 'Bearer cn' })
+
+    const intl = requireTts(capabilities, 'minimax')
+    expect(intl.provider).toBe('minimax')
+    await intl.synthesize({ text: '你好' })
+    expect(calls[1]).toMatchObject({ url: 'https://api.minimax.io/v1/t2a_v2', auth: 'Bearer intl' })
+
+    const summary = capabilitySummary(capabilities)
+    expect(summary.tts.providers.find((item) => item.id === 'minimaxcn')).toMatchObject({ label: 'MiniMax 国内', protocol: 'minimax', available: true })
+    expect(summary.tts.providers.find((item) => item.id === 'minimax')).toMatchObject({ available: true, protocol: 'minimax' })
+  })
+
+  it('音色列表按入口 id 打标,不是协议名', async () => {
+    const capabilities = createCapabilities({
+      env: {
+        MOTIONSHOT_TTS_PROVIDER_MINIMAXCN_TYPE: 'minimax',
+        MOTIONSHOT_TTS_PROVIDER_MINIMAXCN_KEY: 'cn',
+      },
+      fetchImpl: (async () => jsonResponse({
+        system_voice: [{ voice_id: 'female-tianmei', voice_name: '甜美女性音色' }],
+        base_resp: { status_code: 0, status_msg: 'success' },
+      })) as typeof globalThis.fetch,
+    })
+    const voices = await requireTts(capabilities, 'minimaxcn').voices()
+    expect(voices[0]).toMatchObject({ id: 'female-tianmei', provider: 'minimaxcn' })
+  })
+
+  it('通用键只给默认入口:另一份没自己的密钥就是不可用,不会被通用键顶替', () => {
+    const capabilities = createCapabilities({
+      env: {
+        MOTIONSHOT_TTS_PROVIDER: 'myopenai',
+        MOTIONSHOT_TTS_KEY: 'generic',
+        MOTIONSHOT_TTS_BASE_URL: 'https://generic.example/v1',
+        MOTIONSHOT_TTS_PROVIDER_MYOPENAI_TYPE: 'openai',
+        MOTIONSHOT_TTS_PROVIDER_OTHER_TYPE: 'openai',
+        MOTIONSHOT_TTS_PROVIDER_OTHER_BASE_URL: 'https://other.example/v1',
+      },
+    })
+    // 默认入口吃通用密钥
+    expect(requireTts(capabilities, 'myopenai').protocol).toBe('openai')
+    // 别的入口不吃:说清缺哪个键
+    const other = selectTts(capabilities.tts, 'other')
+    if (other.available) throw new Error('expected unavailable')
+    expect(other.reason).toContain('MOTIONSHOT_TTS_PROVIDER_OTHER_KEY')
+  })
+
+  it('另起入口缺 TYPE、TYPE 写错,都明确说缺什么', () => {
+    const noType = selectTts(createCapabilities({ env: { MOTIONSHOT_TTS_PROVIDER_PHONE_KEY: 'k' } }).tts, 'phone')
+    if (noType.available) throw new Error('expected unavailable')
+    expect(noType.reason).toContain('缺少 MOTIONSHOT_TTS_PROVIDER_PHONE_TYPE')
+
+    const wrongType = selectTts(createCapabilities({ env: { MOTIONSHOT_TTS_PROVIDER_X_TYPE: 'acme' } }).tts, 'x')
+    if (wrongType.available) throw new Error('expected unavailable')
+    expect(wrongType.reason).toContain('不认识的 MOTIONSHOT_TTS_PROVIDER_X_TYPE:acme')
   })
 })
 

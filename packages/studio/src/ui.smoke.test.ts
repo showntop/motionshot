@@ -100,4 +100,35 @@ describe.skipIf(!enabled)('工作台 UI 冒烟', () => {
     await page.waitForSelector('#msgs .m-user', { state: 'detached', timeout: 10_000 })
     expect(pageErrors).toEqual([])
   }, 60_000)
+
+  it('模型请求失败:错误作为一条消息留在对话里,刷新后还在', async () => {
+    root = mkdtempSync(join(tmpdir(), 'motionshot-ui-'))
+    studio = await startStudioServer({
+      rootDir: root,
+      port: 0,
+      capabilities: createCapabilities({ env: {}, fetchImpl }),
+      // 没有可回的响应:第一请求就抛错,走的是这一轮真出事时的那条路
+      llm: new ScriptedLLM([]),
+    })
+    browser = await chromium.launch({ headless: true, executablePath: executablePath! })
+    const page = await browser.newPage()
+    const pageErrors: string[] = []
+    page.on('pageerror', (error) => pageErrors.push(error.message))
+
+    const library = page.waitForResponse((response) => response.url().includes('/api/library') && response.ok())
+    await page.goto(studio.url, { waitUntil: 'domcontentloaded' })
+    await library
+    await page.fill('#homeAsk', '做一支关于猫的短片')
+    await page.click('#homeSend')
+    // 停下之后不能只剩一句「停止了」:错因要作为对话里的一条留下来
+    await page.waitForSelector('#msgs .m-error .errbox', { timeout: 20_000 })
+    expect(await page.textContent('#msgs .m-error')).toContain('响应已耗尽')
+
+    // 刷新:这一轮的分片里存着错因,重新打开也看得到;只一条,不重复
+    await page.reload({ waitUntil: 'domcontentloaded' })
+    await page.waitForSelector('#msgs .m-error .errbox', { timeout: 20_000 })
+    expect(await page.textContent('#msgs .m-error')).toContain('响应已耗尽')
+    expect(await page.locator('#msgs .m-error').count()).toBe(1)
+    expect(pageErrors).toEqual([])
+  }, 60_000)
 })

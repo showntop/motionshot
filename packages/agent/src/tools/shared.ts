@@ -60,6 +60,12 @@ export interface ToolRun {
   film?: string
 }
 
+/**
+ * 写路径白名单:并行写镜头的写手只能写自己那几个镜头页。
+ * 传入片子内相对路径,返回 null 表示可以写,返回一句话就是拒绝的理由(原样回给模型)。
+ */
+export type WriteGuard = (rel: string) => string | null
+
 export interface ToolContext {
   workspace: FilmWorkspace
   /** 这一轮在讨论哪一层:工作区层(聊共同约束、开新片子)还是某部片子;缺省是片子 */
@@ -71,6 +77,8 @@ export interface ToolContext {
   signal?: AbortSignal
   /** 审片用:换一个干净上下文看片时需要的模型 */
   llm?: LLM
+  /** 写路径白名单:给了就只放行它允许的路径(并行写镜头的写手只写自己那几页) */
+  writeGuard?: WriteGuard
 }
 
 export interface ToolDefinition {
@@ -582,7 +590,7 @@ export interface QualityProfile {
 
 /**
  * 步数不分档:长片 50 多镜,光是每镜写页面加配旁白就上百步,分档只会让它半途断掉、等人打一句「继续」。
- * 失控靠别的机制防:托管时反复申请同一个批准有上限,片子不合规有 maxFixRounds,按章推进有 MOTIONSHOT_BUDGET。
+ * 失控靠别的机制防:托管时反复申请同一个批准有上限,片子不合规有 maxFixRounds,按段推进有 MOTIONSHOT_BUDGET。
  */
 export function qualityProfile(): QualityProfile {
   const premium = /^(?:premium|high|精品)$/i.test((process.env.MOTIONSHOT_QUALITY ?? '').trim())

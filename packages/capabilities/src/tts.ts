@@ -115,6 +115,7 @@ export function createOpenAITts(options: OpenAITtsOptions): TtsCapability {
   return {
     available: true,
     provider: 'openai',
+    protocol: 'openai',
 
     async voices(): Promise<TtsVoice[]> {
       return [{ id: defaultVoice, name: defaultVoice, provider: 'openai', words: 'none' }]
@@ -225,6 +226,7 @@ export function createMiniMaxTts(options: MiniMaxTtsOptions): TtsCapability {
   return {
     available: true,
     provider: 'minimax',
+    protocol: 'minimax',
 
     async voices(): Promise<TtsVoice[]> {
       if (cachedVoices && Date.now() - cachedVoices.at < 10 * 60_000) return cachedVoices.voices
@@ -355,6 +357,7 @@ export function createMiMoTts(options: MiMoTtsOptions): TtsCapability {
   return {
     available: true,
     provider: 'mimo',
+    protocol: 'mimo',
 
     async voices(): Promise<TtsVoice[]> {
       return MIMO_VOICES
@@ -456,6 +459,7 @@ export function createElevenLabsTts(options: ElevenLabsTtsOptions): TtsCapabilit
   return {
     available: true,
     provider: 'elevenlabs',
+    protocol: 'elevenlabs',
 
     async voices(): Promise<TtsVoice[]> {
       const response = await fetchImpl(`${baseUrl}/voices`, {
@@ -553,6 +557,7 @@ export function createVolcengineTts(options: VolcengineTtsOptions): TtsCapabilit
   return {
     available: true,
     provider: 'volcengine',
+    protocol: 'volcengine',
 
     async voices(): Promise<TtsVoice[]> {
       return VOLCENGINE_VOICES
@@ -693,6 +698,7 @@ export function createEdgeTts(options: EdgeTtsOptions = {}): TtsCapability {
   return {
     available: true,
     provider: 'edge',
+    protocol: 'edge',
 
     async voices(): Promise<TtsVoice[]> {
       return EDGE_VOICES

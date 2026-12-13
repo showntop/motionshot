@@ -114,6 +114,9 @@ export function llmFromProviders(env: Record<string, string | undefined> = proce
   const resolved = resolveLLMProvider(env)
   if (!resolved) return null
   const timeout = Number(env.MOTIONSHOT_LLM_TIMEOUT_MS)
+  const firstByte = Number(env.MOTIONSHOT_LLM_FIRST_BYTE_TIMEOUT_MS)
+  const idle = Number(env.MOTIONSHOT_LLM_IDLE_TIMEOUT_MS)
+  const continuations = Number(env.MOTIONSHOT_LLM_MAX_CONTINUATIONS)
   const retries = Number(env.MOTIONSHOT_LLM_RETRIES)
   const promptCache = trim(env.MOTIONSHOT_LLM_PROMPT_CACHE).toLowerCase()
   // 思考强度只认这五档;写错时宁可不发,由网关定缺省,别拿 400 换一句配置
@@ -124,6 +127,9 @@ export function llmFromProviders(env: Record<string, string | undefined> = proce
     model: resolved.model,
     baseUrl: providerBaseUrl(resolved.provider),
     ...(Number.isFinite(timeout) && timeout > 0 ? { timeoutMs: timeout } : {}),
+    ...(Number.isFinite(firstByte) && firstByte > 0 ? { firstByteTimeoutMs: firstByte } : {}),
+    ...(Number.isFinite(idle) && idle > 0 ? { idleTimeoutMs: idle } : {}),
+    ...(Number.isFinite(continuations) && continuations >= 0 ? { maxContinuations: Math.floor(continuations) } : {}),
     ...(Number.isFinite(retries) && retries >= 0 ? { retries: Math.floor(retries) } : {}),
     ...(reasoningEffort ? { reasoningEffort } : {}),
     ...(promptCache === 'anthropic' ? { promptCache: 'anthropic' as const } : {}),

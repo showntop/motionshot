@@ -8,5 +8,5 @@
   "platform": "横屏 16:9",
   "style": "蓝图层",
   "say": "做一支 10 分钟横屏产品演示,按顺序演示一个做片工具的六个功能:新建项目、写策划、出静帧、逐镜制作、渲染成片、导出字幕。每个功能一段,段首有标题,全程有旁白和字幕。",
-  "expect": { "seconds": 600, "orientation": "landscape", "voice": true, "music": true, "chapters": true }
+  "expect": { "seconds": 600, "orientation": "landscape", "voice": true, "music": true, "parts": true }
 }

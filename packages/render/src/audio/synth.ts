@@ -3,7 +3,7 @@
 import { SAMPLE_RATE, TWO_PI, adsr, decayAt, hashSeed, midiToHz, noiseSource, onePole, softClip, wavFromStereo } from './wav.js'
 import type { Note, Score, Section } from './score.js'
 
-/** 单段配乐的上限:更长的按章生成(每章 2–5 分钟),不然内存与耗时都吃不住 */
+/** 单段配乐的上限:更长的按制作段落生成(每段 2–5 分钟),不然内存与耗时都吃不住 */
 export const MUSIC_MAX_SECONDS = 600
 
 export type Add = (index: number, value: number, pan: number) => void
@@ -165,7 +165,7 @@ function reverb(left: Float32Array, right: Float32Array, mix: number): void {
 
 /** 按乐谱合成一段立体声 WAV */
 export function renderSynth(score: Score): Uint8Array {
-  if (score.seconds > MUSIC_MAX_SECONDS) throw new Error(`一段配乐最多 ${MUSIC_MAX_SECONDS} 秒:更长的片子按章生成配乐`)
+  if (score.seconds > MUSIC_MAX_SECONDS) throw new Error(`一段配乐最多 ${MUSIC_MAX_SECONDS} 秒:更长的片子按制作段落生成配乐`)
   const length = Math.round(score.seconds * SAMPLE_RATE)
   const left = new Float32Array(length)
   const right = new Float32Array(length)

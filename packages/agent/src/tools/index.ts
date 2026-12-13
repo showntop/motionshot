@@ -2,13 +2,13 @@
 // 失败返回 ok:false 加可读 error(校验失败给 issues),由模型自己修,不抛异常。
 // agent 只能"申请"门禁,不能"批准":批准只能来自用户(agent.ts 在用户答复后才写检查点)。
 import { assetTools } from './assets.js'
-import { chapterTools } from './chapters.js'
 import { checkTools } from './checks.js'
 import { filmTools } from './film.js'
 import { fontTools } from './fonts.js'
 import { libTools } from './libs.js'
 import { mixTools } from './mix.js'
 import { memoryTools } from './memory.js'
+import { partTools } from './parts.js'
 import { recallTools } from './recall.js'
 import { referenceTools } from './references.js'
 import { researchTools } from './research.js'
@@ -21,7 +21,7 @@ import { fail, invalidArgs, validateArgs, type ToolContext, type ToolDefinition,
 export * from './shared.js'
 export { workspaceScopeTools }
 
-const TOOLS: ToolDefinition[] = [...workspaceTools, ...referenceTools, ...videoTools, ...researchTools, ...memoryTools, ...recallTools, ...assetTools, ...filmTools, ...mixTools, ...checkTools, ...subtitleTools, ...libTools, ...fontTools, ...chapterTools, ...voiceTools, createFilmTool, updateFilmTool]
+const TOOLS: ToolDefinition[] = [...workspaceTools, ...referenceTools, ...videoTools, ...researchTools, ...memoryTools, ...recallTools, ...assetTools, ...filmTools, ...mixTools, ...checkTools, ...subtitleTools, ...libTools, ...fontTools, ...partTools, ...voiceTools, createFilmTool, updateFilmTool]
 
 // 这里没有"撤销"工具:撤销只属于用户(工作台与命令行),agent 的循环里没有回头路,也就不会拿它绕过门禁。
 
@@ -31,6 +31,21 @@ export const toolDefinitionsOf = (tools: ToolDefinition[] = TOOLS): Array<{ type
 export const toolDefinitions = toolDefinitionsOf()
 
 export const toolNames = TOOLS.map((tool) => tool.name)
+
+/**
+ * 并行写镜头的写手只给这几个工具:写自己那几页、读片子里的文件与参考、出静帧自己看。
+ * 剪辑单、旁白、配乐、素材、门禁、渲染成片与体检都不给:那些是全片共用的,几个写手同时动会互相踩,
+ * 由主对话在写手收工之后统一做。
+ */
+const SHOT_WORKER_TOOL_NAMES = ['write_file', 'read_file', 'list_files', 'render_stills', 'recall', 'list_references', 'read_reference', 'get_workspace'] as const
+
+export const shotWorkerTools = (): ToolDefinition[] => {
+  const wanted = new Set<string>(SHOT_WORKER_TOOL_NAMES)
+  const tools = TOOLS.filter((tool) => wanted.has(tool.name))
+  // 少给一个就是配置错了:写手没有 write_file 什么都做不了,少了 render_stills 就只能盲写
+  if (tools.length !== SHOT_WORKER_TOOL_NAMES.length) throw new Error(`写手的工具清单对不上:${SHOT_WORKER_TOOL_NAMES.filter((name) => !tools.some((tool) => tool.name === name)).join('、')}`)
+  return tools
+}
 
 /**
  * 这批工具里哪些是只读的(读文件、查清单、算一算)。

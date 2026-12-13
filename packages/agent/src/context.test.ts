@@ -44,7 +44,7 @@ describe('短记忆', () => {
   it('追加术语、风格锚、手法和承诺;读得回', () => {
     const film = workspace()
     expect(addMemory(film, { kind: 'term', text: '产品名用 Motionshot' })).toMatchObject({ id: 'm1', total: 1 })
-    expect(addMemory(film, { kind: 'technique', text: '字符落位成地平线', chapter: 'ch-01' })).toMatchObject({ id: 'm2' })
+    expect(addMemory(film, { kind: 'technique', text: '字符落位成地平线', part: 'p-01' })).toMatchObject({ id: 'm2' })
     expect(addMemory(film, { kind: 'promise', text: '结尾回扣开场的三个数字' })).toMatchObject({ id: 'm3', status: 'open' })
     expect(addMemory(film, { kind: 'style', text: '暗色底、一束焦点光,全片沿用' })).toMatchObject({ id: 'm4' })
     expect(readMemory(film).entries.map((entry) => entry.text)).toEqual(['产品名用 Motionshot', '字符落位成地平线', '结尾回扣开场的三个数字', '暗色底、一束焦点光,全片沿用'])
@@ -360,15 +360,19 @@ describe('发给模型的上下文', () => {
   it('固定开销计入预算:工具定义与系统提示占掉的位置会让对话更早折叠', () => {
     const film = workspace()
     const fat = 'x'.repeat(2_000)
+    // 对话体量按预算推:没有固定开销时不折叠,扣掉固定开销后越过折叠线——预算改了这条用例照样成立
+    const budgetChars = CONTEXT_BUDGET_TOKENS * currentCharsPerToken()
+    const steps = Math.ceil((budgetChars * 0.45) / (fat.length + 200))
     const messages: LLMMessage[] = [{ role: 'user', content: '做片' }]
-    for (let index = 0; index < 60; index++) {
+    for (let index = 0; index < steps; index++) {
       const id = `call-${index}`
       messages.push({ role: 'assistant', content: null, tool_calls: [{ id, type: 'function', function: { name: 'read_file', arguments: JSON.stringify({ file: `assets/${index}.js` }) } }] })
       messages.push({ role: 'tool', tool_call_id: id, content: JSON.stringify({ ok: true, file: `assets/${index}.js`, total: fat.length, text: fat }) })
     }
     const bare = contextViewWithStats(messages, film, () => undefined, 0)
-    const loaded = contextViewWithStats(messages, film, () => undefined, 400_000)
-    expect(loaded.stats.folded).toBeGreaterThan(bare.stats.folded)
+    const loaded = contextViewWithStats(messages, film, () => undefined, Math.round(budgetChars * 0.4))
+    expect(bare.stats.folded).toBe(0)
+    expect(loaded.stats.folded).toBeGreaterThan(0)
     // 估算的 token 把固定开销也算进去:它才是真正发出去的东西
     expect(loaded.stats.tokens).toBeGreaterThan(bare.stats.tokens)
   })
@@ -393,6 +397,47 @@ describe('发给模型的上下文', () => {
     expect(view.filter((message) => message.role === 'tool').map((message) => message.tool_call_id)).toEqual(['done'])
     // 原始对话不动:视图是派生品
     expect(messages).toHaveLength(4)
+  })
+
+  it('回执被别的消息隔开:视图里把回执提回发起它的 assistant 后面,不然整次请求会被接口拒掉', () => {
+    const film = workspace()
+    // 一步两个调用,靠前的调用产出的图片(一条 user 消息)夹在两条回执中间——旧分片与异常中断都会留下这种顺序
+    const messages: LLMMessage[] = [
+      { role: 'user', content: '做片' },
+      {
+        role: 'assistant',
+        content: null,
+        tool_calls: [
+          { id: 'a', type: 'function', function: { name: 'render_stills', arguments: '{}' } },
+          { id: 'b', type: 'function', function: { name: 'write_file', arguments: '{"file":"shots/one.html","content":"x"}' } },
+        ],
+      },
+      { role: 'tool', tool_call_id: 'a', content: '{"ok":true}' },
+      { role: 'user', content: [{ type: 'text', text: '上一步工具产出的图片' }, { type: 'image_url', image_url: { url: 'data:image/png;base64,AAA' } }] },
+      { role: 'tool', tool_call_id: 'b', content: '{"ok":true}' },
+    ]
+    const view = contextView(messages, film)
+    const assistant = view.findIndex((message) => message.role === 'assistant')
+    expect(view.slice(assistant + 1, assistant + 3).map((message) => message.role)).toEqual(['tool', 'tool'])
+    expect(view.slice(assistant + 1, assistant + 3).map((message) => message.tool_call_id)).toEqual(['a', 'b'])
+    // 图片消息还在,只是排到了这批回执之后
+    expect(view.some((message) => Array.isArray(message.content))).toBe(true)
+    // 原始对话不动:视图是派生品
+    expect(messages.map((message) => message.role)).toEqual(['user', 'assistant', 'tool', 'user', 'tool'])
+  })
+
+  it('同一个调用有两条回执:只认第一条,多余的丢掉', () => {
+    const film = workspace()
+    const messages: LLMMessage[] = [
+      { role: 'user', content: '做片' },
+      { role: 'assistant', content: null, tool_calls: [{ id: 'a', type: 'function', function: { name: 'read_file', arguments: '{"file":"a.js"}' } }] },
+      { role: 'tool', tool_call_id: 'a', content: '{"ok":true,"first":true}' },
+      { role: 'tool', tool_call_id: 'a', content: '{"ok":true,"second":true}' },
+    ]
+    const view = contextView(messages, film)
+    const receipts = view.filter((message) => message.role === 'tool')
+    expect(receipts).toHaveLength(1)
+    expect(String(receipts[0]!.content)).toContain('first')
   })
 })
 

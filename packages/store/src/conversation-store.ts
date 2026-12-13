@@ -6,7 +6,7 @@ import { stamp } from './stamp.js'
 import type { ConversationOwner, ConversationStore } from './store.js'
 import type { ConversationRow, ConversationUsage } from './types.js'
 
-const CONVERSATION_COLUMNS = `id, film_id AS "filmId", workspace_id AS "workspaceId", round, status, model, requests, prompt_tokens AS "promptTokens", completion_tokens AS "completionTokens", cached_tokens AS "cachedTokens", elapsed_ms AS "elapsedMs", started_at AS "startedAt", committed_at AS "committedAt", voided_at AS "voidedAt"`
+const CONVERSATION_COLUMNS = `id, film_id AS "filmId", workspace_id AS "workspaceId", round, status, model, agent_key AS "agentKey", batch_id AS "batchId", requests, prompt_tokens AS "promptTokens", completion_tokens AS "completionTokens", cached_tokens AS "cachedTokens", elapsed_ms AS "elapsedMs", started_at AS "startedAt", committed_at AS "committedAt", voided_at AS "voidedAt"`
 
 const ownerColumns = (owner: ConversationOwner): { filmId: string | null; workspaceId: string | null; where: string; value: string } =>
   'filmId' in owner
@@ -39,13 +39,15 @@ export function conversationStore(driver: SqlDriver): ConversationStore {
       const startedAt = stamp()
       // 编号接在最后一轮后面:撤销掉的轮次不复用编号,分片文件与库里的行一一对应
       const last = driver.get<{ round: number | null }>(`SELECT MAX(round) AS round FROM conversation WHERE ${where}`, [value])?.round ?? 0
-      driver.run('INSERT INTO conversation (id, film_id, workspace_id, round, status, model, started_at) VALUES (?, ?, ?, ?, ?, ?, ?)', [
+      driver.run('INSERT INTO conversation (id, film_id, workspace_id, round, status, model, agent_key, batch_id, started_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)', [
         id,
         filmId,
         workspaceId,
         last + 1,
         'running',
         input.model ?? null,
+        input.agentKey ?? 'main',
+        input.batchId ?? null,
         startedAt,
       ])
       return byId(id)

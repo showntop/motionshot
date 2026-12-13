@@ -173,4 +173,13 @@ export const MIGRATIONS: readonly Migration[] = [
       `ALTER TABLE film ADD COLUMN render_failed ${dialect.jsonType}`,
     ],
   },
+  {
+    version: 5,
+    note: '对话行记下是谁开的(agent_key)与属于哪一批并行轮次(batch_id):并行写镜头时每个写手各开一轮,撤销按批一起撤',
+    statements: () => [
+      // 存量的轮次都是主对话开的:补 'main'
+      "ALTER TABLE conversation ADD COLUMN agent_key TEXT NOT NULL DEFAULT 'main'",
+      'ALTER TABLE conversation ADD COLUMN batch_id TEXT',
+    ],
+  },
 ]

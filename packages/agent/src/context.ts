@@ -11,9 +11,12 @@ import { gateStatus } from './prompt.js'
 export const MEMORY_TEXT_LIMIT = 80
 /**
  * 发给模型的输入总预算(token)。含系统提示、工具定义、对话与状态索引。
- * film-7 实测峰值 50189 token、合计 237 万;1M 窗口的模型只用到 5%,而 Anthropic compaction 默认 15 万触发。
+ * 这是质量/成本预算,不是从模型窗口倒推的硬约束:折叠线 = 预算 × FOLD_AT_RATIO = 21 万。
+ * 取 35 万的依据:MiniMax-M4 窗口 100 万,长上下文实测有效窗口约在标称的 50–65%、生产建议不超过 1/3;
+ * 35 万落在 1/3 附近,再往上每步都要整份重发,单步首字节与输出都会更慢。
+ * film-7 实测峰值 50189 token、合计 237 万;1M 窗口的模型只用到 5%。
  */
-export const CONTEXT_BUDGET_TOKENS = 200_000
+export const CONTEXT_BUDGET_TOKENS = 350_000
 /** 预算用到多少比例就开始折叠更早的回执:不等撞满,撞满再裁容易把目标裁掉 */
 export const FOLD_AT_RATIO = 0.6
 /**
@@ -84,7 +87,7 @@ export interface MemoryEntry {
   id: string
   kind: MemoryKind
   text: string
-  chapter?: string
+  part?: string
   /** 只有 promise 用:open 还没做,kept 已经兑现 */
   status?: 'open' | 'kept'
   /** 这条取代了哪一条旧记忆 */
@@ -134,13 +137,13 @@ export function readMemory(workspace: FilmWorkspace, filter: { kind?: string; qu
   let entries = load(workspace)
   if (filter.kind) entries = entries.filter((entry) => entry.kind === filter.kind)
   const query = filter.query?.trim().toLowerCase()
-  if (query) entries = entries.filter((entry) => `${entry.text} ${entry.chapter ?? ''}`.toLowerCase().includes(query))
+  if (query) entries = entries.filter((entry) => `${entry.text} ${entry.part ?? ''}`.toLowerCase().includes(query))
   return { entries }
 }
 
 export function addMemory(
   workspace: FilmWorkspace,
-  input: { kind?: string; text?: string; chapter?: string; status?: string; supersedes?: string; id?: string },
+  input: { kind?: string; text?: string; part?: string; status?: string; supersedes?: string; id?: string },
 ): { id: string; total: number; updated?: boolean; status?: 'open' | 'kept'; supersedes?: string } | { error: string } {
   const entries = load(workspace)
   const id = input.id?.trim()
@@ -167,7 +170,7 @@ export function addMemory(
     id: nextId(entries),
     kind,
     text,
-    ...(input.chapter?.trim() ? { chapter: input.chapter.trim() } : {}),
+    ...(input.part?.trim() ? { part: input.part.trim() } : {}),
     ...(kind === 'promise' ? { status: 'open' as const } : {}),
     ...(supersedes ? { supersedes } : {}),
     at: new Date().toISOString(),
@@ -517,15 +520,46 @@ function fold(messages: LLMMessage[], seqOf: SeqOf, keepFrom: number): { message
   return { messages: out, folded }
 }
 
+/**
+ * 工具回执必须紧跟在发起它的那条 assistant 消息之后,中间不能夹别的消息:
+ * 模型接口见到「调用 → 别的消息 → 回执」会把整次请求拒掉(tool call result does not follow tool call)。
+ * 图片消息、注入的提醒都可能落在一步的调用与回执之间(旧分片、异常中断留下的对话都是这样),
+ * 这里把回执提到它那条 assistant 后面,其余消息保持原来的相对顺序;同一个调用只认第一条回执。
+ */
+export function alignToolResults(messages: LLMMessage[]): LLMMessage[] {
+  const out: LLMMessage[] = []
+  const taken = new Set<number>()
+  const answered = new Set<string>()
+  for (let index = 0; index < messages.length; index++) {
+    if (taken.has(index)) continue
+    const message = messages[index]!
+    out.push(message)
+    if (message.role !== 'assistant' || !message.tool_calls?.length) continue
+    const ids = new Set(message.tool_calls.map((call) => call.id))
+    for (let next = index + 1; next < messages.length; next++) {
+      if (taken.has(next)) continue
+      const candidate = messages[next]!
+      if (candidate.role !== 'tool' || candidate.tool_call_id === undefined || !ids.has(candidate.tool_call_id)) continue
+      taken.add(next)
+      if (answered.has(candidate.tool_call_id)) continue
+      answered.add(candidate.tool_call_id)
+      out.push(candidate)
+    }
+  }
+  return out
+}
+
 /** 丢掉中间的消息后,工具调用与结果必须成对:没有结果的调用摘掉,没有调用的结果丢掉 */
 function repair(view: LLMMessage[]): LLMMessage[] {
+  // 先把回执对齐到发起它的 assistant 后面,再配对:夹在中间的消息会让整次请求被接口拒掉
+  const aligned = alignToolResults(view)
   const called = new Set<string>()
   const answered = new Set<string>()
-  for (const message of view) {
+  for (const message of aligned) {
     if (message.role === 'assistant') for (const call of message.tool_calls ?? []) called.add(call.id)
     if (message.role === 'tool' && message.tool_call_id) answered.add(message.tool_call_id)
   }
-  return view.flatMap((message) => {
+  return aligned.flatMap((message) => {
     if (message.role === 'tool' && message.tool_call_id && !called.has(message.tool_call_id)) return []
     if (message.role === 'assistant' && message.tool_calls?.length) {
       const kept = message.tool_calls.filter((call) => answered.has(call.id))
@@ -735,7 +769,8 @@ export function projectForModel(name: string, result: unknown, images: string[])
     return {
       content: JSON.stringify({
         ...rest,
-        ...(stats ? { film: { clips: stats.clips, seconds: stats.seconds, issues: issues.length } } : {}),
+        // 工具现在只回剪辑单摘要(没有 tracks 数组):原样带上;还带整份剪辑单的旧回执照旧算成统计
+        ...(stats ? { film: { clips: stats.clips, seconds: stats.seconds, issues: issues.length } } : body.film ? { film: body.film } : {}),
         ...(issues.length > 0 ? { issues: issues.slice(0, 8) } : {}),
         // 文件名要留:没有清单就只能靠猜路径。全文用 list_files 查
         files: files.slice(0, MAX_LISTED_FILES),

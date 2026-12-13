@@ -40,6 +40,16 @@ describe('分片:一轮一个文件', () => {
     expect(maxSeq(home)).toBe(2)
   })
 
+  it('同一部片子的两个追加器共用一个序号:并行轮次不撞号(recall 按 seq 取原文)', () => {
+    writeShard(1, [line(7, 'user', { text: '第一句' })])
+    const first = new ConversationShard(home)
+    const second = new ConversationShard(home)
+    expect(first.append(2, { type: 'user', payload: { text: '写手甲' } }).seq).toBe(8)
+    expect(second.append(3, { type: 'user', payload: { text: '写手乙' } }).seq).toBe(9)
+    expect(first.append(2, { type: 'done', payload: {} }).seq).toBe(10)
+    expect(maxSeq(home)).toBe(10)
+  })
+
   it('写了一半的最后一行跳过:不让坏行毁掉前面全部记录', () => {
     writeShard(1, [line(1, 'user', { text: '做一支片' }), '{"v":1,"seq":2,"at":"2026'])
     expect(readShard(home, 1).map((event) => event.seq)).toEqual([1])
@@ -177,6 +187,28 @@ describe('rebuild:从事件重建模型侧的对话', () => {
     const restored = rebuild(readRounds(home, [1]))
     expect(restored.pending?.id).toBe('q')
     expect(restored.messages.filter((message) => message.role === 'tool')).toHaveLength(0)
+  })
+
+  it('旧分片里图片事件夹在回执中间:重建时把回执提回调用后面,恢复出来的对话能直接发给模型', () => {
+    writeShard(1, [
+      line(1, 'user', { text: '做一支片' }),
+      line(2, 'response', {
+        content: null,
+        toolCalls: [
+          { id: 'c0', type: 'function', function: { name: 'render_stills', arguments: '{}' } },
+          { id: 'c1', type: 'function', function: { name: 'write_file', arguments: '{}' } },
+        ],
+      }),
+      line(3, 'tool', { toolCallId: 'c0', name: 'render_stills', ok: true, result: '{"ok":true}', images: ['/tmp/a.png'] }),
+      line(4, 'images', { step: 0, paths: ['/tmp/a.png'] }),
+      line(5, 'tool', { toolCallId: 'c1', name: 'write_file', ok: true, result: '{"ok":true}' }),
+    ])
+    const restored = rebuild(readRounds(home, [1]))
+    const assistant = restored.messages.findIndex((message) => message.role === 'assistant')
+    expect(restored.messages.slice(assistant + 1, assistant + 3).map((message) => message.role)).toEqual(['tool', 'tool'])
+    expect(restored.messages.slice(assistant + 1, assistant + 3).map((message) => message.tool_call_id)).toEqual(['c0', 'c1'])
+    // 图片消息还在,只是排到了这批回执之后
+    expect(restored.messages.some((message) => Array.isArray(message.content))).toBe(true)
   })
 
   it('模型请求不参与重建:存下来的压缩视图不会被当成对话', () => {

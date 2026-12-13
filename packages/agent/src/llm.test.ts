@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { createOpenAILLM, ScriptedLLM, toolCall, type LLMUsage } from './llm.js'
+import { createOpenAILLM, ScriptedLLM, toolCall, type LLMProgress, type LLMUsage } from './llm.js'
 import { llmFromEnv } from './agent.js'
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -172,6 +172,22 @@ describe('createOpenAILLM', () => {
     expect(calls).toBe(1)
   })
 
+  it('余额不足(402)不重试,报错里直接说该怎么办', async () => {
+    let calls = 0
+    const llm = createOpenAILLM({
+      apiKey: 'k',
+      model: 'm',
+      retries: 2,
+      retryDelayMs: 0,
+      fetchImpl: (async () => {
+        calls++
+        return new Response('{"error":{"message":"insufficient balance"}}', { status: 402 })
+      }) as typeof globalThis.fetch,
+    })
+    await expect(llm.chat({ messages: [], tools: [] })).rejects.toThrow(/HTTP 402,账户余额不足.*insufficient balance/)
+    expect(calls).toBe(1)
+  })
+
   it('重试用完仍失败:报错里带上重试次数', async () => {
     let calls = 0
     const llm = createOpenAILLM({
@@ -203,6 +219,18 @@ describe('createOpenAILLM', () => {
     })
     await expect(llm.chat({ messages: [], tools: [] })).resolves.toMatchObject({ content: 'ok' })
     expect(calls).toBe(2)
+
+    // fetch 的 "fetch failed" 不够用:底层原因在 cause 里,要带出来
+    const cause = Object.assign(new Error('other side closed'), { code: 'ECONNRESET' })
+    const broken = createOpenAILLM({
+      apiKey: 'k',
+      model: 'm',
+      retries: 0,
+      fetchImpl: (async () => {
+        throw Object.assign(new TypeError('fetch failed'), { cause })
+      }) as typeof globalThis.fetch,
+    })
+    await expect(broken.chat({ messages: [], tools: [] })).rejects.toThrow(/fetch failed:other side closed\(ECONNRESET\)/)
 
     const timed = createOpenAILLM({
       apiKey: 'k',
@@ -266,6 +294,342 @@ describe('createOpenAILLM', () => {
     expect(seen?.aborted).toBe(false)
     controller.abort()
     expect(seen?.aborted).toBe(true)
+  })
+})
+
+describe('流式', () => {
+  const encoder = new TextEncoder()
+  /** 按包发一帧 SSE;[DONE] 默认补上 */
+  const sse = (chunks: unknown[], done = true): Response =>
+    new Response(chunks.map((chunk) => `data: ${typeof chunk === 'string' ? chunk : JSON.stringify(chunk)}\n\n`).join('') + (done ? 'data: [DONE]\n\n' : ''), {
+      status: 200,
+      headers: { 'content-type': 'text/event-stream' },
+    })
+  const delta = (fields: Record<string, unknown>): unknown => ({ choices: [{ index: 0, delta: fields, finish_reason: null }] })
+
+  it('正文与工具调用按增量拼成整条消息;用量从最后一包取', async () => {
+    let body: Record<string, unknown> | undefined
+    const llm = createOpenAILLM({
+      apiKey: 'k',
+      model: 'm',
+      fetchImpl: (async (_input: string | URL | Request, init?: RequestInit) => {
+        body = JSON.parse(String(init?.body)) as Record<string, unknown>
+        return sse([
+          delta({ role: 'assistant', content: '' }),
+          delta({ content: '先看一下' }),
+          delta({ content: '工作区' }),
+          { choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: 'c1', type: 'function', function: { name: 'get_workspace', arguments: '{"a"' } }] } }] },
+          // 两个调用交错着发:按 index 各拼各的,不能串
+          { choices: [{ index: 0, delta: { tool_calls: [{ index: 1, id: 'c2', type: 'function', function: { name: 'read_file', arguments: '{"file"' } }] } }] },
+          { choices: [{ index: 0, delta: { tool_calls: [{ index: 0, function: { arguments: ':1}' } }] } }] },
+          { choices: [{ index: 0, delta: { tool_calls: [{ index: 1, function: { arguments: ':"shots/01.html"}' } }] } }] },
+          { choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] },
+          { choices: [], usage: { prompt_tokens: 100, completion_tokens: 20, total_tokens: 120, prompt_tokens_details: { cached_tokens: 60 } } },
+        ])
+      }) as typeof globalThis.fetch,
+    })
+
+    const message = await llm.chat({ messages: [{ role: 'user', content: 'hi' }], tools: [] })
+
+    expect(body).toMatchObject({ stream: true, stream_options: { include_usage: true } })
+    expect(message).toEqual({
+      role: 'assistant',
+      content: '先看一下工作区',
+      tool_calls: [
+        { id: 'c1', type: 'function', function: { name: 'get_workspace', arguments: '{"a":1}' } },
+        { id: 'c2', type: 'function', function: { name: 'read_file', arguments: '{"file":"shots/01.html"}' } },
+      ],
+    })
+    expect(llm.lastUsage).toEqual({ model: 'm', promptTokens: 100, completionTokens: 20, totalTokens: 120, cachedTokens: 60 })
+  })
+
+  it('网关忽略 stream 直接回整包 JSON:照样能用', async () => {
+    const llm = createOpenAILLM({
+      apiKey: 'k',
+      model: 'm',
+      fetchImpl: (async () => jsonResponse({ choices: [{ message: { content: 'ok' } }], usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } })) as typeof globalThis.fetch,
+    })
+    await expect(llm.chat({ messages: [], tools: [] })).resolves.toMatchObject({ content: 'ok' })
+    expect(llm.lastUsage).toMatchObject({ totalTokens: 2 })
+  })
+
+  it('网关不认 stream_options:去掉后重发,仍然是流式', async () => {
+    let calls = 0
+    const bodies: Array<Record<string, unknown>> = []
+    const llm = createOpenAILLM({
+      apiKey: 'k',
+      model: 'm',
+      retryDelayMs: 0,
+      fetchImpl: (async (_input: string | URL | Request, init?: RequestInit) => {
+        calls++
+        bodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>)
+        if (calls === 1) return new Response('{"error":{"message":"Unrecognized request argument supplied: stream_options"}}', { status: 400 })
+        // 没有 [DONE] 的流也要能收尾
+        return sse([delta({ content: 'ok' })], false)
+      }) as typeof globalThis.fetch,
+    })
+
+    await expect(llm.chat({ messages: [], tools: [] })).resolves.toMatchObject({ content: 'ok' })
+    expect(calls).toBe(2)
+    expect(bodies[0]).toHaveProperty('stream_options')
+    expect(bodies[1]).not.toHaveProperty('stream_options')
+    expect(bodies[1]).toMatchObject({ stream: true })
+  })
+
+  it('流里网关报错:原样带出来,不重发', async () => {
+    let calls = 0
+    const llm = createOpenAILLM({
+      apiKey: 'k',
+      model: 'm',
+      retries: 2,
+      retryDelayMs: 0,
+      fetchImpl: (async () => {
+        calls++
+        return sse([delta({ content: '半段' }), { error: { message: 'overloaded_error' } }])
+      }) as typeof globalThis.fetch,
+    })
+    await expect(llm.chat({ messages: [], tools: [] })).rejects.toThrow(/流式响应报错.*overloaded_error/)
+    expect(calls).toBe(1)
+  })
+
+  it('流到一半断开:重发一次,拿到完整回复', async () => {
+    let calls = 0
+    const broken = (): Response =>
+      new Response(new ReadableStream({
+        start(controller) {
+          controller.enqueue(encoder.encode(`data: ${JSON.stringify(delta({ content: '半段' }))}\n\n`))
+          controller.error(new Error('socket hang up'))
+        },
+      }), { status: 200, headers: { 'content-type': 'text/event-stream' } })
+    const llm = createOpenAILLM({
+      apiKey: 'k',
+      model: 'm',
+      retries: 1,
+      retryDelayMs: 0,
+      fetchImpl: (async () => {
+        calls++
+        return calls === 1 ? broken() : sse([delta({ content: '完整回复' })])
+      }) as typeof globalThis.fetch,
+    })
+    await expect(llm.chat({ messages: [], tools: [] })).resolves.toMatchObject({ content: '完整回复' })
+    expect(calls).toBe(2)
+  })
+
+  it('流一直不收尾:到配置的时间算超时,不重发', async () => {
+    let calls = 0
+    const llm = createOpenAILLM({
+      apiKey: 'k',
+      model: 'm',
+      timeoutMs: 20,
+      retries: 2,
+      retryDelayMs: 0,
+      fetchImpl: (async (_input: string | URL | Request, init?: RequestInit) => {
+        calls++
+        return new Response(new ReadableStream({
+          start(controller) {
+            controller.enqueue(encoder.encode(`data: ${JSON.stringify(delta({ content: '想' }))}\n\n`))
+            init?.signal?.addEventListener('abort', () => controller.error(new DOMException('timeout', 'TimeoutError')))
+          },
+        }), { status: 200, headers: { 'content-type': 'text/event-stream' } })
+      }) as typeof globalThis.fetch,
+    })
+    await expect(llm.chat({ messages: [], tools: [] })).rejects.toThrow(/请求超时\(20ms,到了总时限\)/)
+    expect(calls).toBe(1)
+  })
+
+  it('一直在出字就不算超时:空闲窗口按字节重置,慢生成不被掐', async () => {
+    const llm = createOpenAILLM({
+      apiKey: 'k',
+      model: 'm',
+      timeoutMs: 5_000,
+      idleTimeoutMs: 80,
+      retries: 0,
+      fetchImpl: (async () =>
+        new Response(new ReadableStream({
+          async start(controller) {
+            for (let index = 0; index < 5; index++) {
+              await new Promise((resolve) => setTimeout(resolve, 20))
+              controller.enqueue(encoder.encode(`data: ${JSON.stringify(delta({ content: '字' }))}\n\n`))
+            }
+            controller.enqueue(encoder.encode('data: [DONE]\n\n'))
+            controller.close()
+          },
+        }), { status: 200, headers: { 'content-type': 'text/event-stream' } })) as typeof globalThis.fetch,
+    })
+    await expect(llm.chat({ messages: [], tools: [] })).resolves.toMatchObject({ content: '字字字字字' })
+    expect(llm.lastStream).toMatchObject({ outcome: 'done', continuations: 0 })
+  })
+
+  it('出字后卡住:空闲超时一到就带着已写出的部分续写,内容不丢', async () => {
+    const whole = JSON.stringify({ file: 'shots/01.html', content: 'x'.repeat(400) })
+    const head = whole.slice(0, 260)
+    const rest = whole.slice(260)
+    const bodies: Array<Record<string, unknown>> = []
+    let calls = 0
+    const llm = createOpenAILLM({
+      apiKey: 'k',
+      model: 'm',
+      timeoutMs: 5_000,
+      idleTimeoutMs: 40,
+      retries: 0,
+      fetchImpl: (async (_input: string | URL | Request, init?: RequestInit) => {
+        calls++
+        bodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>)
+        if (calls > 1) return sse([delta({ content: rest })])
+        return new Response(new ReadableStream({
+          start(controller) {
+            controller.enqueue(encoder.encode(`data: ${JSON.stringify({ choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: 'c1', type: 'function', function: { name: 'write_file', arguments: head } }] } }] })}\n\n`))
+            // 之后再没有字节:卡死,只能靠空闲超时收场
+          },
+        }), { status: 200, headers: { 'content-type': 'text/event-stream' } })
+      }) as typeof globalThis.fetch,
+    })
+
+    const message = await llm.chat({ messages: [{ role: 'user', content: '写页面' }], tools: [] })
+
+    expect(calls).toBe(2)
+    expect(JSON.parse(message.tool_calls![0]!.function.arguments)).toEqual({ file: 'shots/01.html', content: 'x'.repeat(400) })
+    // 续写请求带着已经写出的部分,不是从头再来
+    const second = bodies[1]!.messages as Array<Record<string, unknown>>
+    expect(String(second[second.length - 2]!.content)).toContain(head)
+    expect(llm.lastStream).toMatchObject({ outcome: 'interrupted', continuations: 1 })
+  })
+
+  it('调用都写完了、只是连接没收尾:直接用,不重发', async () => {
+    let calls = 0
+    const llm = createOpenAILLM({
+      apiKey: 'k',
+      model: 'm',
+      timeoutMs: 5_000,
+      idleTimeoutMs: 40,
+      retries: 0,
+      fetchImpl: (async () => {
+        calls++
+        return new Response(new ReadableStream({
+          start(controller) {
+            controller.enqueue(encoder.encode(`data: ${JSON.stringify({ choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: 'c1', type: 'function', function: { name: 'write_file', arguments: JSON.stringify({ file: 'a.html', content: 'y'.repeat(300) }) } }] } }] })}\n\n`))
+            // 参数已经完整,后面没有 [DONE] 也没有新字节
+          },
+        }), { status: 200, headers: { 'content-type': 'text/event-stream' } })
+      }) as typeof globalThis.fetch,
+    })
+    const message = await llm.chat({ messages: [], tools: [] })
+    expect(calls).toBe(1)
+    expect(message.tool_calls?.[0]?.function.name).toBe('write_file')
+    expect(llm.lastStream).toMatchObject({ outcome: 'interrupted', continuations: 0 })
+  })
+
+  it('在途进度:先报在等开口,出字后报在写哪个文件、写了多少', async () => {
+    const seen: LLMProgress[] = []
+    const llm = createOpenAILLM({
+      apiKey: 'k',
+      model: 'm',
+      fetchImpl: (async () =>
+        new Response(new ReadableStream({
+          start(controller) {
+            controller.enqueue(encoder.encode(`data: ${JSON.stringify({ choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: 'c1', type: 'function', function: { name: 'write_file', arguments: '{"file":"shots/01.html","content":"' } }] } }] })}\n\n`))
+            controller.enqueue(encoder.encode(`data: ${JSON.stringify({ choices: [{ index: 0, delta: { tool_calls: [{ index: 0, function: { arguments: `${'x'.repeat(80)}"}` } }] } }] })}\n\n`))
+            controller.enqueue(encoder.encode('data: [DONE]\n\n'))
+            controller.close()
+          },
+        }), { status: 200, headers: { 'content-type': 'text/event-stream' } })) as typeof globalThis.fetch,
+    })
+
+    const message = await llm.chat({ messages: [], tools: [], onProgress: (progress) => seen.push(progress) })
+
+    expect(message.tool_calls?.[0]?.function.name).toBe('write_file')
+    // 请求刚发出:一个字节都没有,界面据此说"在等模型开口"
+    expect(seen[0]).toMatchObject({ headers: false, bytes: 0, chars: 0 })
+    expect(seen[0]!.tool).toBeUndefined()
+    // 收到响应头、还没出字
+    expect(seen.some((progress) => progress.headers && progress.bytes === 0)).toBe(true)
+    // 出了字:说清在写哪个文件、已经写了多少
+    const writing = seen.find((progress) => progress.tool)
+    expect(writing?.tool).toEqual({ name: 'write_file', target: 'shots/01.html' })
+    expect(writing?.chars).toBeGreaterThan(0)
+    expect(writing?.bytes).toBeGreaterThan(0)
+  })
+
+  it('思考增量只统计长度:界面能说"在思考",正文里不混进思考', async () => {
+    const seen: LLMProgress[] = []
+    const llm = createOpenAILLM({
+      apiKey: 'k',
+      model: 'm',
+      fetchImpl: (async () =>
+        new Response(new ReadableStream({
+          async start(controller) {
+            // 思考与正文分两段到:中间那一拍界面看到的只有思考
+            controller.enqueue(encoder.encode(`data: ${JSON.stringify(delta({ reasoning_content: '先想一下' }))}\n\n`))
+            await new Promise((resolve) => setTimeout(resolve, 10))
+            controller.enqueue(encoder.encode(`data: ${JSON.stringify(delta({ content: '答案' }))}\n\n`))
+            controller.enqueue(encoder.encode('data: [DONE]\n\n'))
+            controller.close()
+          },
+        }), { status: 200, headers: { 'content-type': 'text/event-stream' } })) as typeof globalThis.fetch,
+    })
+
+    const message = await llm.chat({ messages: [], tools: [], onProgress: (progress) => seen.push(progress) })
+
+    expect(message.content).toBe('答案')
+    // 思考那段:有字节、正文还没开始,进度里只有思考长度
+    expect(seen.some((progress) => progress.thinkingChars === 4 && progress.chars === 0)).toBe(true)
+  })
+
+  it('续写时进度里带上续写次数', async () => {
+    const whole = JSON.stringify({ file: 'a.html', content: 'y'.repeat(400) })
+    const seen: LLMProgress[] = []
+    let calls = 0
+    const llm = createOpenAILLM({
+      apiKey: 'k',
+      model: 'm',
+      timeoutMs: 5_000,
+      idleTimeoutMs: 40,
+      retries: 0,
+      fetchImpl: (async () => {
+        calls++
+        if (calls > 1) return sse([delta({ content: whole.slice(260) })])
+        return new Response(new ReadableStream({
+          start(controller) {
+            controller.enqueue(encoder.encode(`data: ${JSON.stringify({ choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: 'c1', type: 'function', function: { name: 'write_file', arguments: whole.slice(0, 260) } }] } }] })}\n\n`))
+          },
+        }), { status: 200, headers: { 'content-type': 'text/event-stream' } })
+      }) as typeof globalThis.fetch,
+    })
+
+    await llm.chat({ messages: [], tools: [], onProgress: (progress) => seen.push(progress) })
+
+    expect(calls).toBe(2)
+    expect(seen.some((progress) => progress.continuations === 1)).toBe(true)
+  })
+
+  it('续写接不上(模型重写了):整步重发,不把半截参数当合法调用', async () => {
+    const head = JSON.stringify({ file: 'a.html', content: 'z'.repeat(400) }).slice(0, 260)
+    let calls = 0
+    const llm = createOpenAILLM({
+      apiKey: 'k',
+      model: 'm',
+      timeoutMs: 5_000,
+      idleTimeoutMs: 40,
+      retries: 1,
+      retryDelayMs: 0,
+      fetchImpl: (async () => {
+        calls++
+        if (calls === 1) {
+          return new Response(new ReadableStream({
+            start(controller) {
+              controller.enqueue(encoder.encode(`data: ${JSON.stringify({ choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: 'c1', type: 'function', function: { name: 'write_file', arguments: head } }] } }] })}\n\n`))
+            },
+          }), { status: 200, headers: { 'content-type': 'text/event-stream' } })
+        }
+        // 续写回来的不是能接上的 JSON,整步重发一次才拿到完整回复
+        return calls === 2
+          ? sse([delta({ content: '我重新写一遍' })])
+          : sse([{ choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: 'c2', type: 'function', function: { name: 'write_file', arguments: JSON.stringify({ file: 'a.html', content: 'ok' }) } }] } }] }])
+      }) as typeof globalThis.fetch,
+    })
+    const message = await llm.chat({ messages: [], tools: [] })
+    expect(calls).toBe(3)
+    expect(message.tool_calls?.[0]).toMatchObject({ id: 'c2', function: { arguments: JSON.stringify({ file: 'a.html', content: 'ok' }) } })
   })
 })
 

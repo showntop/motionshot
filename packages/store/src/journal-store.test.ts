@@ -134,6 +134,33 @@ describe('记录上的撤销', () => {
     expect(journal.entries(round.id)).toEqual([])
   })
 
+  it('undoRounds:一批轮次一起标成撤销,变更按全局从新到旧取出(同一个文件被几轮改过时必须倒着放回去)', () => {
+    const { driver, film } = setup()
+    const record = filmRecord(driver, film.id)
+    const first = record.beginRound({ agentKey: 'shots:b1:1', batchId: 'b1' })
+    const second = record.beginRound({ agentKey: 'shots:b1:2', batchId: 'b1' })
+    // 两个写手先后改了同一个文件:后写的先回滚,才放得回最初的样子
+    record.recordChange({ conversationId: first.id, path: 'shots/one.html', beforeHash: null, afterHash: 'a1' })
+    record.recordChange({ conversationId: second.id, path: 'shots/one.html', beforeHash: 'a1', afterHash: 'a2' })
+    record.recordChange({ conversationId: second.id, path: 'shots/two.html', beforeHash: null, afterHash: 'b1' })
+
+    const undone = record.undoRounds([first.id, second.id])
+    expect(undone.rounds.map((row) => [row.id, row.status])).toEqual([
+      [first.id, 'voided'],
+      [second.id, 'voided'],
+    ])
+    expect(undone.changes.map((row) => [row.path, row.beforeHash, row.afterHash])).toEqual([
+      ['shots/two.html', null, 'b1'],
+      ['shots/one.html', 'a1', 'a2'],
+      ['shots/one.html', null, 'a1'],
+    ])
+    // 两轮都还欠着回滚:崩在半路下次接着做
+    expect(record.pendingRollbacks()).toEqual([
+      { conversationId: first.id, round: 1 },
+      { conversationId: second.id, round: 2 },
+    ])
+  })
+
   it('abandonRound:标成撤销并作废变更集,文件不回滚', () => {
     const { driver, film } = setup()
     const record = filmRecord(driver, film.id)

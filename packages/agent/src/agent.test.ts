@@ -9,7 +9,8 @@ import { Agent, isApproval } from './agent.js'
 import { plainUserText, readPending, readRounds, readShard, readViews, rebuild } from './conversation.js'
 import { FilmWorkspace } from './film-workspace.js'
 import { LLMTimeoutError, ScriptedLLM, toolCall, type LLM, type LLMMessage, type LLMUsage } from './llm.js'
-import { workspaceScopeTools } from './tools/index.js'
+import { systemPrompt } from './prompt.js'
+import { workspaceScopeTools, type ToolDefinition } from './tools/index.js'
 
 const fetchImpl = (async () => new Response('{}', { status: 200 })) as unknown as typeof fetch
 const final = (text: string): LLMMessage => ({ role: 'assistant', content: text })
@@ -157,6 +158,10 @@ describe('工具循环', () => {
     const lines = shardLines()
     expect(lines.find((event) => event.type === 'request')!.payload).toMatchObject({ step: 0 })
     expect(lines.find((event) => event.type === 'error')!.payload).toMatchObject({ step: 0, message: expect.stringContaining('boom') })
+    // 错误也留一条给人看的:刷新回来知道这一轮为什么停的,不会只剩一句「停止了」
+    const views = readViews(dir, aliveRounds())
+    expect(views.map((item) => item.kind)).toEqual(['user', 'error'])
+    expect(views[1]).toMatchObject({ kind: 'error', message: expect.stringContaining('boom') })
     // 出错也算这一轮收了尾:库里那一行是 committed,不会一直挂在 running
     expect(workspace.record.rounds().at(-1)).toMatchObject({ round: 1, status: 'committed' })
   })
@@ -173,7 +178,7 @@ describe('工具循环', () => {
     expect((await again.answer('暖色')).status).toBe('done')
   })
 
-  it('get_workspace 进对话的是摘要,分片里留着整份剪辑单', async () => {
+  it('get_workspace 进对话的是摘要,分片里也不再留整份剪辑单', async () => {
     const loop = agent([
       { role: 'assistant', content: null, tool_calls: [toolCall('b', 'get_workspace', {})] },
       final('完成'),
@@ -181,9 +186,10 @@ describe('工具循环', () => {
     await loop.send('做一个短片')
     const tool = loop.history.find((message) => message.role === 'tool')
     expect(String(tool?.content)).not.toContain('"tracks"')
-    expect(JSON.parse(String(tool?.content)).film).toMatchObject({ clips: 0, issues: 0 })
+    expect(JSON.parse(String(tool?.content)).film).toMatchObject({ clips: 0 })
+    // 工具自己就只回摘要:分片里的原文也没有整份剪辑单,recall 取回它不会带出 2.6 万字符
     const recorded = shardLines().find((event) => event.payload.name === 'get_workspace')!
-    expect(String(recorded.payload.full)).toContain('"tracks"')
+    expect(String(recorded.payload.full)).not.toContain('"tracks"')
     expect(String(recorded.payload.result)).not.toContain('"tracks"')
   })
 
@@ -205,7 +211,7 @@ describe('工具循环', () => {
     expect(events.map((event) => (event as { type: string }).type)).toEqual(['thinking', 'tool_start', 'tool', 'tool_start', 'tool', 'thinking', 'usage', 'done'])
     expect(workspace.decisions()).toHaveLength(2)
     // 第一次制作的那一轮也可以撤销:库里那一轮标成撤销,对话回到开工前的空片子
-    expect(workspace.undoLastRound()).toEqual({ round: 1, restored: 0, kept: [] })
+    expect(workspace.undoLastRound()).toEqual({ round: 1, rounds: [1], restored: 0, kept: [] })
     loop.reload()
     expect(loop.history).toEqual([])
   })
@@ -216,7 +222,7 @@ describe('工具循环', () => {
     const outcome = await loop.send('做一个短片')
     expect(outcome.status).toBe('max_steps')
     expect(existsSync(join(dir, 'shots/one.html'))).toBe(true)
-    expect(workspace.undoLastRound()).toEqual({ round: 1, restored: 1, kept: [] })
+    expect(workspace.undoLastRound()).toEqual({ round: 1, rounds: [1], restored: 1, kept: [] })
     expect(existsSync(join(dir, 'shots/one.html'))).toBe(false)
     expect(workspace.undoLastRound()).toBeNull()
   })
@@ -660,7 +666,7 @@ describe('轮次:库里的行是状态的权威', () => {
       [2, 'committed'],
     ])
     // 撤销最后一轮:库里那一行标成撤销,分片文件不动;对话按库里的行重读
-    expect(workspace.undoLastRound()).toEqual({ round: 2, restored: 0, kept: [] })
+    expect(workspace.undoLastRound()).toEqual({ round: 2, rounds: [2], restored: 0, kept: [] })
     loop.reload()
     expect(workspace.record.rounds().map((row) => row.status)).toEqual(['committed', 'voided'])
     expect(existsSync(join(dir, '.state/conversation/0002.jsonl'))).toBe(true)
@@ -689,6 +695,54 @@ describe('轮次:库里的行是状态的权威', () => {
     // 分片留着:撤销只改状态,内容不去碰它
     expect(existsSync(join(dir, '.state/conversation/0001.jsonl'))).toBe(true)
     expect(existsSync(join(dir, '.state/conversation/0002.jsonl'))).toBe(true)
+  })
+
+  it('并行写手各开各的轮:互不进对方的对话,也不替对方收尾或作废', async () => {
+    // 主对话跑完一轮;两个写手各开一轮(同一批)
+    const main = agent([final('第一轮')])
+    await main.send('做一支片')
+    const worker = (key: string, reply: string): Agent =>
+      new Agent({
+        llm: new ScriptedLLM([final(reply)]),
+        capabilities: createCapabilities({ env: {}, fetchImpl }),
+        workspace,
+        agentKey: key,
+        batchId: 'b1',
+      })
+    const first = worker('shots:b1:1', '写手一写完了')
+    const second = worker('shots:b1:2', '写手二写完了')
+    // 写手是干净的上下文:主对话不在里面
+    expect(first.history).toEqual([])
+    await first.send('写 shots/01.html')
+    await second.send('写 shots/02.html')
+
+    expect(workspace.record.rounds().map((row) => [row.round, row.agentKey, row.batchId, row.status])).toEqual([
+      [1, 'main', null, 'committed'],
+      [2, 'shots:b1:1', 'b1', 'committed'],
+      [3, 'shots:b1:2', 'b1', 'committed'],
+    ])
+    // 各自的对话只有自己那一轮
+    expect(first.history.map((message) => message.content)).toEqual(['写 shots/01.html', '写手一写完了'])
+    expect(second.history.map((message) => message.content)).toEqual(['写 shots/02.html', '写手二写完了'])
+    // 写手重开对话只作废自己那一轮:别的写手与主对话原样
+    first.reset()
+    expect(workspace.record.rounds().map((row) => [row.round, row.status])).toEqual([
+      [1, 'committed'],
+      [2, 'voided'],
+      [3, 'committed'],
+    ])
+    // 写手还没收工的一轮,别的写手重读对话时不会替它收尾
+    const third = worker('shots:b1:3', '写手三写完了')
+    workspace.record.beginRound({ agentKey: 'shots:b1:4', batchId: 'b1' })
+    second.reload()
+    expect(workspace.record.rounds().filter((row) => row.agentKey === 'shots:b1:4')[0]?.status).toBe('running')
+    expect(second.history.map((message) => message.content)).toEqual(['写 shots/02.html', '写手二写完了'])
+    await third.send('写 shots/03.html')
+    // 序号全片自增:并行的几轮不撞号(recall 按 seq 取原文)
+    const seqs = workspace.record
+      .rounds()
+      .flatMap((row) => readShard(dir, row.round).map((event) => event.seq))
+    expect(new Set(seqs).size).toBe(seqs.length)
   })
 
   it('上一轮停在半路(进程崩过):重启后由分片补上状态,用量从分片重算', () => {
@@ -859,5 +913,131 @@ describe('一步里的调用上限与请求超时', () => {
     expect(lines.filter((event) => event.type === 'request')).toHaveLength(3)
     // 三次请求各自记一条;send() 收尾时还会再记一条不带 step 的
     expect(lines.filter((event) => event.type === 'error' && event.payload.step !== undefined)).toHaveLength(3)
+  })
+})
+
+describe('系统提示', () => {
+  it('单步体量写进常驻提示:一次最多 3–5 页,单页有行数上限,写下一页先读上一页', () => {
+    // 以前这条只写在 technique.md 里:不读指南就不知道,单步一口气吐两万多 token 才被链路掐断
+    const prompt = systemPrompt({ references: [], externalStyles: null })
+    expect(prompt).toContain('一次回复最多写 3–5 个镜头页')
+    expect(prompt).toContain('不要在一段回复里铺开全片')
+  })
+})
+
+describe('回执必须紧跟调用:图片消息不能夹在一步的调用与回执之间', () => {
+  /** 一个只回图片的工具与一个什么都不回的工具:一步里靠前的调用产出图片,后面的回执不能被它隔开 */
+  const tool = (name: string, images: string[]): ToolDefinition => ({
+    name,
+    description: '测试用',
+    parameters: { type: 'object', properties: {}, required: [], additionalProperties: false },
+    run: async () => ({ result: { ok: true }, images }),
+  })
+
+  /** 发给模型的消息里,带 tool_calls 的 assistant 后面必须紧跟它那批回执 */
+  const expectReceiptsAdjacent = (messages: LLMMessage[]): void => {
+    for (let index = 0; index < messages.length; index++) {
+      const message = messages[index]!
+      if (message.role !== 'assistant' || !message.tool_calls?.length) continue
+      const ids = message.tool_calls.map((call) => call.id)
+      const following = messages.slice(index + 1, index + 1 + ids.length)
+      expect(following.map((item) => item.role)).toEqual(ids.map(() => 'tool'))
+      expect(following.map((item) => item.tool_call_id)).toEqual(ids)
+    }
+  }
+
+  it('一步里靠前的调用产出图片:图片等这批调用全部结算完才进对话', async () => {
+    const png = join(dir, 'still.png')
+    writeFileSync(png, TINY_PNG)
+    const llm = new ScriptedLLM([
+      { role: 'assistant', content: null, tool_calls: [toolCall('a', 'with_image', {}), toolCall('b', 'plain', {})] },
+      final('完成'),
+    ])
+    const loop = new Agent({
+      llm,
+      capabilities: createCapabilities({ env: {}, fetchImpl }),
+      workspace,
+      human,
+      tools: [tool('with_image', [png]), tool('plain', [])],
+    })
+    await loop.send('做一个短片')
+    // 对话本体:两条回执紧跟在调用后面,图片消息排在它们之后
+    expect(loop.history.map((message) => (message.role === 'tool' ? `tool:${message.tool_call_id}` : message.role))).toEqual([
+      'user',
+      'assistant',
+      'tool:a',
+      'tool:b',
+      'user',
+      'assistant',
+    ])
+    expect(loop.history[4]!.role).toBe('user')
+    expect(Array.isArray(loop.history[4]!.content)).toBe(true)
+    // 发给模型的那次请求同样成对相邻
+    expectReceiptsAdjacent(llm.requests[1]!.messages)
+  })
+
+  it('同一批里后面的调用在等答复:图片等答复回来、那个调用结算完再进对话', async () => {
+    const png = join(dir, 'still.png')
+    writeFileSync(png, TINY_PNG)
+    const asking: ToolDefinition = {
+      name: 'ask_user',
+      description: '测试用',
+      parameters: { type: 'object', properties: {}, required: [], additionalProperties: false },
+      run: async () => ({ result: { ok: true }, images: [], pause: { kind: 'question', question: '用哪种色调?' } }),
+    }
+    const llm = new ScriptedLLM([
+      { role: 'assistant', content: null, tool_calls: [toolCall('a', 'with_image', {}), toolCall('q', 'ask_user', {})] },
+      final('好'),
+    ])
+    const loop = new Agent({
+      llm,
+      capabilities: createCapabilities({ env: {}, fetchImpl }),
+      workspace,
+      human,
+      tools: [tool('with_image', [png]), asking],
+    })
+    expect((await loop.send('做一个短片')).status).toBe('paused')
+    // 挂起期间:图片还没进对话(挂起的那个调用还没有回执)
+    expect(loop.history.map((message) => message.role)).toEqual(['user', 'assistant', 'tool'])
+    await loop.answer('暖色')
+    expect(loop.history.map((message) => (message.role === 'tool' ? `tool:${message.tool_call_id}` : message.role))).toEqual([
+      'user',
+      'assistant',
+      'tool:a',
+      'tool:q',
+      'user',
+      'assistant',
+    ])
+    expectReceiptsAdjacent(llm.requests[1]!.messages)
+  })
+})
+
+describe('在途进度', () => {
+  it('模型在途的进度转成事件;第三步起带上「通常要多久」;进度不写进分片', async () => {
+    const events: Array<Record<string, any>> = []
+    let calls = 0
+    const llm: LLM = {
+      chat: async (request) => {
+        calls++
+        request.onProgress?.({ elapsedMs: 12, headers: true, bytes: 120, frames: 2, idleMs: 1, chars: 40, thinkingChars: 0, tool: { name: 'write_file', target: 'shots/01.html' }, continuations: 0 })
+        return calls < 3
+          ? { role: 'assistant', content: null, tool_calls: [toolCall(`c${calls}`, 'log_decision', { category: 'c', subject: `s${calls}`, choice: 'x' })] }
+          : final('完成')
+      },
+    }
+    const loop = new Agent({ llm, capabilities: createCapabilities({ env: {}, fetchImpl }), workspace, human, onEvent: (event) => events.push(event as never) })
+    await loop.send('做一个短片')
+
+    const progress = events.filter((event) => event.type === 'model_progress')
+    expect(progress).toHaveLength(3)
+    expect(progress[0]!.stream).toMatchObject({ tool: { name: 'write_file', target: 'shots/01.html' }, chars: 40 })
+    // 每一步开工都先说一声;前两步没有历史可参考,第三步才有"通常要多久"
+    const thinking = events.filter((event) => event.type === 'thinking')
+    expect(thinking).toHaveLength(3)
+    expect(thinking[0]!.typicalMs).toBeUndefined()
+    expect(thinking[1]!.typicalMs).toBeUndefined()
+    expect(typeof thinking[2]!.typicalMs).toBe('number')
+    // 进度是心跳,不是对话:不写进分片,免得刷新回来满屏都是
+    expect(shardLines().some((line) => line.type === 'model_progress')).toBe(false)
   })
 })

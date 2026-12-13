@@ -48,6 +48,15 @@ describe('分片保留策略', () => {
     expect(compactShards(dir, [1, 2, 4], { keepRounds: 2 })).toEqual([])
   })
 
+  it('正在写的轮次不压:并行写镜头时它可能比最近几轮都老', () => {
+    for (const round of [1, 2, 3]) writeRound(round)
+    // 第 1 轮还在写(别的写手开着),第 2、3 轮已经收工
+    expect(compactShards(dir, [1, 2, 3], { keepRounds: 1, running: [1] })).toEqual([2])
+    expect(readShard(dir, 1)).toHaveLength(5)
+    expect(readShard(dir, 2).map((event) => event.type)).toEqual(['user', 'done'])
+    expect(readShard(dir, 3)).toHaveLength(5)
+  })
+
   it('崩在半路写了一半的最后一行不算:压的时候丢掉它', () => {
     writeRound(1, '{"v":1,"seq":15,"at":"2026-01-01T00:00:00.000Z","type":"too')
     expect(compactShards(dir, [2], { keepRounds: 1 })).toEqual([1])

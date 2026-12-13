@@ -72,7 +72,7 @@ describe('导出与导入', () => {
   it('状态行:UUID 保持不变,导进去再导出来一模一样', () => {
     const { film } = seed(source.service, source.database.driver)
     const state = exportFilmState(source.database.driver, film.id)
-    expect(state.schemaVersion).toBe(4)
+    expect(state.schemaVersion).toBe(5)
     expect(state.film).toMatchObject({
       id: film.id,
       slug: 'intro',

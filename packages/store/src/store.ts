@@ -70,7 +70,7 @@ export interface ConversationStore {
   list(owner: ConversationOwner): ConversationRow[]
   find(owner: ConversationOwner, round: number): ConversationRow | null
   /** 一轮开始:开一行 running,编号接在已有的最后一轮后面(撤销掉的轮次不复用编号) */
-  begin(owner: ConversationOwner, input?: { model?: string }): ConversationRow
+  begin(owner: ConversationOwner, input?: { model?: string; agentKey?: string; batchId?: string }): ConversationRow
   /** 一轮收尾:记下这一轮的用量并标记 committed;不给用量就只改状态 */
   commit(id: string, usage?: ConversationUsage): ConversationRow
   /** 撤销一轮:标记 voided,分片文件不动 */

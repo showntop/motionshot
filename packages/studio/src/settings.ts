@@ -43,7 +43,7 @@ export const SETTING_GROUPS: SettingGroup[] = [
   },
   {
     title: '旁白(可选)',
-    note: '不配也能出片,只是没有旁白。缺省用 edge(免密钥,需要网络);配了密钥的供应商会同时出现在片子的音色选择里,每部片子自己挑供应商与音色。通用密钥跟着「默认供应商」走,同时用多家时再填各自的专用密钥。',
+    note: '不配也能出片,只是没有旁白。缺省用 edge(免密钥,需要网络);配了密钥的入口会同时出现在片子的音色选择里,每部片子自己挑供应商与音色。通用密钥跟着「默认供应商」走,同时用多家时再填各自的专用密钥;要挂两个同协议的入口(比如 MiniMax 国内外站),在 .env 里加一段 MOTIONSHOT_TTS_PROVIDER_<ID>_TYPE/_KEY/_BASE_URL,这里会按入口名列出来。',
     fields: [
       {
         key: 'MOTIONSHOT_TTS_PROVIDER',

@@ -63,7 +63,7 @@ export const assetTools: ToolDefinition[] = [
       '按一句文案合成旁白,返回真实时长与逐词时间:words 是每个词的 { text, start, end }(在这段音频里的秒),同样的时间也写进同名 .vtt。画面节点要按这些词时间取,不要自己估。同样的话、音色与供应商会命中缓存。全片用同一个音色:第一句给了 provider / voice 就记下来,之后的句子不用再给。可用音色先用 list_voices 查,不要自己编 ID。旁白不可用时如实返回,继续做默片,不要向用户索要密钥。',
     parameters: schema({
       text: str('这一镜要说的话'),
-      provider: str('旁白供应商,可空;只能在片子第一句换,之后沿用'),
+      provider: str('旁白入口 id(内置协议名或配置里另起的入口),可空;只能在片子第一句换,之后沿用'),
       voice: str('音色 ID,可空;只能在片子第一句换,之后沿用'),
       speed: num('语速 0.5-2'),
       language: str('语音回查的语种(如 zh / en),可空;第一句给了就沿用,缺省按文案判断'),
@@ -183,7 +183,7 @@ export const assetTools: ToolDefinition[] = [
   },
   {
     name: 'make_music',
-    description: `渲染一段背景音乐。mood:${MUSIC_MOODS.map((mood) => mood.id).join(' / ')}。provider 不填就走自动来源(本地采样或代码合成);外部与付费来源必须点名,可用来源看 get_workspace 的 capabilities.audio.providers(每项带 kinds / cost / available)。prompt 给生成式服务用,本地乐谱忽略。sections 给段落能量(0–1),配乐会在高点推上去、收尾收回来。bpm 决定速度:画面要卡拍时先定 bpm,时间线的拍点按它排,再用 check_cues 核对(它会实测音频里的速度)。parts 定制编制(不填按情绪的缺省编制)。swing 是摇摆量:只推迟弱拍八分音符,正拍不动,卡拍不受影响。humanize 是人性化强度,缺省 0.5;要完全机械就传 0。notes 直接写乐谱(给了就不再生成音符,时间用秒)。一段最多 ${MUSIC_MAX_SECONDS} 秒:长片按章生成,每章一段;超过 2 分钟自动压成 flac。`,
+    description: `渲染一段背景音乐。mood:${MUSIC_MOODS.map((mood) => mood.id).join(' / ')}。provider 不填就走自动来源(本地采样或代码合成);外部与付费来源必须点名,可用来源看 get_workspace 的 capabilities.audio.providers(每项带 kinds / cost / available)。prompt 给生成式服务用,本地乐谱忽略。sections 给段落能量(0–1),配乐会在高点推上去、收尾收回来。bpm 决定速度:画面要卡拍时先定 bpm,时间线的拍点按它排,再用 check_cues 核对(它会实测音频里的速度)。parts 定制编制(不填按情绪的缺省编制)。swing 是摇摆量:只推迟弱拍八分音符,正拍不动,卡拍不受影响。humanize 是人性化强度,缺省 0.5;要完全机械就传 0。notes 直接写乐谱(给了就不再生成音符,时间用秒)。一段最多 ${MUSIC_MAX_SECONDS} 秒:长片按制作段落生成,每段一段;超过 2 分钟自动压成 flac。`,
     parameters: schema(
       {
         mood: str('情绪', { enum: MUSIC_MOODS.map((mood) => mood.id) }),
@@ -207,7 +207,7 @@ export const assetTools: ToolDefinition[] = [
       const seconds = Number(args.seconds)
       if (!isMusicMood(mood)) return fail(`mood 只能是:${MUSIC_MOODS.map((item) => item.id).join(' / ')}`)
       if (!(seconds > 0)) return fail('seconds 必须大于 0')
-      if (seconds > MUSIC_MAX_SECONDS) return fail(`一段配乐最多 ${MUSIC_MAX_SECONDS} 秒:长片按章生成,每章一段`)
+      if (seconds > MUSIC_MAX_SECONDS) return fail(`一段配乐最多 ${MUSIC_MAX_SECONDS} 秒:长片按制作段落生成,每段一段`)
       // 速度显式给才生效:给了就校验范围,不给就用情绪的固定速度
       const bpm = args.bpm === undefined || args.bpm === null ? null : Number(args.bpm)
       if (bpm !== null && !(Number.isFinite(bpm) && bpm >= MUSIC_BPM_MIN && bpm <= MUSIC_BPM_MAX)) {

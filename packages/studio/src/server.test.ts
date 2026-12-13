@@ -256,23 +256,18 @@ describe('工作台:两级库', () => {
     expect((await fetch(`${base}/api/workspaces/nope/cover`)).status).toBe(404)
   })
 
-  it('长片的章:状态里能看到,用户可以直接确认一章;没有模型不能按章推进', async () => {
+  it('长片的制作段落只在内部:状态里不暴露,也没有确认接口;没有模型不能按段推进', async () => {
     await post('/api/workspaces', { title: 'brand', film: true })
     await get('/api/workspaces/brand/films/main')
     mkdirSync(join(root, 'brand/main/.state'), { recursive: true })
-    writeFileSync(join(root, 'brand/main/.state/chapters.json'), JSON.stringify([{ id: 'ch-01', title: '一', seconds: 120, status: 'todo' }, { id: 'ch-02', title: '二', seconds: 120, status: 'making' }]))
+    writeFileSync(join(root, 'brand/main/.state/parts.json'), JSON.stringify([{ id: 'p-01', title: '一', seconds: 120, status: 'todo' }, { id: 'p-02', title: '二', seconds: 120, status: 'making' }]))
     const state = await get('/api/workspaces/brand/films/main')
-    expect(state.chapters).toEqual([
-      { id: 'ch-01', title: '一', seconds: 120, status: 'todo', approved: false },
-      { id: 'ch-02', title: '二', seconds: 120, status: 'making', approved: false },
-    ])
-    expect((await get('/api/workspaces/brand/films/main/chapters')).chapters).toHaveLength(2)
-    const approved = await post('/api/workspaces/brand/films/main/chapters', { id: 'ch-01' })
-    expect(approved.state.chapters[0]).toMatchObject({ id: 'ch-01', status: 'approved', approved: true })
-    expect((await post('/api/workspaces/brand/films/main/chapters', { id: 'nope' })).error).toContain('没有这一章')
-    // 门禁只能由用户给;按章推进要有模型
+    expect(state.chapters).toBeUndefined()
+    // 段落不是用户确认项:读进度与确认一段的接口都已经没有了
+    expect((await get('/api/workspaces/brand/films/main/chapters')).error).toContain('没有这个地址')
+    expect((await post('/api/workspaces/brand/films/main/chapters', { id: 'p-01' })).error).toContain('没有这个地址')
+    // 按段推进要有模型
     expect((await post('/api/workspaces/brand/films/main/direct', {})).error).toContain('没有配置模型')
-    expect((await get('/api/workspaces/brand/films/main/chapters')).chapters[0]).toMatchObject({ approved: true })
   })
 
   it('案例:列表、封面与示例片、用它开工', async () => {
@@ -585,6 +580,33 @@ describe('工作台:对话与撤销', () => {
     expect(state.roundUsage).toEqual([{ round: alive.round, usage: { requests: 1, promptTokens: 100, completionTokens: 10, cachedTokens: 40, totalTokens: 110, elapsedMs: 5 } }])
   })
 
+  it('这一轮停下的原因落盘:刷新后是对话里的一条错误,不是只看到「停止了」', async () => {
+    await post('/api/workspaces', { title: 'demo', film: true })
+    const dir = join(root, 'demo/main')
+    const database = openLibraryDatabase(root)
+    const record = filmRecord(database.driver, libraryService(root, database.driver).findFilm('demo', 'main')!.film.id)
+    const round = record.beginRound()
+    record.commitRound(round.id, { requests: 1, promptTokens: 10, completionTokens: 0, cachedTokens: 0, elapsedMs: 5 })
+    database.close()
+    mkdirSync(join(dir, '.state/conversation'), { recursive: true })
+    const message = 'LLM 请求失败(网络错误,已重试 2 次):fetch failed:other side closed(ECONNRESET)'
+    const line = (seq: number, type: string, payload: Record<string, unknown>, view: unknown = null): string =>
+      JSON.stringify({ v: 1, seq, at: '2026-01-01T00:00:00.000Z', type, payload: { pid: 1, ...payload }, view })
+    writeFileSync(
+      join(dir, `.state/conversation/${String(round.round).padStart(4, '0')}.jsonl`),
+      [
+        line(1, 'user', { text: '做个短片' }, { kind: 'user', text: '做个短片' }),
+        line(2, 'request', { step: 0, system: 'sha256:x', tools: [], view: { chars: 12, messages: 1, folded: 0, dropped: 0 } }),
+        // 循环里那次失败只给排障看;这一轮收尾时补的那条才有 view
+        line(3, 'error', { step: 0, message }),
+        line(4, 'error', { message }, { kind: 'error', message }),
+      ].join('\n') + '\n',
+    )
+    const state = await get('/api/workspaces/demo/films/main')
+    expect(state.conversation.map((item: { kind: string }) => item.kind)).toEqual(['user', 'error'])
+    expect(state.conversation[1].text).toBe(message)
+  })
+
   it('每轮用量:事件自带累计,状态与事件一致;重连补发同一轮不会算两次', async () => {
     await post('/api/workspaces', { title: 'demo', film: true })
     // 模型每次请求都回一份用量:输入 100、输出 10、缓存命中 40
@@ -699,7 +721,7 @@ describe('工作台:对话与撤销', () => {
     expect(readFileSync(join(root, 'demo/main/shots/one.html'), 'utf8')).toContain('duration: 3')
     const committed = await get('/api/workspaces/demo/films/main')
     // 现在撤销会撤掉返修这一轮:界面上确认时看到的就是这一轮与用户当时说的话
-    expect(committed.undo).toEqual({ round: 2, label: '换时长' })
+    expect(committed.undo).toEqual({ round: 2, rounds: [2], label: '换时长' })
     // 首轮:提问、答复、交付;返修轮:改文件、交付
     expect(committed.conversation.map((item: { kind: string }) => item.kind)).toEqual(['user', 'agent', 'user', 'agent', 'user', 'agent', 'agent'])
     expect(committed.conversation[5].tools[0]).toMatchObject({ name: 'write_file', ok: true, args: { file: 'shots/one.html', content: PAGE.replace('2', '3') } })
@@ -712,9 +734,9 @@ describe('工作台:对话与撤销', () => {
     await pending.text()
     const waiting = await get('/api/workspaces/demo/films/main')
     expect(waiting.pending.question).toBe('要竖屏吗?')
-    expect(waiting.undo).toEqual({ round: 3, label: '再改' })
+    expect(waiting.undo).toEqual({ round: 3, rounds: [3], label: '再改' })
     const undone = await post('/api/workspaces/demo/films/main/undo', {})
-    expect(undone.undone).toEqual({ round: 3, restored: 0, kept: [] })
+    expect(undone.undone).toEqual({ round: 3, rounds: [3], restored: 0, kept: [] })
     expect(undone.state.pending).toBeNull()
     expect(undone.state.conversation).toHaveLength(committed.conversation.length)
     // 再撤:返修那一轮新建的页面一并撤掉(这个片子的首轮只问过问题,还没有镜头页面)
@@ -753,6 +775,101 @@ describe('工作台:对话与撤销', () => {
     expect((await get('/api/workspaces/demo/films/main')).stillsByShot).toEqual({ '01': '.state/stills/a.png' })
     await talking.close()
   })
+
+  it('并行写镜头:写手各开一轮只写自己的镜头页,主对话不混进写手的轮次;撤销时整批一起撤', async () => {
+    await post('/api/workspaces', { title: 'demo', film: true })
+    const shots = [
+      { id: 's1', title: '开场', seconds: 2 },
+      { id: 's2', title: '转折', seconds: 2 },
+      { id: 's3', title: '收尾', seconds: 2 },
+    ]
+    // 没有模型:不能并行写镜头
+    expect((await post('/api/workspaces/demo/films/main/shots', { shots })).error).toContain('没有配置模型')
+    // 写手的模型:第一条消息里读出分到哪几镜,一次写出来,看到工具回执后收工
+    const llm: LLM = {
+      chat: async (request: LLMRequest): Promise<LLMMessage> => {
+        const first = request.messages.find((message) => message.role === 'user')
+        const text = typeof first?.content === 'string' ? first.content : ''
+        const ids = [...text.matchAll(/id=([a-z0-9-]+)/g)].map((match) => match[1]!)
+        if (request.messages.some((message) => message.role === 'tool')) return { role: 'assistant', content: `写完了:${ids.join('、')}` }
+        return { role: 'assistant', content: null, tool_calls: ids.map((id) => toolCall(`w-${id}`, 'write_file', { file: `shots/${id}.html`, content: PAGE })) }
+      },
+    }
+    const writing = await open({ llm })
+    const at = `http://127.0.0.1:${writing.url.split(':').pop()}`
+    const getAt = (path: string): Promise<Record<string, any>> => fetch(at + path).then((res) => res.json() as Promise<Record<string, any>>)
+    const postAt = (path: string, body: unknown): Promise<Record<string, any>> =>
+      fetch(at + path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }).then((res) => res.json() as Promise<Record<string, any>>)
+    try {
+      // 没给镜头清单、片子也没选定分镜:说清楚原因
+      expect((await postAt('/api/workspaces/demo/films/main/shots', {})).error).toContain('还没有选定的分镜结构')
+      expect(await postAt('/api/workspaces/demo/films/main/shots', { shots, workers: 3 })).toEqual({ started: true, shots: 3 })
+      // 后台跑:按状态等到收工
+      let state = await getAt('/api/workspaces/demo/films/main')
+      for (let index = 0; index < 200 && state.busy; index++) {
+        await new Promise((done) => setTimeout(done, 25))
+        state = await getAt('/api/workspaces/demo/films/main')
+      }
+      expect(state.busy).toBe(false)
+      expect(state.directNote).toContain('3 个写手写完 3 镜')
+      for (const id of ['s1', 's2', 's3']) expect(readFileSync(join(root, `demo/main/shots/${id}.html`), 'utf8')).toBe(PAGE)
+      // 写手的轮次不进主对话,也没有挂起
+      expect(state.conversation).toEqual([])
+      expect(state.pending).toBeNull()
+      // 用户撤销「这一轮」:整批一起撤
+      expect(state.undo).toEqual({ round: 3, rounds: [1, 2, 3], label: '并行写镜头,3 个写手' })
+      const undone = await postAt('/api/workspaces/demo/films/main/undo', {})
+      expect(undone.undone).toEqual({ round: 3, rounds: [1, 2, 3], restored: 3, kept: [] })
+      for (const id of ['s1', 's2', 's3']) expect(existsSync(join(root, `demo/main/shots/${id}.html`))).toBe(false)
+    } finally {
+      await writing.close()
+    }
+  })
+
+  it('挂起后接着答:进行中的快照不含这一轮,刷新不会看到两条一样的消息', async () => {
+    await post('/api/workspaces', { title: 'demo', film: true })
+    let release!: () => void
+    const gate = new Promise<void>((done) => {
+      release = done
+    })
+    let calls = 0
+    const llm: LLM = {
+      model: 'test',
+      async chat() {
+        if (calls++ === 0) return ask('q1')
+        await gate
+        return final('开始渲染')
+      },
+    }
+    const talking = await open({ llm })
+    const url = `http://127.0.0.1:${talking.url.split(':').pop()}`
+    try {
+      // 第一轮先挂起:这一轮的气泡此时该正常出现在快照里
+      await (await fetch(`${url}/api/workspaces/demo/films/main/agent`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ message: '做片' }) })).text()
+      const paused = (await (await fetch(`${url}/api/workspaces/demo/films/main`)).json()) as { busy: boolean; conversation: Array<{ kind: string; text?: string }> }
+      expect(paused.busy).toBe(false)
+      expect(paused.conversation.length).toBeGreaterThan(0)
+
+      // 接着答:还在跑的时候看快照——这一轮的进展只走事件,不能从分片再给一遍
+      const answering = fetch(`${url}/api/workspaces/demo/films/main/answer`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ message: '要' }) })
+      let during: { busy: boolean; conversation: Array<{ kind: string; text?: string }> } = { busy: false, conversation: [] }
+      for (let tries = 0; tries < 40; tries++) {
+        during = (await (await fetch(`${url}/api/workspaces/demo/films/main`)).json()) as typeof during
+        if (during.busy) break
+        await new Promise((done) => setTimeout(done, 25))
+      }
+      expect(during.busy).toBe(true)
+      expect(during.conversation).toEqual([])
+      release()
+      await (await answering).text()
+      const after = (await (await fetch(`${url}/api/workspaces/demo/films/main`)).json()) as { busy: boolean; conversation: Array<{ kind: string; text?: string }> }
+      expect(after.busy).toBe(false)
+      expect(after.conversation.some((item) => item.text?.includes('开始渲染'))).toBe(true)
+    } finally {
+      await talking.close()
+    }
+  })
+
 
   it('托管:提问与门禁都由 agent 自己答复,这一轮不停;状态里记着开关,关掉就回到手动', async () => {
     await post('/api/workspaces', { title: 'demo', film: true })
@@ -1155,7 +1272,7 @@ describe('工作台:中止、重连与接口防护', () => {
       expect(ending.at(-1)!.event).toMatchObject({ type: 'done', status: 'aborted' })
       const after = await room.state()
       expect(after.busy).toBe(false)
-      expect(after.undo).toEqual({ round: 1, label: '做个短片' })
+      expect(after.undo).toEqual({ round: 1, rounds: [1], label: '做个短片' })
       expect(after.pending).toBeNull()
       // 做完的改动留在片子里:撤销这一轮能收回去
       expect(existsSync(join(root, 'demo/main/shots/one.html'))).toBe(true)
@@ -1482,7 +1599,11 @@ describe('工作台:旁白音色与试听', () => {
     const audio = readFileSync(sample)
     await studio.close()
     const ttsCaps = createCapabilities({
-      env: { MOTIONSHOT_TTS_PROVIDER: 'openai', MOTIONSHOT_TTS_KEY: 'k', MOTIONSHOT_TTS_VOICE: 'nova' },
+      env: {
+        MOTIONSHOT_TTS_PROVIDER: 'openai', MOTIONSHOT_TTS_KEY: 'k', MOTIONSHOT_TTS_VOICE: 'nova',
+        // 同一协议另起的入口:音色弹窗要按入口名列出来,而不是只认协议名
+        MOTIONSHOT_TTS_PROVIDER_MIMO2_TYPE: 'mimo', MOTIONSHOT_TTS_PROVIDER_MIMO2_KEY: 'k', MOTIONSHOT_TTS_PROVIDER_MIMO2_LABEL: 'MiMo 备用',
+      },
       fetchImpl: (async () => new Response(audio, { status: 200 })) as typeof globalThis.fetch,
     })
     studio = await open({ capabilities: ttsCaps })
@@ -1514,6 +1635,18 @@ describe('工作台:旁白音色与试听', () => {
       body: JSON.stringify({ provider: 'elevenlabs', voice: 'v1' }),
     })
     expect(missing.status).toBe(400)
+
+    // 另起的入口:在工作台里和内置的一样能选、能列音色、能存进片子
+    const capabilities = (await get('/api/library')).capabilities
+    expect(capabilities.tts.providers).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: 'mimo2', protocol: 'mimo', label: 'MiMo 备用', available: true }),
+    ]))
+    const dynamic = await get('/api/tts/voices?provider=mimo2')
+    expect(dynamic.provider).toBe('mimo2')
+    expect(dynamic.voices).toHaveLength(9)
+    expect(dynamic.voices[0].provider).toBe('mimo2')
+    const chosen = await post('/api/workspaces/voice/films/main/voice', { provider: 'mimo2', voice: '冰糖' })
+    expect(chosen.state).toMatchObject({ voiceProvider: 'mimo2', voice: '冰糖' })
   })
 })
 

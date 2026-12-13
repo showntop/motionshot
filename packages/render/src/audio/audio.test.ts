@@ -216,8 +216,8 @@ describe('代码合成', () => {
     expect(renderSynth(score)).not.toEqual(renderSynth(buildScore({ mood: 'tense', seconds: 1.5 })))
   })
 
-  it('一段超过上限就拒绝:长片按章生成', () => {
-    expect(() => renderSynth(buildScore({ mood: 'calm', seconds: MUSIC_MAX_SECONDS + 1 }))).toThrow(/按章生成/)
+  it('一段超过上限就拒绝:长片按制作段落生成', () => {
+    expect(() => renderSynth(buildScore({ mood: 'calm', seconds: MUSIC_MAX_SECONDS + 1 }))).toThrow(/按制作段落生成/)
   })
 })
 

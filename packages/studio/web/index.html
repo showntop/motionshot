@@ -87,7 +87,7 @@
     <div class="viewseg" id="viewSeg" hidden role="tablist" aria-label="画面视图">
       <button id="viewFilm" role="tab">成片</button>
       <button id="viewPreview" role="tab" title="按剪辑单实时画出来看,不含转场细节;声音近似同步。以成片为准。">实时预览</button>
-      <button id="viewOverview" role="tab" title="这一部的方案、镜头表、章节与规划参考">概览</button>
+      <button id="viewOverview" role="tab" title="这一部的方案、镜头表与规划参考">概览</button>
     </div>
     <span id="draftPill"></span>
     <div class="top-right">
@@ -128,8 +128,17 @@
           <button class="foot-btn icon-btn" id="nextShot" title="下一镜"><svg class="ic ic-sm"><use href="#i-right"/></svg></button>
         </div>
         <label class="tl-zoom" title="缩放时间线"><span>缩放</span><input type="range" id="zoom" min="100" max="400" value="100" aria-label="缩放时间线"><b id="zoomVal">100%</b></label>
-        <span class="selinfo" id="selinfo">点「标记返修」后才能选要改的地方</span>
-        <button class="chip markbtn" id="markMode" aria-pressed="false" title="打开后才能把选中的帧、时间段、镜头、画面框加入返修位置"><svg class="ic ic-sm"><use href="#i-pen"/></svg>标记返修</button>
+        <span class="selinfo" id="selinfo">按 <kbd>M</kbd> 进入返修:拖选时间段 · 点镜头 · 在画面上拖框</span>
+        <button class="markbtn" id="markMode" type="button" aria-pressed="false" title="进入返修态后才能把选中的时间段、镜头、画面框和当前帧加入返修位置(快捷键 M)"><svg class="ic ic-sm"><use href="#i-pen"/></svg><span id="markModeText">标记返修</span><span class="markbtn-count" id="markCount" hidden></span><kbd>M</kbd></button>
+      </div>
+      <!-- 返修态的操作说明:四种选法一次说清,钉帧和完成可以直接点 -->
+      <div class="mark-guide" id="markGuide" role="status" aria-live="polite" hidden>
+        <b class="mg-title">返修态</b>
+        <span class="mg-step"><svg class="ic ic-sm"><use href="#i-range"/></svg>在时间线上拖选时间段</span>
+        <span class="mg-step"><svg class="ic ic-sm"><use href="#i-film"/></svg>点镜头、字幕或声音</span>
+        <span class="mg-step"><svg class="ic ic-sm"><use href="#i-crop"/></svg>在画面上拖框</span>
+        <button class="mg-step mg-act" id="markPin" type="button" title="把当前这一帧加入返修(快捷键 F)"><svg class="ic ic-sm"><use href="#i-frame"/></svg>钉当前帧<kbd>F</kbd></button>
+        <button class="mg-done" id="markDone" type="button" title="退出返修态,回到只看与播放(Esc)">完成<kbd>Esc</kbd></button>
       </div>
       <div class="tl-warn" id="tlWarn" hidden><span id="tlWarnText"></span><button class="btn btn-compact" id="tlFix" type="button">补全时长</button></div>
       <div class="tl-body" id="tlbody"></div>

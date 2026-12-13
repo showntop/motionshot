@@ -12,10 +12,11 @@ import { audioSources } from './audio.js'
 import { rememberVoice } from './context.js'
 import { FilmWorkspace } from './film-workspace.js'
 import type { LLM } from './llm.js'
+import { LLMTimeoutError } from './llm.js'
 import { buildCommand, executeTool, qualityProfile, readOnlyToolNames, toolDefinitions, workspaceScopeTools } from './tools/index.js'
 import { limitsFrom, sampleOut, fontFindings } from './tools/film.js'
 import { densityOf } from './tools/checks.js'
-import { chapterSpan } from './tools/chapters.js'
+import { partSpan } from './tools/parts.js'
 
 const fetchImpl = (async () => new Response('{}', { status: 200 })) as unknown as typeof fetch
 /** 明确指向一个不存在的包目录:测试不读开发机自己的采样包 */
@@ -282,6 +283,28 @@ describe('片子文件', () => {
     } finally {
       rmSync(base, { recursive: true, force: true })
     }
+  })
+
+  it('get_workspace 只回剪辑单摘要:180 镜的片子,回执里没有整份剪辑单', async () => {
+    mkdirSync(join(dir, 'shots'), { recursive: true })
+    const clips = Array.from({ length: 180 }, (_, index) => {
+      const id = String(index + 1).padStart(3, '0')
+      writeFileSync(join(dir, 'shots', `${id}.html`), PAGE)
+      return { id: `shot-${id}`, kind: 'page' as const, src: `shots/${id}.html`, at: index * 4, start: 0, end: 4, shot: id, overrides: [], extra: {} }
+    })
+    const long: FilmDoc = { width: 1280, height: 720, lang: 'zh', css: '', tracks: [{ clips }, { id: 'sound', clips: [] }] }
+    writeFileSync(join(dir, FILM_FILE), serializeFilm(long))
+
+    const result = await run('get_workspace')
+    expect(result.result.ok).toBe(true)
+    const outline = result.result.film as Record<string, unknown>
+    expect(outline).toMatchObject({ clips: 180, trackCount: 2, seconds: 720 })
+    // 整份剪辑单不进来:片段字段一个都没有,轨道也只给条数
+    expect(outline.tracks).toBeUndefined()
+    expect(JSON.stringify(result.result)).not.toContain('"overrides"')
+    expect(JSON.stringify(outline).length).toBeLessThan(400)
+    // 整份剪辑单约 2.2 万字符;回执留在分片里的那一份也只剩摘要(实测 7.1k)
+    expect(JSON.stringify(result.result).length).toBeLessThan(8_000)
   })
 
   it('mix_audio:按旁白给配乐让路,不动手改过的片段,报出旁白比画面长的镜头', async () => {
@@ -951,32 +974,32 @@ describe('片子文件', () => {
     expect(asOf.result.asOf).toBe(true)
   })
 
-  it('plan_chapters / mark_chapter:内部拆段、记进度;超过 30 分钟被拒绝,重新拆段保留进度', async () => {
-    const planned = await run('plan_chapters', { chapters: [{ id: 'ch-01', title: '开头', seconds: 150 }, { id: 'ch-02', title: '正文', seconds: 300 }, { id: 'ch-03', title: '结尾', seconds: 60 }] })
+  it('plan_parts / mark_part:内部拆段、记进度;超过 30 分钟被拒绝,重新拆段保留进度', async () => {
+    const planned = await run('plan_parts', { parts: [{ id: 'p-01', title: '开头', seconds: 150 }, { id: 'p-02', title: '正文', seconds: 300 }, { id: 'p-03', title: '结尾', seconds: 60 }] })
     expect(planned.result).toMatchObject({ total: 510 })
-    expect((planned.result.notes as string[]).join()).toContain('ch-03')
-    expect(workspace.chapters().map((chapter) => chapter.status)).toEqual(['todo', 'todo', 'todo'])
-    expect((await run('mark_chapter', { id: 'ch-01', status: 'making' })).result.chapter).toMatchObject({ id: 'ch-01', status: 'making' })
-    // approved 只能由用户给
-    expect((await run('mark_chapter', { id: 'ch-01', status: 'approved' })).result.ok).toBe(false)
-    expect((await run('mark_chapter', { id: 'nope', status: 'making' })).result.ok).toBe(false)
-    expect((await run('plan_chapters', { chapters: [{ id: 'a', seconds: 1000 }, { id: 'b', seconds: 1000 }] })).result.ok).toBe(false)
-    expect((await run('plan_chapters', { chapters: [{ id: 'Bad Id', seconds: 100 }] })).result.ok).toBe(false)
-    expect((await run('plan_chapters', { chapters: [{ id: 'a', seconds: 100 }, { id: 'a', seconds: 100 }] })).result.ok).toBe(false)
+    expect((planned.result.notes as string[]).join()).toContain('p-03')
+    expect(workspace.parts().map((part) => part.status)).toEqual(['todo', 'todo', 'todo'])
+    expect((await run('mark_part', { id: 'p-01', status: 'making' })).result.part).toMatchObject({ id: 'p-01', status: 'making' })
+    // 进度只有 making / rendered:approved 只能由用户给
+    expect((await run('mark_part', { id: 'p-01', status: 'approved' })).result.ok).toBe(false)
+    expect((await run('mark_part', { id: 'nope', status: 'making' })).result.ok).toBe(false)
+    expect((await run('plan_parts', { parts: [{ id: 'a', seconds: 1000 }, { id: 'b', seconds: 1000 }] })).result.ok).toBe(false)
+    expect((await run('plan_parts', { parts: [{ id: 'Bad Id', seconds: 100 }] })).result.ok).toBe(false)
+    expect((await run('plan_parts', { parts: [{ id: 'a', seconds: 100 }, { id: 'a', seconds: 100 }] })).result.ok).toBe(false)
     // 已渲过的一段:重新拆段时它的进度留着
-    await run('mark_chapter', { id: 'ch-02', status: 'rendered' })
-    await run('plan_chapters', { chapters: [{ id: 'ch-01', title: '开头', seconds: 150 }, { id: 'ch-02', title: '正文', seconds: 300 }] })
-    expect(workspace.chapters().map((chapter) => [chapter.id, chapter.status])).toEqual([['ch-01', 'making'], ['ch-02', 'rendered']])
+    await run('mark_part', { id: 'p-02', status: 'rendered' })
+    await run('plan_parts', { parts: [{ id: 'p-01', title: '开头', seconds: 150 }, { id: 'p-02', title: '正文', seconds: 300 }] })
+    expect(workspace.parts().map((part) => [part.id, part.status])).toEqual([['p-01', 'making'], ['p-02', 'rendered']])
   })
 
-  it('章节时间轴与按段样片:章节只用于内部进度,不再作为渲染门禁', async () => {
-    await run('plan_chapters', { chapters: [{ id: 'ch-01', title: '一', seconds: 120 }, { id: 'ch-02', title: '二', seconds: 120 }] })
-    expect(chapterSpan(workspace.chapters(), 'ch-02')).toEqual({ from: 120, until: 240 })
-    expect(chapterSpan(workspace.chapters(), 'nope')).toBeNull()
+  it('段落时间轴与按段样片:段落只用于内部进度,不再作为渲染门禁', async () => {
+    await run('plan_parts', { parts: [{ id: 'p-01', title: '一', seconds: 120 }, { id: 'p-02', title: '二', seconds: 120 }] })
+    expect(partSpan(workspace.parts(), 'p-02')).toEqual({ from: 120, until: 240 })
+    expect(partSpan(workspace.parts(), 'nope')).toBeNull()
     // 只渲内部某一段做样片:段不存在就报错
-    expect((await run('render_film', { chapter: 'nope' })).result.error).toContain('没有这一章')
-    // 批准只保留创作阶段,分章不再是用户确认项
-    expect((await run('request_approval', { stage: 'chapter:ch-01', summary: '第一章好了' })).result.ok).toBe(false)
+    expect((await run('render_film', { part: 'nope' })).result.error).toContain('没有这一段')
+    // 批准只保留创作阶段,制作段落不再是用户确认项
+    expect((await run('request_approval', { stage: 'part:p-01', summary: '第一段好了' })).result.ok).toBe(false)
     expect((await run('request_approval', { stage: 'look', summary: '分镜与关键帧' })).result.ok).toBe(true)
   })
 
@@ -1191,6 +1214,36 @@ describe('剪辑单与门禁', () => {
     const result = await run('patch_film', { upsert: [{ id: 'shot-one', kind: 'page', src: 'shots/one.html', at: 0, start: 0, end: 4 }] })
     expect(result.result.ok).toBe(false)
     expect(String(result.result.error)).toContain('put_film')
+  })
+
+  it('patch_film:180 镜的片子里改一镜,回执不到 1k 字——局部改的卖点就是省,回整份剪辑单等于每次小改都烧 20k', async () => {
+    await run('write_file', { file: 'shots/one.html', content: PAGE })
+    const big = film()
+    big.tracks[0]!.clips = Array.from({ length: 180 }, (_, index) => ({
+      id: `shot-${index}`,
+      kind: 'page' as const,
+      src: 'shots/one.html',
+      at: index * 4,
+      start: 0,
+      end: 4,
+      shot: `s${index}`,
+      overrides: [],
+      extra: {},
+    }))
+    expect((await run('put_film', { film: big })).result.ok).toBe(true)
+    expect(readProject(dir).project.film.tracks[0]!.clips).toHaveLength(180)
+
+    const patched = await run('patch_film', { upsert: [{ id: 'shot-90', kind: 'page', src: 'shots/one.html', at: 360, start: 0, end: 3, shot: 's90' }] })
+    expect(patched.result.ok, JSON.stringify(patched.result)).toBe(true)
+    // 回执里没有整份剪辑单,也没有别的大字段
+    expect(patched.result).not.toHaveProperty('film')
+    expect(JSON.stringify(patched.result).length).toBeLessThan(1000)
+    // 改的确实只有那一镜
+    expect(patched.result.replaced).toEqual(['shot-90'])
+    const clips = readProject(dir).project.film.tracks[0]!.clips
+    expect(clips).toHaveLength(180)
+    expect(clips.find((clip) => clip.id === 'shot-90')).toMatchObject({ at: 360, end: 3 })
+    expect(clips.find((clip) => clip.id === 'shot-91')).toMatchObject({ at: 364, end: 4 })
   })
 
   it('模型给 put_film 的片段漏了 start/end、src 里自带 #t=:照样写出能渲染的剪辑单,不出现 undefined', async () => {
@@ -1416,6 +1469,28 @@ describe('剪辑单与门禁', () => {
     expect(retried.result.critiqueError).toBeUndefined()
   }, 120_000)
 
+  it('独立审片超时:不重试,这一轮降级成只有数字体检', async () => {
+    await run('write_file', { file: 'shots/one.html', content: PAGE })
+    await run('put_film', { film: film() })
+    const out = 'film.mp4'
+    execFileSync(ffmpegPath(), ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc=size=320x180:rate=10:duration=2', '-pix_fmt', 'yuv420p', join(dir, out)])
+    let calls = 0
+    const slow: LLM = {
+      chat: async () => {
+        calls++
+        throw new LLMTimeoutError('LLM 请求超时(180000ms,idle)')
+      },
+    }
+    const result = await executeTool('review_film', { out }, { ...ctx(), llm: slow })
+    expect(result.result.ok).toBe(true)
+    // 超时只发一次:重发同一个请求只会把这一轮再拖一遍
+    expect(calls).toBe(1)
+    expect(result.result.critique).toBeNull()
+    expect(String(result.result.critiqueError)).toContain('超时')
+    expect(String(result.result.note)).toContain('超时后没有重试')
+    expect(result.result.report).toBeTruthy()
+  }, 120_000)
+
   it('撤销一轮:这一轮新建的文件与出的成片一并撤掉;之前就有的素材留着', async () => {
     openRound()
     await run('write_file', { file: 'shots/one.html', content: PAGE })
@@ -1425,7 +1500,7 @@ describe('剪辑单与门禁', () => {
     await run('write_file', { file: 'shots/two.html', content: PAGE })
     adoptFile('film.mp4', 'mp4')
     closeRound()
-    expect(workspace.undoLastRound()).toEqual({ round: 2, restored: 2, kept: [] })
+    expect(workspace.undoLastRound()).toEqual({ round: 2, rounds: [2], restored: 2, kept: [] })
     expect(existsSync(join(dir, 'shots/two.html'))).toBe(false)
     expect(existsSync(join(dir, 'film.mp4'))).toBe(false)
     expect(workspace.images()).toEqual([])
@@ -1549,7 +1624,7 @@ describe('剪辑单与门禁', () => {
     openRound()
     await run('write_file', { file: 'shots/one.html', content: PAGE.replace('duration: 4', 'duration: 5') })
     closeRound()
-    expect(workspace.undoLastRound()).toEqual({ round: 2, restored: 1, kept: [] })
+    expect(workspace.undoLastRound()).toEqual({ round: 2, rounds: [2], restored: 1, kept: [] })
     expect(readFileSync(join(dir, 'shots/one.html'), 'utf8')).toBe(PAGE)
   })
 
@@ -2115,6 +2190,26 @@ describe('旁白供应商与音色', () => {
     const mimo = await executeTool('list_voices', { provider: 'mimo' }, { workspace, capabilities: withMimo, references: { lemoLib: null, filmDir: dir } })
     expect(mimo.result.ok).toBe(true)
     expect((mimo.result.voices as unknown[]).length).toBe(9)
+  })
+
+  it('list_voices 把另起的入口一起列出来,带自己的 id 与标签', async () => {
+    const caps = createCapabilities({
+      env: {
+        MOTIONSHOT_TTS_PROVIDER_MIMO2_TYPE: 'mimo',
+        MOTIONSHOT_TTS_PROVIDER_MIMO2_KEY: 'k',
+        MOTIONSHOT_TTS_PROVIDER_MIMO2_LABEL: 'MiMo 备用',
+      },
+      fetchImpl,
+    })
+    const seen = await executeTool('list_voices', { provider: 'mimo2' }, { workspace, capabilities: caps, references: { lemoLib: null, filmDir: dir } })
+    expect(seen.result.ok).toBe(true)
+    // 查的是入口 id,不是协议名:同一个协议可以挂多份
+    expect(seen.result.provider).toBe('mimo2')
+    expect((seen.result.voices as unknown[]).length).toBe(9)
+    expect(seen.result.providers).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: 'edge', protocol: 'edge' }),
+      expect.objectContaining({ id: 'mimo2', protocol: 'mimo', label: 'MiMo 备用' }),
+    ]))
   })
 
   it('generate_voice 记下片子的供应商与音色,之后沿用', async () => {

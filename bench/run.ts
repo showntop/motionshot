@@ -22,7 +22,7 @@ interface Brief {
   platform?: string
   style?: string
   say: string
-  expect: { seconds: number; orientation: 'landscape' | 'portrait'; voice: boolean; music: boolean; chapters?: boolean }
+  expect: { seconds: number; orientation: 'landscape' | 'portrait'; voice: boolean; music: boolean; parts?: boolean }
 }
 
 const here = import.meta.dirname

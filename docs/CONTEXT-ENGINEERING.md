@@ -64,6 +64,10 @@ voice.js                      voice.js
 
 验收:`tsc --noEmit` 无输出、`vitest run` 全绿;180 镜假剪辑单验证 `patch_film` 回执 <1k;`export_subtitles({out:'film.html'})` 被拒。
 
+**批 1 已全部落地**(T01 / T02 / M01):`put_film` / `patch_film` / `mix_audio` 的回执不再带 `film: doc`;`guardedFile` 拦 `voice.js`,`guardedOut` 复用到 `export_subtitles` / `make_poster` / `render_film` 的 `out`;`stateIndex` 多了「自绘的画面代码」一段。
+
+同一类问题还剩一处:`get_workspace` 的回执带整份剪辑单——已改成只回摘要(画幅、片段数、时长、轨道数),180 镜的片子实测回执 2.3 万 → 7.1k 字符;某个片段的精确字段走 `read_file(clip=…)`,整份走 `read_file(file="film.html")`。
+
 ### 批 2:量准预算(不改行为)
 
 | ID | 改动 |
@@ -162,7 +166,7 @@ voice.js                      voice.js
 | `find_audio` + `use_audio` | 同一个理由:`find_audio` 是 `readOnly`、`use_audio` 会写 `assets/`,合并后重查候选第 3 次起会被拦,而查候选没有副作用 |
 | `ask_user`/`request_approval`/`propose_options` | 三种 `Pause.kind`,都在 `PAUSE_TOOLS` 里豁免熔断;2479 字会摊到每次提问 |
 | `references`/`research`/`memory`/`recall` | 四种存储、四种生命周期;合并会同时失去来源结构、80 字约束、seq 语义与只读标记 |
-| `plan_chapters` + `mark_chapter` | 只省 179 字,`prompt.ts` / `director.ts` 都要改 |
+| `plan_parts` + `mark_part` | 只省 179 字,`prompt.ts` / `director.ts` 都要改 |
 
 
 ## 待定决策

@@ -49,7 +49,7 @@ describe('库结构', () => {
   })
 
   it('v2:决策可以挂在工作区上,film_id 与 workspace_id 二选一', () => {
-    expect(MIGRATIONS.map((migration) => migration.version)).toEqual([1, 2, 3, 4])
+    expect(MIGRATIONS.map((migration) => migration.version)).toEqual([1, 2, 3, 4, 5])
     const rebuild = statementsOf(SQLITE, 1)
     expect(rebuild).toHaveLength(4)
     expect(rebuild[0]).toContain('workspace_id TEXT REFERENCES workspace(id) ON DELETE CASCADE')
@@ -79,5 +79,11 @@ describe('库结构', () => {
       'ALTER TABLE film ADD COLUMN render_failed TEXT',
     ])
     expect(statementsOf(POSTGRES, 3)[2]).toBe('ALTER TABLE film ADD COLUMN render_failed jsonb')
+  })
+
+  it('v5:对话行记下是谁开的与属于哪一批:两种方言同一套语句', () => {
+    const expected = ["ALTER TABLE conversation ADD COLUMN agent_key TEXT NOT NULL DEFAULT 'main'", 'ALTER TABLE conversation ADD COLUMN batch_id TEXT']
+    expect(statementsOf(SQLITE, 4)).toEqual(expected)
+    expect(statementsOf(POSTGRES, 4)).toEqual(expected)
   })
 })

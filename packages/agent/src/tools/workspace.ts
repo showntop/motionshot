@@ -2,7 +2,7 @@
 import { existsSync, readdirSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { capabilitySummary } from '@motionshot/capabilities'
-import { FILM_META_FILE, PLAN_NOTE_LOCK, PLAN_ROW_PREFIX, addFilm, cleanFilmTitle, normalizePlan, planRowLock, prunePlanLocks, readFilmMeta, readPlan, readWorkspaceInfo, slug, uniqueName, validName, writePlan, writeWorkspaceInfo, type PlanRow, type WorkspaceInfo, type WorkspacePlan } from '@motionshot/protocol'
+import { FILM_META_FILE, PLAN_NOTE_LOCK, PLAN_ROW_PREFIX, addFilm, cleanFilmTitle, filmDuration, normalizePlan, planRowLock, prunePlanLocks, readFilmMeta, readPlan, readWorkspaceInfo, slug, uniqueName, validName, writePlan, writeWorkspaceInfo, type FilmDoc, type PlanRow, type WorkspaceInfo, type WorkspacePlan } from '@motionshot/protocol'
 import type { FilmWorkspace, Stage } from '../film-workspace.js'
 import { isReferenceSrc } from '../reference.js'
 import { referenceTools } from './references.js'
@@ -105,12 +105,29 @@ function lockedPlan(plan: WorkspacePlan): { note?: boolean; rows: string[] } {
   }
 }
 
+/**
+ * 剪辑单的摘要:整份剪辑单不进回执。180 镜的一份约 2.6 万字符,get_workspace 在长片里要被调几十次,
+ * 每次都把它整份写进分片;要看某个片段的精确字段用 read_file(clip=…),要整份用 read_file(file="film.html")。
+ * 轨道只给条数:给了 tracks 数组,回执又会被当成整份剪辑单。
+ */
+function filmOutline(film: FilmDoc): Record<string, unknown> {
+  const seconds = filmDuration(film)
+  return {
+    width: film.width,
+    height: film.height,
+    clips: film.tracks.reduce((sum, track) => sum + track.clips.length, 0),
+    ...(seconds !== null ? { seconds } : {}),
+    trackCount: film.tracks.length,
+    note: '这是摘要,不是整份剪辑单:某个片段的精确字段用 read_file(clip="片段 id"),整份用 read_file(file="film.html")。',
+  }
+}
+
 export const workspaceTools: ToolDefinition[] = [
   {
     name: 'get_workspace',
     readOnly: true,
     description:
-      '读取现状摘要:镜数、时长、校验问题、门禁、本片信息、工作区约束、可用能力和一键重建命令 build。不带整份剪辑单和文件全文;要看剪辑单或某一页用 read_file。开工消息里已有记忆摘要时,不必为了看全貌再调它。工作区层的对话里只回工作区层的信息与已有的片子。',
+      '读取现状摘要:镜数、时长、校验问题、门禁、本片信息、工作区约束、可用能力和一键重建命令 build。film 只是剪辑单的摘要(画幅、片段数、时长、轨道数),不带整份剪辑单和文件全文;要看某个片段用 read_file(clip=…),要看剪辑单或某一页用 read_file。开工消息里已有记忆摘要时,不必为了看全貌再调它。工作区层的对话里只回工作区层的信息与已有的片子。',
     parameters: schema({}),
     async run(_args, ctx) {
       const { workspace } = ctx
@@ -141,7 +158,7 @@ export const workspaceTools: ToolDefinition[] = [
           : {}),
         ...(summary?.self.variantOf ? { variant: `本片是 ${summary.self.variantOf} 的变体:剪辑单、页面、素材都已带过来。只重做用户要求的部分,没要求的镜头、旁白、配乐原样保留。` } : {}),
         build: buildCommand(workspace.home),
-        film: read?.project.film ?? null,
+        film: read ? filmOutline(read.project.film) : null,
         issues: read?.issues ?? [],
         checkpoints: workspace.checkpoints(),
         reviewRounds: workspace.reviewRounds(),
@@ -162,7 +179,7 @@ export const workspaceTools: ToolDefinition[] = [
   },
   {
     name: 'request_approval',
-    description: '请用户确认一个创作阶段:treatment=风格与叙事,look=分镜与关键帧,sample=样片。look 未确认时 render_film 会拒绝整片渲染;超过 30 秒的成片还要 sample 确认。不要请用户确认分章或技术步骤。',
+    description: '请用户确认一个创作阶段:treatment=风格与叙事,look=分镜与关键帧,sample=样片。look 未确认时 render_film 会拒绝整片渲染;超过 30 秒的成片还要 sample 确认。不要请用户确认制作段落或技术步骤。',
     parameters: schema({ stage: str('treatment | look | sample'), summary: str('给用户看的说明:用风格、叙事、分镜、关键帧这些词,不要提工具或文件') }, ['stage', 'summary']),
     async run(args) {
       const stage = text(args, 'stage')
@@ -321,6 +338,9 @@ export const workspaceTools: ToolDefinition[] = [
       const guarded = guardedFile(workspace, file)
       if (guarded) return fail(guarded)
       const rel = workspace.rel(target)
+      // 并行写镜头的写手只放行自己那几页
+      const denied = ctx.writeGuard?.(rel)
+      if (denied) return fail(denied)
       const inAssets = rel.split('/')[0] === 'assets'
       let credit: { source: string; license: string; author?: string; url?: string } | null = null
       if (inAssets) {
@@ -390,6 +410,9 @@ export const workspaceTools: ToolDefinition[] = [
       const guarded = guardedFile(workspace, file)
       if (guarded) return fail(`删不了 ${file}:${guarded}`)
       const rel = workspace.rel(target)
+      // 并行写镜头的写手只放行自己那几页
+      const denied = ctx.writeGuard?.(rel)
+      if (denied) return fail(`删不了 ${file}:${denied}`)
       if (!existsSync(target)) return fail(`文件不存在:${file}`)
       // 只删这一轮新产出的:变更集里记着「改前不存在」的才是这一轮建的。
       // 开工前就有的东西属于用户或之前的轮次(已交付的成片、用户传的素材、上一轮做的页面),删了没有回头路。

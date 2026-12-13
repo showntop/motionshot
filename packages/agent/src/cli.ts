@@ -5,13 +5,16 @@
 // 门禁、手改与决策审计在库里:片子必须在库中(--root 指向的那个库),没有库的散文件夹做不了片。
 // 每一轮的改动直接落在片子里并记进库里的变更集:做错了在界面上撤销这一轮,文件回到开工前的样子。
 import { createInterface } from 'node:readline'
+import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createCapabilities } from '@motionshot/capabilities'
-import { libraryRoot, slug } from '@motionshot/protocol'
+import { libraryRoot, slug, type PlanShot } from '@motionshot/protocol'
 import { filmRecord, humanDecisions, libraryService, openLibraryDatabase, type HumanDecisions, type LibraryRecord, type LibraryService } from '@motionshot/store'
 import { createAgent, type Agent, type AgentEvent, type AgentOutcome } from './agent.js'
 import { audioSources } from './audio.js'
-import { runChapters } from './director.js'
+import { runParts } from './director.js'
+import { runShots } from './shots.js'
+import { FilmWorkspace } from './film-workspace.js'
 import { llmFromEnv } from './agent.js'
 import { qualityProfile, autoReply, type Pause } from './tools/shared.js'
 
@@ -24,8 +27,14 @@ interface Options {
   workspace?: string
   film?: string
   maxSteps: number
-  /** 按章推进长片:每章一个干净上下文 */
-  chapters: boolean
+  /** 按制作段落推进长片:每段一个干净上下文 */
+  parts: boolean
+  /** 并行写镜头:把分镜表里的镜头分给几个写手同时写 */
+  shots: boolean
+  /** 并行写镜头的镜头清单(JSON 数组);不给就用片子里选定的分镜结构 */
+  shotsFile?: string
+  /** 几个写手同时写 */
+  workers?: number
   /** 提问时自动回「按你的判断来」(无人值守) */
   autoAnswer: boolean
   /** 门禁自动批准:只给测试集用 */
@@ -35,15 +44,17 @@ interface Options {
 }
 
 const HELP = `用法:pnpm agent [--brief "一句话简报"] [--root <目录> --workspace <名> --film <名>] [--variant-of <同工作区的片子>] [--max-steps 600]
-      pnpm agent --chapters [--root <目录> --workspace <名> --film <名>] [--budget 400] [--auto-answer]
+      pnpm agent --parts [--root <目录> --workspace <名> --film <名>] [--budget 400] [--auto-answer]
+      pnpm agent --shots [--shots-file <shots.json>] [--workers 3] [--root <目录> --workspace <名> --film <名>] [--budget 400]
   库根缺省是当前目录(库在 <当前目录>/.motionshot/);工作区或片子不存在就建;没给工作区时缺省 --workspace untitled --film main
   --variant-of:做一部变体,剪辑单、页面、素材原样带过来,只重做你要求的部分
-  --chapters:长片按章推进,每章一个干净上下文;跑到等用户确认的章就停
+  --parts:长片按制作段落推进,每段一个干净上下文;跑到等用户确认的段就停
+  --shots:并行写镜头,把镜头分给几个写手同时写(每人只写自己那几页);镜头清单来自 --shots-file,不给就用片子里选定的分镜结构
   --auto-answer:无人值守;提问自动回「按你的判断来」,候选方案自动挑推荐的那一版
   --auto-approve:门禁自动批准,只给测试集用`
 
 function parse(argv: string[]): Options {
-  const options: Options = { root: '.', maxSteps: qualityProfile().maxSteps, chapters: false, autoAnswer: false, autoApprove: false }
+  const options: Options = { root: '.', maxSteps: qualityProfile().maxSteps, parts: false, shots: false, autoAnswer: false, autoApprove: false }
   const take = (index: number): string => argv[index + 1] ?? ''
   for (let index = 0; index < argv.length; index++) {
     const arg = argv[index] ?? ''
@@ -58,7 +69,10 @@ function parse(argv: string[]): Options {
     else if (arg === '--label') options.label = take(index++)
     else if (arg === '--max-steps') options.maxSteps = Number(take(index++)) || qualityProfile().maxSteps
     else if (arg === '--budget') options.budget = Number(take(index++)) || undefined
-    else if (arg === '--chapters') options.chapters = true
+    else if (arg === '--workers') options.workers = Number(take(index++)) || undefined
+    else if (arg === '--shots-file') options.shotsFile = take(index++)
+    else if (arg === '--parts') options.parts = true
+    else if (arg === '--shots') options.shots = true
     else if (arg === '--auto-answer') options.autoAnswer = true
     else if (arg === '--auto-approve') options.autoApprove = true
     else if (!arg.startsWith('-') && !options.brief) options.brief = arg
@@ -122,13 +136,63 @@ async function main(): Promise<void> {
   }
 }
 
+/** 并行写镜头的镜头清单:--shots-file 给的 JSON 数组,否则用片子里选定的分镜结构(提案里挑中的那一版) */
+function shotsOf(options: Options, filmDir: string, record: LibraryRecord): PlanShot[] {
+  if (options.shotsFile) {
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(readFileSync(options.shotsFile, 'utf8'))
+    } catch (error) {
+      throw new Error(`读不了镜头清单 ${options.shotsFile}:${error instanceof Error ? error.message : String(error)}`)
+    }
+    const list = Array.isArray(parsed) ? parsed : (parsed as { shots?: unknown })?.shots
+    if (!Array.isArray(list) || list.length === 0) throw new Error(`镜头清单要是非空数组:[{ id, title, say?, seconds? }]:${options.shotsFile}`)
+    return list as PlanShot[]
+  }
+  const structure = new FilmWorkspace(filmDir, record).decision('treatment')?.structure
+  if (!structure || structure.shots.length === 0) {
+    throw new Error('这部片子还没有选定的分镜结构:先用 --brief 让 agent 出分镜并让用户选定,或用 --shots-file 给一份镜头清单')
+  }
+  return structure.shots
+}
+
 async function run(options: Options, filmDir: string, record: LibraryRecord, human: HumanDecisions): Promise<void> {
-  if (options.chapters) {
-    // 按章推进:每章一个干净上下文,跑到等用户确认的章就停;批准永远由用户给
+  if (options.shots) {
+    // 并行写镜头:镜头清单来自 --shots-file,不给就用片子里选定的分镜结构
+    const llm = llmFromEnv()
+    if (!llm) throw new Error('未配置 LLM:在 .env 里填 MOTIONSHOT_LLM_KEY 与 MOTIONSHOT_LLM_MODEL(任意 OpenAI 兼容接口)')
+    const shots = shotsOf(options, filmDir, record)
+    console.log(`片子:${filmDir};并行写 ${shots.length} 个镜头`)
+    const result = await runShots({
+      filmDir,
+      shots,
+      record,
+      llm,
+      capabilities: createCapabilities({ audioSources: audioSources() }),
+      maxSteps: options.maxSteps,
+      ...(options.workers ? { workers: options.workers } : {}),
+      ...(options.budget ? { budget: options.budget } : {}),
+      onEvent: (worker, event) => {
+        if (event.type === 'tool') console.log(`  · [${worker.shots.join('、')}] ${event.name} ${event.ok ? '' : '✗ '}${event.note ?? event.detail.slice(0, 160)}`)
+      },
+    })
+    for (const worker of result.workers) {
+      console.log(`  写手 ${worker.key}(${worker.shots.join('、')}):${worker.status}${worker.error ? ` —— ${worker.error}` : ''}`)
+      if (worker.text?.trim()) console.log(`    ${worker.text.trim().replace(/\n+/g, ' ')}`)
+    }
+    console.log(`工具调用 ${result.used}/${result.budget}`)
+    if (result.missing.length > 0) {
+      console.error(`这些镜头还没有页面:${result.missing.join('、')}(再跑一次 --shots,或让 agent 补写)`)
+      process.exitCode = 1
+    }
+    return
+  }
+  if (options.parts) {
+    // 按制作段落推进:每段一个干净上下文,跑到等用户确认的段就停;批准永远由用户给
     const llm = llmFromEnv()
     if (!llm) throw new Error('未配置 LLM:在 .env 里填 MOTIONSHOT_LLM_KEY 与 MOTIONSHOT_LLM_MODEL(任意 OpenAI 兼容接口)')
     console.log(`片子:${filmDir}`)
-    const result = await runChapters({
+    const result = await runParts({
       filmDir,
       record,
       human,
@@ -138,9 +202,9 @@ async function run(options: Options, filmDir: string, record: LibraryRecord, hum
       ...(options.budget ? { budget: options.budget } : {}),
       autoAnswer: options.autoAnswer,
       autoApprove: options.autoApprove,
-      onEvent: (_chapter, event) => onEvent(event),
+      onEvent: (_part, event) => onEvent(event),
     })
-    for (const run of result.chapters) console.log(`  ${run.id} 《${run.title}》:${run.status}`)
+    for (const run of result.parts) console.log(`  ${run.id} 《${run.title}》:${run.status}`)
     console.log(`工具调用 ${result.used}/${result.budget}${result.stopped ? `;停下:${result.stopped}` : ''}`)
     return
   }

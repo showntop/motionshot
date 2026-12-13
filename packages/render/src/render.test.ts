@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { artifactFromLog, checkFilm, filmKey, openfilmBin, renderArgs, renderFilm, renderStills } from './index.js'
+import { artifactFromLog, checkFilm, filmKey, openfilmBin, renderArgs, renderFilm, renderStills, withProjectLock } from './index.js'
 import { writeFileInProject } from '@motionshot/protocol'
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -78,6 +78,30 @@ describe.skipIf(process.env.MOTIONSHOT_NET !== '1')('真实渲染(需要 MOTIONS
       expect(existsSync(join(dir, still.image))).toBe(true)
       const look = await checkFilm(dir)
       expect(look.deterministic, look.log).toBe(true)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  }, 240_000)
+
+  it('同一个项目里的调用排成一队:两个页面取同一时刻的静帧各拿各的那张', async () => {
+    const dir = project()
+    try {
+      const colored = (color: string): string => `<!doctype html><html><head><meta charset="utf-8"></head><body style="margin:0">
+<script type="module">window.film = { duration: 2, ready: Promise.resolve(), frame(t) { document.body.style.background = '${color}' } };</script>
+</body></html>`
+      writeFileInProject(dir, 'shots/red.html', colored('#ff0000'))
+      writeFileInProject(dir, 'shots/blue.html', colored('#0000ff'))
+      // 渲染与收产物在同一个锁里:第二个调用不启动,第一个的产物就不会被盖掉
+      const shoot = async (src: string): Promise<Buffer> =>
+        withProjectLock(dir, async () => {
+          const still = await renderStills(dir, { src, ts: [0.5] })
+          return readFileSync(join(dir, still.image))
+        })
+      const [red, blue] = await Promise.all([shoot('shots/red.html'), shoot('shots/blue.html')])
+      expect(red.length).toBeGreaterThan(0)
+      expect(blue.length).toBeGreaterThan(0)
+      // 两张不是同一张:OpenFilm 按时刻命名静帧,不排队的话后一个会盖掉前一个
+      expect(red.equals(blue)).toBe(false)
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }

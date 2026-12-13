@@ -152,7 +152,7 @@ export interface SmartRenderOptions extends RenderOptions {
   minSeconds?: number
   /** 段至少多长,更短的并成一段;缺省取环境变量 MOTIONSHOT_SEGMENT_MERGE_SECONDS,再缺省 0(不并) */
   mergeSeconds?: number
-  /** 同时渲几段;缺省取环境变量 MOTIONSHOT_RENDER_CONCURRENCY,再缺省 2 */
+  /** 同时渲几段;缺省取环境变量 MOTIONSHOT_RENDER_CONCURRENCY,再缺省 2(4 核以上) */
   concurrency?: number
   fps?: number
 }
@@ -176,11 +176,11 @@ export function minSecondsFromEnv(env: NodeJS.ProcessEnv = process.env): number 
   return Number.isFinite(asked) && asked >= 0 ? asked : DEFAULT_MIN_SECONDS
 }
 
-/** 同时渲几段:缺省 2(每段渲染器自己已经开多个浏览器,再多只是互相抢 CPU),每次调用时读环境变量 */
+/** 同时渲几段:缺省 2(4 核以上;每段渲染器自己已经开多个浏览器,再多只是互相抢 CPU),每次调用时读环境变量 */
 export function concurrencyFromEnv(env: NodeJS.ProcessEnv = process.env): number {
   const asked = Number(env.MOTIONSHOT_RENDER_CONCURRENCY)
   if (Number.isFinite(asked) && asked >= 1) return Math.floor(asked)
-  return Math.max(1, Math.min(2, Math.floor(cpus().length / 8)))
+  return Math.max(1, Math.min(2, Math.floor(cpus().length / 4)))
 }
 
 /** 段至少多长:更短的段并成一段,省掉每段另起浏览器的开销;缺省不并 */

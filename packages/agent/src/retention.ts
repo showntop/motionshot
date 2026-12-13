@@ -51,12 +51,14 @@ function compactShard(home: string, round: number): boolean {
 /**
  * 分片保留策略:把早于最近 keepRounds 轮的分片压成首末两行,返回压过的轮次。
  * alive 是库里还活着的轮次(从旧到新);已经撤销的轮次没人读,同样压掉。
+ * running 是正在写的轮次:并行写镜头时它们可能比最近几轮都老,压掉就把还在写的对话丢了,一律不碰。
  */
-export function compactShards(home: string, alive: number[], options: { keepRounds?: number } = {}): number[] {
+export function compactShards(home: string, alive: number[], options: { keepRounds?: number; running?: number[] } = {}): number[] {
   const newest = new Set(alive.slice(-(options.keepRounds ?? keepRoundsFromEnv())))
+  const busy = new Set(options.running ?? [])
   const compacted: number[] = []
   for (const round of shardRounds(home)) {
-    if (newest.has(round) || !compactShard(home, round)) continue
+    if (newest.has(round) || busy.has(round) || !compactShard(home, round)) continue
     compacted.push(round)
   }
   return compacted

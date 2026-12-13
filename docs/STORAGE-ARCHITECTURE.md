@@ -13,7 +13,7 @@
 - **SQL 只用标准语法**;本地 SQLite、web Postgres 共用一套 schema。
 - **文件寻址**:本地用相对路径、web 用对象存储 key;导出包自包含。
 - **目录布局**:整个库在 `<库根>/.motionshot/` 之下;工作区与片子各自的状态放在 `<对象>/.state/`,片子目录 = 纯内容 + 自己的 `.state/`,仍可整体拷走(4.1)。
-- **不引入"章"的概念**:分章产品交互已于 2026-12-06 取消(`docs/ROADMAP.md:270`),内部排期留文件。
+- **不引入"章"的概念**:分章产品交互已于 2026-12-06 取消(`docs/ROADMAP.md:270`),内部排期(制作段落)留文件。
 
 ## 1. 现状诊断
 
@@ -119,7 +119,7 @@
 | 对话状态与用量 | 库 | agent | **永久** | 列表与撤销要查;用量要跨片聚合 |
 | 对话过程(事件) | 文件 | agent | 保留策略 | agent 恢复读;按轮分片 |
 | 内部排期 | 文件 | agent | 随片 | 只给 agent 看 |
-| 跨章短记忆与台账 | 文件 | agent | 随片 | 整读整写 |
+| 跨段短记忆与台账 | 文件 | agent | 随片 | 整读整写 |
 | 剪辑单、镜头页面、时间线 | 文件 | agent | 永久 | OpenFilm 只吃文件 |
 | 素材 | 文件,索引进库 | agent | 永久 | `call_key` 映射无法从目录推导 |
 | 分段渲染缓存 | 文件 | 渲染 | LRU | 目录扫描即得,淘汰看 `mtime` |
@@ -171,8 +171,8 @@
         ├── .openfilm/          外部渲染器自己的目录
         └── .state/
             ├── film.json       需求 / 音色
-            ├── chapters.json   内部排期
-            ├── memory.json     跨章短记忆(含风格锚)
+            ├── parts.json      内部排期
+            ├── memory.json     跨段短记忆(含风格锚)
             ├── research.json  voice-index.json  fonts.json  music.json
             ├── credits.json    第三方素材与许可(权威)
             ├── conversation/   事件与对话,按轮分片
@@ -211,9 +211,9 @@
 | `.state/workspace.json` | 约束 + `human_locks` | UI(API 代理)、agent `update_workspace` |
 | `.state/series.json` | 总述 + 有序选题表 + `human_locks` | UI(API 代理)、agent `update_plan` |
 | `.state/film.json` | `brief` / `topic` / `narrative` / `voiceProvider` / `voice` | UI(API 代理) |
-| `.state/chapters.json` | 长片内部排期与进度 | agent `plan_chapters` / `mark_chapter` |
+| `.state/parts.json` | 长片内部排期与进度 | agent `plan_parts` / `mark_part` |
 | `.state/research.json` | 事实台账 | agent |
-| `.state/memory.json` | 跨章短记忆与连续性台账(term / technique / promise / style,每条 ≤ 80 字,只追加) | agent |
+| `.state/memory.json` | 跨段短记忆与连续性台账(term / technique / promise / style,每条 ≤ 80 字,只追加) | agent |
 | `.state/voice-index.json`、`fonts.json`、`music.json` | 配音、字体、配乐记录 | agent |
 | `.state/credits.json` | 第三方素材与许可(权威;片子根的 `credits.md` 由它导出) | agent |
 | `.state/conversation/<round>.jsonl` | 事件与对话,一行一条 | agent |
@@ -221,7 +221,7 @@
 | `.state/cache/render/`、`stills/`、`samples/` | 大二进制:分段缓存、关键帧与联系表、样片 | 渲染、agent |
 | `.state/guides/`、`reference/` | 片子自带的风格指南与参考素材,agent 只读 | 用户 |
 
-`chapters.json` 留文件的依据:`docs/ROADMAP.md:270`(2026-12-06)已取消「分章 / 按章推进 / 确认这一章」的产品交互,拆段只在 agent 内部排期;实测 `films/` 下 **0 个 `chapters.json`**。它量小、整读整写、只给 agent 看,进库只会增加表与迁移成本;`memory.json` 同理。
+`parts.json` 留文件的依据:`docs/ROADMAP.md:270`(2026-12-06)已取消「分章 / 按章推进 / 确认这一章」的产品交互,拆段只在 agent 内部排期;实测 `films/` 下 **0 个 `parts.json`**。它量小、整读整写、只给 agent 看,进库只会增加表与迁移成本;`memory.json` 同理。
 
 **路径约定**:5.4 与第 6 节里出现的 `conversation/`、`objects/`、`cache/`、`stills/`、`samples/` 一律相对所在对象的 `.state/`;内容文件(`film.html`、`shots/`、`assets/`)相对片子目录。
 
@@ -344,6 +344,8 @@ CREATE TABLE conversation (
   film_id TEXT NOT NULL REFERENCES film(id) ON DELETE CASCADE,
   round INTEGER NOT NULL,                -- 第几轮
   status TEXT NOT NULL DEFAULT 'running', -- running|committed|voided
+  agent_key TEXT NOT NULL DEFAULT 'main', -- 谁开的这一轮:主对话是 main;并行写镜头的每个写手各有各的键(迁移 v5)
+  batch_id TEXT,                          -- 并行的一批:同一批的轮次撤销时一起撤(迁移 v5)
   model TEXT,
   requests INTEGER NOT NULL DEFAULT 0,
   prompt_tokens INTEGER NOT NULL DEFAULT 0,
@@ -451,6 +453,8 @@ agent 每一步
 **成本 O(改动量)** 而非 O(片子大小),长片关键;**没有合并阶段**,因此没有"合并丢东西"这类缺陷。`objects/` 按 sha256 去重,180 个镜头页面反复改,实际存的版本数远少于修改次数。
 
 **撤销不是单事务**:`conversation.status` 与 `journal` 在库里同一个事务,文件回滚在文件系统上,靠**写前日志 + 幂等**保证安全——崩溃后 journal 有记录而文件没改,回滚时写回 before 内容,结果相同,可重试。
+
+**并行的一批一起撤**(迁移 v5):并行写镜头时每个写手各开一轮(`agent_key` 各不相同),同一批带同一个 `batch_id`。用户撤销「这一轮」时整批一起撤,回滚按 `journal.id` **全局倒序**——按轮分开回滚会把后写的版本当成用户手改而留下。恢复对话、重开对话只认自己的 `agent_key`:写手的轮次不进主对话,主对话的轮次也不进写手的。
 
 **失败降级**:journal 丢失或损坏时退回"该轮未提交",界面明确提示"这一轮改到一半,可继续或放弃"。
 

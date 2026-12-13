@@ -81,7 +81,11 @@ export interface SttCapability {
   transcribe(audio: MediaBytes, language?: string): Promise<SttResult>
 }
 
-export type TtsProvider = 'openai' | 'minimax' | 'mimo' | 'edge' | 'elevenlabs' | 'volcengine'
+/** 旁白适配器协议:一个协议一个实现,入口可以按协议挂多份(国内外站、两个网关) */
+export type TtsProtocol = 'openai' | 'minimax' | 'mimo' | 'edge' | 'elevenlabs' | 'volcengine'
+
+/** 一个旁白入口的 id:内置的是协议名,也可以在环境变量里另起(小写字母与数字) */
+export type TtsProvider = string
 
 export interface TtsVoice {
   /** 供应商的音色 ID(或自建的克隆音色) */
@@ -101,18 +105,24 @@ export interface TtsVoice {
 
 export interface TtsCapability {
   readonly available: true
+  /** 入口 id(film.json 记的是它) */
   readonly provider: TtsProvider
+  /** 用哪个适配器;同一个协议可以挂多个入口 */
+  readonly protocol: TtsProtocol
   synthesize(request: TtsRequest): Promise<TtsResult>
   /** 这个供应商可选的音色;远端列表失败时抛错 */
   voices(): Promise<TtsVoice[]>
 }
 
-/** 同时配置的旁白供应商;新片子用 default,已有片子按 film.json 里记的 provider 取 */
+/** 同时配置的旁白入口;新片子用 default,已有片子按 film.json 里记的 provider 取 */
 export interface TtsRegistry {
+  /** 没指定入口时用谁 */
   default: TtsProvider
-  providers: Partial<Record<TtsProvider, TtsCapability>>
-  /** 没配好的原因,按 provider 记 */
-  unavailable: Partial<Record<TtsProvider, string>>
+  providers: Record<string, TtsCapability>
+  /** 没配好或配错的原因,按入口 id 记 */
+  unavailable: Record<string, string>
+  /** 给人看的入口名(没配就用 id) */
+  labels: Record<string, string>
 }
 
 export type AudioKind = 'music' | 'sfx'
@@ -199,7 +209,7 @@ export interface AudioSource {
   readonly license: string
   readonly available: boolean
   readonly reason?: string
-  /** 单段上限(秒);超过要按章分段 */
+  /** 单段上限(秒);超过要按制作段落分段 */
   readonly maxSeconds?: number
   generate?(request: AudioRequest): Promise<AudioRender>
   search?(request: AudioRequest): Promise<AudioCandidate[]>

@@ -1,4 +1,4 @@
-// 实测:配乐合成的耗时与体积(决定长片要不要按章生成并压缩)。
+// 实测:配乐合成的耗时与体积(决定长片要不要按制作段落生成并压缩)。
 // 用法:pnpm tsx bench/spikes/music.ts
 import { MUSIC_MAX_SECONDS, buildScore, renderSynth } from '@motionshot/render'
 

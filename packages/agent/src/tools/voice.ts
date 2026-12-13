@@ -152,7 +152,7 @@ export const voiceTools: ToolDefinition[] = [
     description:
       '列出旁白供应商与可选音色:name 和 id 一起给用户看,words=native 表示这个供应商自带逐词时间。换音色/供应商或用户问有哪些声音时先查这里,不要自己编音色 ID。同一个供应商查一次就够,不要用相同参数重复调用——结果不会变。只在片子第一句用 generate_voice 的 provider / voice 落下选择。',
     parameters: schema({
-      provider: str('供应商:edge / openai / minimax / mimo / elevenlabs / volcengine;缺省当前片子的供应商'),
+      provider: str('供应商:内置的 edge / openai / minimax / mimo / elevenlabs / volcengine,或配置里另起的入口 id;缺省当前片子的供应商'),
       search: str('按名字、ID 或标签过滤'),
       language: str('按语种过滤,如 zh、en'),
       limit: num('最多返回多少个,缺省 40'),
@@ -180,6 +180,8 @@ export const voiceTools: ToolDefinition[] = [
       return done({
         provider,
         default: registry.default,
+        // 有哪些入口能换:同一个协议可能挂了多份(国内外站),别让模型以为只能在内置那几家之间选
+        providers: Object.entries(registry.providers).map(([id, capability]) => ({ id, protocol: capability.protocol, label: registry.labels[id] ?? id })),
         total: voices.length,
         voices: matched.slice(0, limit).map((voice) => ({
           id: voice.id,

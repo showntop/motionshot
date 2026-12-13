@@ -16,10 +16,10 @@ const versions = (driver: SqlDriver): number[] => driver.all<{ version: number }
 describe('迁移', () => {
   it('空库:建出 9 张表与变更集索引,版本记到最新', () => {
     const driver = openSqlite(':memory:')
-    expect(migrate(driver)).toBe(4)
+    expect(migrate(driver)).toBe(5)
     expect(tables(driver)).toEqual(['asset', 'checkpoint', 'conversation', 'decision', 'film', 'journal', 'override', 'schema_version', 'workspace'])
     expect(driver.get<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'journal_by_conversation'")).toEqual({ name: 'journal_by_conversation' })
-    expect(versions(driver)).toEqual([1, 2, 3, 4])
+    expect(versions(driver)).toEqual([1, 2, 3, 4, 5])
     expect(driver.get<{ applied_at: string }>('SELECT applied_at FROM schema_version WHERE version = 1')?.applied_at).toMatch(/^\d{4}-\d{2}-\d{2}T/)
     driver.close()
   })
@@ -28,7 +28,7 @@ describe('迁移', () => {
     const driver = openSqlite(':memory:')
     migrate(driver)
     const before = driver.get<{ n: number }>('SELECT count(*) AS n FROM schema_version')
-    expect(migrate(driver)).toBe(4)
+    expect(migrate(driver)).toBe(5)
     expect(driver.get<{ n: number }>('SELECT count(*) AS n FROM schema_version')).toEqual(before)
     driver.close()
   })
@@ -68,7 +68,7 @@ describe('迁移', () => {
   it('库比程序新:拒绝启动,不硬升', () => {
     const driver = openSqlite(':memory:')
     migrate(driver, [{ version: 7, note: '未来的版本', statements: () => ['CREATE TABLE future (id TEXT PRIMARY KEY)'] }])
-    expect(() => migrate(driver)).toThrow(/库结构是 v7,比这个程序认识的 v4 还新/)
+    expect(() => migrate(driver)).toThrow(/库结构是 v7,比这个程序认识的 v5 还新/)
     expect(() => migrate(driver, [])).toThrow(/比这个程序认识的 v0 还新/)
     driver.close()
   })
