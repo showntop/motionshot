@@ -7,15 +7,15 @@ import { spawn } from 'node:child_process'
 import { copyFileSync, createReadStream, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { dirname, extname, join, resolve } from 'node:path'
-import { Agent, FilmWorkspace, audioSources, fillOpenClips, llmFromEnv, llmProviders, providerBaseUrl, readPending, readViews, referenceNote, resolveLLMProvider, roundLabel, runParts, runShots, shardFile, storeReferences, workspaceScopeTools, workspaceSystemPrompt, type AgentEvent, type AgentOutcome, type ConversationItem, type LLM, type Pause, type RoundUsage, type StoredReference } from '@motionshot/agent'
+import { Agent, FilmWorkspace, MAX_ATTACHMENTS, audioSources, fillOpenClips, llmFromEnv, llmProviders, materialsReport, providerBaseUrl, readPending, readViews, resolveLLMProvider, roundLabel, runParts, runShots, shardFile, storeAttachments, usageLabel, workspaceScopeTools, workspaceSystemPrompt, type AgentEvent, type AgentOutcome, type ConversationItem, type LLM, type Pause, type RoundUsage, type StoredAttachment } from '@motionshot/agent'
 import { capabilitySummary, createCapabilities, selectTts, type Capabilities } from '@motionshot/capabilities'
-import { lemoPackInfo, listReferences, type ReferenceOptions } from '@motionshot/guides'
+import { lemoPackInfo, lemoStyleFrame, listReferences, type ReferenceOptions } from '@motionshot/guides'
 import { filmKey, pruneSegmentCache, renderFilmSmart, renderStills } from '@motionshot/render'
 import { SETTING_GROUPS, SETTING_KEYS, SettingsError, formatEnvValue, settingsView, updateEnv, validateSettings } from './settings.js'
 import { filmRecord, humanDecisions, libraryService, openLibraryDatabase, workspaceRecord, type FilmRow, type FilmStatus, type HumanDecisions, type WorkspaceRow } from '@motionshot/store'
 import { ffmpegPath, grabFrame, probe, review } from '@motionshot/review'
 import {
-  FILM_FILE, PLAN_NOTE_LOCK, STATE_DIR, cleanFilmTitle, clipLength, filmDuration, findFilm, isCapabilityQuestion, isChitchat, isPureDirective, libraryRoot, listCases, listWorkspaces, normalizePlan, parseFilm, planRowLock, prunePlanLocks, readCase, readFilmMeta, readPlan, readProject, readWorkspaceInfo, serializeFilm, slug, uniqueName, validName, writeFilmMeta, writePlan, writeWorkspaceInfo,
+  BRIEF_MAX, FILM_FILE, PLAN_NOTE_LOCK, STATE_DIR, cleanFilmTitle, clipLength, filmDuration, findFilm, isCapabilityQuestion, isChitchat, isPureDirective, libraryRoot, listCases, listWorkspaces, normalizePlan, parseFilm, planRowLock, prunePlanLocks, readCase, readFilmMeta, readPlan, readProject, readWorkspaceInfo, serializeFilm, slug, uniqueName, validName, writeFilmMeta, writePlan, writeWorkspaceInfo,
   type Clip, type FilmDoc, type Override, type PlanShot, type WorkspaceEntry, type WorkspaceInfo, type WorkspacePlan,
 } from '@motionshot/protocol'
 
@@ -67,19 +67,47 @@ const STILLS = `${STATE_DIR}/stills`
 const THUMBS = `${STATE_DIR}/cache/thumbs`
 const ASSET_FILE = /^[a-z0-9][a-z0-9.-]*\.(png|jpe?g|webp|gif|svg|mp4|webm|mov|mp3|wav|ogg|vtt|srt)$/
 
-/** 这一句附上的参考。格式不对就抛错,由调用方回 400 */
-function incomingReferences(raw: unknown): Array<{ name: string; data: Buffer }> {
+/** 这一句附上的文件。格式不对就抛错,由调用方回 400;能不能落盘由 storeAttachments 再验一遍 */
+function incomingAttachments(raw: unknown): Array<{ name: string; data: Buffer }> {
   if (raw === undefined || raw === null) return []
-  if (!Array.isArray(raw)) throw new Error('references 要是数组')
-  if (raw.length > 5) throw new Error('一次最多一条参考视频和四张参考图')
+  if (!Array.isArray(raw)) throw new Error('attachments 要是数组')
+  if (raw.length > MAX_ATTACHMENTS) throw new Error(`一次最多附 ${MAX_ATTACHMENTS} 个文件`)
   return raw.map((item, index) => {
-    if (!item || typeof item !== 'object') throw new Error(`第 ${index + 1} 个参考文件格式不对`)
+    if (!item || typeof item !== 'object') throw new Error(`第 ${index + 1} 个附件格式不对`)
     const record = item as { name?: unknown; data?: unknown }
     const name = typeof record.name === 'string' ? record.name.trim() : ''
     const data = typeof record.data === 'string' ? record.data : ''
-    if (!name || !data) throw new Error(`第 ${index + 1} 个参考文件缺少名字或内容`)
+    if (!name || !data) throw new Error(`第 ${index + 1} 个附件缺少名字或内容`)
     return { name, data: Buffer.from(data, 'base64') }
   })
+}
+
+const KIND_LABEL: Record<string, string> = { image: '图片', video: '视频', audio: '音频' }
+
+/** 写进用户消息、只给模型看的那一段:这次附了哪些文件、怎么看到它们 */
+function attachmentsNote(attached: StoredAttachment[]): string {
+  const rows = attached.map((item) => {
+    const size = item.item.width && item.item.height ? `${item.item.width}×${item.item.height}` : item.item.duration ? `${item.item.duration} 秒` : ''
+    return `- ${item.file}(${KIND_LABEL[item.kind] ?? item.kind}${size ? `,${size}` : ''})`
+  })
+  return `【这次附上的文件】\n${rows.join('\n')}\n图片的缩图就在这条消息里,直接看;视频用 read_video 按时刻取帧,不调用就看不见画面;音频听不了,只能按文件名和时长判断。用途在真正决定的那一刻用 set_material_usage 写,尺寸与入片情况用 list_materials 看。`
+}
+
+/** 界面上只读展示用的附件清单:用途由模型定,前端不给开关 */
+function attachmentsView(ws: string, film: string, workspace: FilmWorkspace): Array<Record<string, unknown>> {
+  return materialsReport(workspace).items.map((item) => ({
+    file: item.file,
+    name: item.name,
+    kind: item.kind,
+    ...(item.width && item.height ? { width: item.width, height: item.height } : {}),
+    ...(item.duration ? { duration: item.duration } : {}),
+    usage: item.usage,
+    usageLabel: usageLabel(item.usage),
+    ...(item.decidedBy ? { decidedBy: item.decidedBy } : {}),
+    ...(item.reason ? { reason: item.reason } : {}),
+    used: item.used,
+    url: `/files/${ws}/${film}/${item.file}`,
+  }))
 }
 
 function json(res: ServerResponse, status: number, body: unknown): void {
@@ -89,10 +117,10 @@ function json(res: ServerResponse, status: number, body: unknown): void {
 }
 
 /** 请求体里的工作区层字段:只取有内容的,空的不写进 workspace.json */
-type WorkspaceFields = Partial<Pick<WorkspaceInfo, 'description' | 'background' | 'intent' | 'audience' | 'platform' | 'style' | 'goals'>>
+type WorkspaceFields = Partial<Pick<WorkspaceInfo, 'description' | 'background' | 'intent' | 'audience' | 'platform' | 'goals'>>
 function workspaceFields(body: Record<string, unknown>): WorkspaceFields {
   const fields: WorkspaceFields = {}
-  for (const key of ['description', 'background', 'intent', 'audience', 'platform', 'style'] as const) {
+  for (const key of ['description', 'background', 'intent', 'audience', 'platform'] as const) {
     const value = typeof body[key] === 'string' ? (body[key] as string).trim() : ''
     if (value) fields[key] = value
   }
@@ -702,7 +730,6 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
       goals: info?.goals ?? [],
       audience: info?.audience ?? null,
       platform: info?.platform ?? null,
-      style: info?.style ?? null,
       cover: info?.cover ?? null,
       coverUrl: info?.cover ? `/api/workspaces/${name}/cover` : null,
       /** 工作区层的整体规划:打算做哪些片子、每部表达什么。只是参考,不与片子绑定。humanLocks 跟着带出来:哪些是用户手改的 */
@@ -929,6 +956,8 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
       checkpoints,
       reviewRounds: workspace.reviewRounds(),
       credits: workspace.credits(),
+      /** 用户附件:路径、用途(未定 / 素材 / 参考)与有没有进片;用途由模型定,界面只读 */
+      attachments: attachmentsView(ws, film, workspace),
       files: fileRefs,
       savedAt,
       /** 步骤条:定方案、看画面是否已过,做片子与交付哪一步在进行 */
@@ -1292,6 +1321,14 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
       if (path === '/api/references' && req.method === 'GET') {
         return json(res, 200, { references: listReferences({ casesDir, ...(options.references ?? {}) }, '').map(({ id, kind, title, description, source }) => ({ id, kind, title, description, source })) })
       }
+      // 外部风格包自带的成片画面:给风格参考 id 换图,切换风格时直接看图挑。
+      // 只认包内 styles/<slug>/ 里真实存在的帧;模型编的 id 与越界路径都取不到
+      const styleFrame = /^\/api\/style-frame\/(.+)$/.exec(path)
+      if (styleFrame && req.method === 'GET') {
+        const found = lemoStyleFrame(decodeURIComponent(styleFrame[1]!), options.references ?? {})
+        if (!found) return json(res, 404, { error: '没有这张风格示意' })
+        return serveFile(found.path, req, res)
+      }
       if (path === '/api/library' && req.method === 'GET') return json(res, 200, libraryView())
       // 案例:可以照着开工的灵感。fork 把案例的片子带进一个新的工作区
       if (path === '/api/cases' && req.method === 'GET') {
@@ -1471,7 +1508,7 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
         const info = readWorkspaceInfo(entry.dir) ?? { name: entry.name, createdAt: new Date().toISOString() }
         const next: WorkspaceInfo = { ...info, ...workspaceFields(body) }
         // 没提到的字段不动;给了空串的清掉
-        for (const key of ['title', 'description', 'background', 'intent', 'audience', 'platform', 'style'] as const) {
+        for (const key of ['title', 'description', 'background', 'intent', 'audience', 'platform'] as const) {
           if (typeof body[key] !== 'string') continue
           const value = (body[key] as string).trim()
           if (value) next[key] = value
@@ -1622,7 +1659,7 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
         }
         return json(res, 200, { name })
       }
-      const api = /^\/api\/workspaces\/([a-z0-9-]+)\/films\/([a-z0-9-]+)(?:\/(agent|answer|events|stop|overrides|undo|render|rename|voice|thumb|direct|shots|fix-clips))?$/.exec(path)
+      const api = /^\/api\/workspaces\/([a-z0-9-]+)\/films\/([a-z0-9-]+)(?:\/(agent|answer|attachments|events|stop|overrides|undo|render|rename|voice|thumb|direct|shots|fix-clips))?$/.exec(path)
       if (api) {
         const [, ws, film, action] = api as unknown as [string, string, string, string | undefined]
         const session = sessionOf(ws, film)
@@ -1658,13 +1695,37 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
           res.end()
           return
         }
+        if (action === 'attachments' && req.method === 'GET') {
+          // 界面上只读展示:每个附件的路径、用途与有没有进片;用途由模型定,这里不给开关
+          return json(res, 200, { attachments: attachmentsView(ws, film, session.workspace) })
+        }
         if (req.method !== 'POST') return json(res, 405, { error: '不支持的方法' })
         const body = await readBody(req, maxBody)
+        if (action === 'attachments') {
+          // 只落附件、不开一轮:文件进 assets/、清单登记用途待定,模型下一轮用 list_materials 看得到
+          if (session.busy || preparing.has(session)) return json(res, 409, { error: '这一轮还在进行,等它结束再附文件' })
+          let files: Array<{ name: string; data: Buffer }> = []
+          try {
+            files = incomingAttachments(body.attachments)
+          } catch (error) {
+            return json(res, 400, { error: error instanceof Error ? error.message : String(error) })
+          }
+          if (files.length === 0) return json(res, 400, { error: '没有附件' })
+          preparing.add(session)
+          try {
+            const stored = await storeAttachments(session.workspace, files)
+            return json(res, 200, { stored: stored.map((item) => item.file), attachments: attachmentsView(ws, film, session.workspace) })
+          } catch (error) {
+            return json(res, 400, { error: error instanceof Error ? error.message : String(error) })
+          } finally {
+            preparing.delete(session)
+          }
+        }
         if (action === 'agent' || action === 'answer') {
           const message = String(body.message ?? body.text ?? '').trim()
           let files: Array<{ name: string; data: Buffer }> = []
           try {
-            files = incomingReferences(body.references)
+            files = incomingAttachments(body.attachments)
           } catch (error) {
             return json(res, 400, { error: error instanceof Error ? error.message : String(error) })
           }
@@ -1672,21 +1733,21 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
           const agent = agentOf(session)
           if (!agent) return json(res, 503, { error: '没有配置 LLM:只能浏览,不能创作' })
           if (session.busy || preparing.has(session)) return json(res, 409, { error: '这部片子正有一轮在进行,请等它结束' })
-          if (agent.pending && files.length > 0) return json(res, 400, { error: '先回答当前的问题,参考等下一句再附' })
-          let attached: StoredReference[] = []
+          if (agent.pending && files.length > 0) return json(res, 400, { error: '先回答当前的问题,附件等下一句再附' })
+          let attached: StoredAttachment[] = []
           if (files.length > 0) {
             preparing.add(session)
             try {
-              attached = await storeReferences(session.workspace.home, files)
+              attached = await storeAttachments(session.workspace, files)
             } catch (error) {
               return json(res, 400, { error: error instanceof Error ? error.message : String(error) })
             } finally {
               preparing.delete(session)
             }
           }
-          const text = message || '照这个参考做'
-          const referenceNames = attached.map((item) => item.name)
-          const shown = referenceNames.length > 0 ? `${text}\n参考：${referenceNames.join('、')}` : text
+          const text = message || '看看这些附件'
+          const attachmentNames = attached.map((item) => item.name)
+          const shown = attachmentNames.length > 0 ? `${text}\n附件：${attachmentNames.join('、')}` : text
           // 工作区交接过来的第一句:片名与需求已经在 create_film 里定过,别拿交接语再做一次取名/需求
           const handoff = body.handoff === true
           // stream:false 时立刻回"已开始",事件走订阅接口(前端用能自动重连的 EventSource)
@@ -1715,7 +1776,7 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
             const named = describing ? titleFrom(text) : ''
             // 需求与片名脱钩:取不出片名(问句、只说了做什么)也要把需求记下来;
             // 只有"做个视频""再来一部"这种没说内容的句子不记,免得下一句正经需求被当成返修
-            if (describing && !isPureDirective(text)) nextMeta.brief = text.slice(0, 500)
+            if (describing && !isPureDirective(text)) nextMeta.brief = text.slice(0, BRIEF_MAX)
             // 直接新建的工作区还没有名字:第一句正经需求的前一个短句就是它的名字(只改显示名,文件夹名不动)
             const renamedWorkspace = Boolean(named && info && (!info.title || info.title.startsWith('未命名工作区')))
             if (renamedWorkspace) writeWorkspaceInfo(dir, { ...info!, title: named })
@@ -1727,12 +1788,12 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
             if (nextMeta.label !== meta.label || renamedWorkspace) active.emit?.({ type: 'title', title: nextMeta.label ?? meta.label ?? '', ...(renamedWorkspace ? { workspaceTitle: named } : {}) })
             // 这部片子的第一句话前面带上工作区描述,agent 一上来就知道背景;只是打招呼时不必带,免得它把工作区主题当成本片的需求
             const description = info?.description
-            const video = attached.find((item) => item.kind === 'video')
-            const images = attached.flatMap((item) => (item.image ? [item.image] : []))
-            const spoken = video ? `${text}\n\n${referenceNote(video.rel)}` : text
+            // 图片给缩图(原图可能很大,也不该让模型读到原尺寸);视频与音频没有缩图
+            const images = attached.flatMap((item) => (item.view ? [active.workspace.path(item.view)] : []))
+            const spoken = attached.length > 0 ? `${text}\n\n${attachmentsNote(attached)}` : text
             const withWorkspace = first && description && !smallTalk && !text.includes(description) ? `【工作区描述】${description}\n\n${spoken}` : spoken
             return agent.send(withWorkspace, {
-              ...(referenceNames.length > 0 ? { displayText: shown } : {}),
+              ...(attachmentNames.length > 0 ? { displayText: shown } : {}),
               ...(images.length > 0 ? { images } : {}),
             })
           }, typeof body.autopilot === 'boolean' ? body.autopilot : undefined)

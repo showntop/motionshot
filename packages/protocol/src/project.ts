@@ -1,6 +1,7 @@
 // @motionshot/protocol — 项目读写与约定校验。项目 = 一个文件夹;film.html 是唯一剪辑单。
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative, resolve, sep } from 'node:path'
+import { pinyin } from 'pinyin-pro'
 import {
   clipLength,
   parseFilm,
@@ -17,12 +18,45 @@ export const FILM_FILE = 'film.html'
 const STATE_DIRS = new Set(['.openfilm', STATE_DIR, '.git', 'node_modules'])
 /** 片子根上的成片与导出字幕:产物名跟着片名走,不受全小写约束 */
 const OUTPUT_FILE = /\.(?:mp4|mov|webm|srt|vtt)$/i
+/** 项目文件能用的字符:小写字母、数字、连字符、下划线、点与斜杠 */
+const FILE_NAME_CHARS = /[a-z0-9._/-]/
+
+/**
+ * 写入前查文件名,返回问题说明(没问题返回 null)。
+ * 只查小写不够:shot>01.html、my file.html 这类名字能落盘,但谁也不会去读它,只能靠事后删掉。
+ * 豁免与 readProject 的全小写检查一致:第三方库(assets/lib)与片子根上的成片、字幕。
+ */
+export function fileNameProblem(file: string): string | null {
+  if (file.startsWith('assets/lib/')) return null
+  if (!file.includes('/') && OUTPUT_FILE.test(file)) return null
+  if (file !== file.toLowerCase()) return `文件名必须全小写:${file}`
+  const odd = [...new Set([...file].filter((char) => !FILE_NAME_CHARS.test(char)))]
+  if (odd.length > 0) return `文件名里有不能用的字符 ${odd.map((char) => JSON.stringify(char)).join('、')}:${file}。片子里的路径只用小写字母、数字、连字符、下划线、点与斜杠`
+  return null
+}
+/**
+ * 把给来的路径规范成项目能用的:小写、中文转无声调拼音、其余不能用的字符换成连字符。
+ * 名字不对时直接改好,调用方把改后的名字回给模型——硬拒只会让模型白费一轮,还常常重犯。
+ * 豁免与 fileNameProblem 一致:assets/lib 下的第三方库与片子根上的成片、字幕。
+ */
+export function normalizeFileName(file: string): string {
+  if (fileNameProblem(file) === null) return file
+  return file
+    .split('/')
+    .map((segment) => {
+      const romanized = pinyin(segment, { toneType: 'none', type: 'array', nonZh: 'consecutive' }).join('')
+      const cleaned = romanized
+        .toLowerCase()
+        .replace(/[^a-z0-9._-]+/g, '-')
+        .replace(/-{2,}/g, '-')
+        .replace(/^[-.]+|[-.]+$/g, '')
+      return cleaned || 'file'
+    })
+    .join('/')
+}
 /** 不标镜头 id 的声音片段(配乐、音效)应放在这条轨道 */
 const SOUND_TRACK = 'sound'
 
-const PAGE_CONTRACT = /window\.film\s*=/
-const PAGE_FRAME = /\bframe\s*\(/
-const EXTERNAL = /(?:https?:)?\/\/[^\s"'`)]+/i
 /** 页面声明的时长。前面不能是连字符或字母数字:transition-duration / animation-duration 不是它 */
 const PAGE_DURATION = /(?<![-\w])duration\s*:\s*(\d+(?:\.\d+)?)/
 
@@ -79,8 +113,9 @@ export function readPage(path: string): PageFacts & { text: string } {
 }
 
 /**
- * 读项目并做静态校验(不需要浏览器):
- * 文件存在、全小写、页面契约、自包含、片段不超出页面时长、声画成对。
+ * 读项目并做结构校验(不需要浏览器):
+ * 文件存在、路径在项目内、全小写、起止与淡入淡出合法、声画按镜头 id 成对。
+ * 页面能不能画、引用了什么,不在这里判——那是渲染器加载过才算数的事。
  * 返回 issues 而不是抛错:由调用方(agent)自己修。
  */
 export function readProject(projectDir: string): ReadResult {
@@ -98,7 +133,7 @@ export function readProject(projectDir: string): ReadResult {
     if (!file.includes('/') && OUTPUT_FILE.test(file)) continue
     const base = file.split('/').pop()!
     if (base !== base.toLowerCase()) {
-      issues.push({ level: 'error', message: `文件名必须全小写:${file}`, file })
+      issues.push({ level: 'error', code: 'file_name', message: `文件名必须全小写:${file}`, file })
     }
   }
 
@@ -118,54 +153,32 @@ export function readProject(projectDir: string): ReadResult {
     for (const clip of track.clips) {
       const tag = `片段 ${clip.id}`
       if (resolve(dir, clip.src) !== dir && !resolve(dir, clip.src).startsWith(dir + sep)) {
-        issues.push({ level: 'error', message: `${tag} 引用了项目外的路径:${clip.src}`, clipId: clip.id })
+        issues.push({ level: 'error', code: 'outside_project', message: `${tag} 引用了项目外的路径:${clip.src}`, clipId: clip.id })
         continue
       }
-      // 只有页面片段要读内容(查契约与外部引用);声音、视频、图片只确认文件在不在——
+      // 页面内容只在 factsOf 里按需读(取 duration 字面量);这里只确认文件在不在——
       // 读一份几十兆的成片当文本解析,每部片子每次都要花几百毫秒
-      const full = resolve(dir, clip.src)
-      const text = clip.kind === 'page' ? readText(full) : existsSync(full) ? '' : null
-      if (text === null) {
-        issues.push({ level: 'error', message: `${tag} 找不到文件:${clip.src}`, file: clip.src, clipId: clip.id })
+      if (!existsSync(resolve(dir, clip.src))) {
+        issues.push({ level: 'error', code: 'missing_file', message: `${tag} 找不到文件:${clip.src}`, file: clip.src, clipId: clip.id })
         continue
       }
       if (clip.start !== null && clip.end !== null && clip.end <= clip.start) {
-        issues.push({ level: 'error', message: `${tag} 的 #t= 结束时间不大于开始时间`, clipId: clip.id })
+        issues.push({ level: 'error', code: 'bad_time', message: `${tag} 的 #t= 结束时间不大于开始时间`, clipId: clip.id })
       }
       if (clip.at < 0) {
-        issues.push({ level: 'error', message: `${tag} 的 at 不能为负`, clipId: clip.id })
+        issues.push({ level: 'error', code: 'bad_time', message: `${tag} 的 at 不能为负`, clipId: clip.id })
       }
 
       if (clip.kind === 'page') {
-        if (!PAGE_CONTRACT.test(text)) {
-          issues.push({
-            level: 'error',
-            message: `${tag} 的页面没有暴露 window.film:${clip.src}`,
-            file: clip.src,
-            clipId: clip.id,
-          })
-        } else if (!PAGE_FRAME.test(text)) {
-          issues.push({
-            level: 'error',
-            message: `${tag} 的 window.film 没有 frame(t):${clip.src}`,
-            file: clip.src,
-            clipId: clip.id,
-          })
-        }
-        if (EXTERNAL.test(text)) {
-          issues.push({
-            level: 'error',
-            message: `${tag} 的页面引用了外部地址,画面不可复现:${clip.src}`,
-            file: clip.src,
-            clipId: clip.id,
-          })
-        }
-        // 页面片段的本地时间到 #t= 的 out 为止;没有 #t= 时按页面自己的时长,不报
+        // 页面能不能画出画面、引用了什么,只有渲染器加载过才算数:静态扫文本既会误拒合法写法
+        // (frame:function(t)、箭头函数),又会因为别处出现过 frame( 而误收。写入处只查结构,这两件事交给 look / render。
+        // 片段用到的本地时间超过页面声明的时长:只提醒,不拦——页面时长是读字面量得来的,渲染器才是真值。
         const duration = factsOf(clip.src)?.duration ?? null
         const until = clip.end
         if (duration !== null && until !== null && until > duration + 0.001) {
           issues.push({
-            level: 'error',
+            level: 'warning',
+            code: 'page_duration',
             message: `${tag} 用到 ${until}s,超过页面时长 ${duration}s:${clip.src}`,
             file: clip.src,
             clipId: clip.id,
@@ -177,20 +190,22 @@ export function readProject(projectDir: string): ReadResult {
       if (fade) {
         const length = clipLength(clip)
         if (length !== null && fade[0] + fade[1] > length + 0.001) {
-          issues.push({ level: 'error', message: `${tag} 的淡入淡出总长超过片段长度`, clipId: clip.id })
+          issues.push({ level: 'error', code: 'bad_fade', message: `${tag} 的淡入淡出总长超过片段长度`, clipId: clip.id })
         }
       }
 
       if (clip.kind === 'audio' && clip.shot && !pageShots.has(clip.shot)) {
         issues.push({
           level: 'error',
-          message: `声音片段 ${clip.id} 标了镜头 ${clip.shot},但没有同 id 的画面片段`,
+          code: 'shot_mismatch',
+          message: `声音片段 ${clip.id} 标了镜头 ${clip.shot},但没有同 id 的画面片段:锚点表按镜头 id 索引(页面读 VOICE.shots[<data-shot>]),旁白要和画面片段标同一个 data-shot;一镜到底的片子把同一页按时间窗拆成几段,每段一个 data-shot`,
           clipId: clip.id,
         })
       }
       if (clip.kind === 'audio' && !clip.shot && track.id !== SOUND_TRACK) {
         issues.push({
           level: 'warning',
+          code: 'unlabeled_audio',
           message: `声音片段 ${clip.id} 没有标镜头 id;配乐/音效请放在 id="${SOUND_TRACK}" 的轨道里`,
           clipId: clip.id,
         })
@@ -219,7 +234,8 @@ export function writeFileInProject(projectDir: string, file: string, content: st
   const dir = resolve(projectDir)
   const target = resolve(dir, file)
   if (!target.startsWith(dir + sep)) throw new Error(`路径落在项目外:${file}`)
-  if (file !== file.toLowerCase()) throw new Error(`文件名必须全小写:${file}`)
+  const problem = fileNameProblem(file)
+  if (problem) throw new Error(problem)
   mkdirSync(dirname(target), { recursive: true })
   const temp = `${target}.tmp-${process.pid}`
   writeFileSync(temp, content, 'utf8')

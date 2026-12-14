@@ -38,10 +38,9 @@ export const referenceTools: ToolDefinition[] = [
       const refs = buildReferences(ctx, id)
       const target = refs.find((item) => item.id === id)
       if (!target) return fail(`没有这份参考:${id}(用 list_references 查看)`)
-      // 先写策划再读范例:范例是给你对照思路的,不是照抄的起点
-      if (target.requires === 'treatment' && !existsSync(join(ctx.workspace.home, 'treatment.md'))) {
-        return fail('先把这一部的策划写出来(treatment.md)再读范例:范例是给你对照思路的,不是照抄的起点。')
-      }
+      // 范例不设门禁:先写策划再读范例是建议,不是硬规则——顺序强制对已经想清楚的模型是净损失。
+      // 只在还没写策划时提一句,读不读由它自己判断。
+      const early = target.requires === 'treatment' && !existsSync(join(ctx.workspace.home, 'treatment.md'))
       const file = typeof args.file === 'string' && args.file.trim() ? args.file.trim() : undefined
       const maxChars = typeof args.maxChars === 'number' && args.maxChars > 0 ? args.maxChars : MAX_REFERENCE_CHARS
       let read
@@ -52,7 +51,7 @@ export const referenceTools: ToolDefinition[] = [
       }
       // 留痕:哪份参考真的被读过,是以后判断"知识有没有用"的依据
       ctx.workspace.appendDecision({ category: 'agent', subject: '读参考', choice: file ? `${id} ${file}` : id })
-      const notes = [read.note, read.truncated ? '内容已截断,可用 maxChars 读更多。' : ''].filter(Boolean)
+      const notes = [read.note, read.truncated ? '内容已截断,可用 maxChars 读更多。' : '', early ? '这一部还没写策划(treatment.md):范例是给你对照思路的,不是照抄的起点,先把自己的想法写下来再对着看。' : ''].filter(Boolean)
       // file 要回显:正文被换出时,取回地址得知道当初读的是范例里的哪一个文件
       return done({ ...read, ...(file ? { file } : {}), ...(notes.length > 0 ? { note: notes.join(' ') } : {}) })
     },

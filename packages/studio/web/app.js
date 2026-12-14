@@ -72,6 +72,8 @@ const S = {
   ownRound: false,
   /** 返修态:只有打开时才把选中的帧、时间段、镜头、画面框加入返修位置 */
   markMode: false,
+  /** 「返修怎么用」说明卡开着 */
+  markTip: false,
 }
 const clock = { t: 0, total: 0, playing: false }
 const STATUS = { busy: '进行中', waiting: '待你确认', ready: '已成片', cut: '已排剪辑单 · 未渲染', empty: '还没开始' }
@@ -877,6 +879,19 @@ function ovUsageHtml(st) {
   return `<details class="ov-fold ov-usage-fold"><summary><b>用量</b><span>${rounds.length} 轮 · ${usageText(usageSum(rounds))}</span></summary><div class="ov-usage">${rounds.map((entry) => `<p><b>第 ${entry.round} 轮</b><span>${usageText(entry.usage)}</span></p>`).join('')}</div></details>`
 }
 
+/** 概览里的附件:每个附件的用途与有没有进片。用途由 agent 定,这里只读,不给开关 */
+function ovAttachmentsHtml(st) {
+  const items = st.attachments ?? []
+  if (!items.length) return ''
+  const open = items.filter((item) => item.usage === 'undecided' || (item.usage === 'material' && !item.used)).length
+  const rows = items.map((item) => {
+    const state = item.usage === 'material' ? (item.used ? '已入片' : '没进片') : item.usage === 'reference' ? '不进片' : '还没定用途'
+    const why = item.reason ? ` · ${item.reason}` : ''
+    return `<p title="${esc(item.file)}"><b>${esc(item.name)}</b><span>${esc(item.usageLabel)} · ${state}${esc(why)}</span></p>`
+  }).join('')
+  return `<details class="ov-fold ov-usage-fold"><summary><b>附件</b><span>${items.length} 个${open ? ` · ${open} 个要处理` : ''} · 用途由 agent 定</span></summary><div class="ov-usage">${rows}</div></details>`
+}
+
 /** 概览视图:把画面这一块换成这一部的方案、镜头表与规划参考 */
 function renderOverview() {
   const box = $('overview')
@@ -906,6 +921,7 @@ function renderOverview() {
         }).join('')
         : '<p class="ws-hint">还没有镜头:剪辑单里排上镜头后,这里会列出每一镜。点一格跳到那一镜。</p>'}
     </div>
+    ${ovAttachmentsHtml(st)}
     ${ovUsageHtml(st)}
     <details class="ov-fold"><summary><b>规划参考</b><span>${rows.length ? `${rows.length} 部 · 只读,改规划在工作区页` : '这个项目还没有规划'}</span></summary>${plan?.note ? `<p class="ws-plan-note">${esc(plan.note)}</p>` : ''}<ol class="ws-plan-rows">${rows.map((row, index) => planRowHtml(row, index)).join('')}</ol></details>`
 }
@@ -1002,8 +1018,13 @@ const makeFacts = () => S.progress ?? S.state?.progress ?? EMPTY_PROGRESS
 /**
  * 这一轮是不是真的在动手做片子:本轮调用过会产出东西的工具(写文件、渲图、合成、渲染…)。
  * 只读文件、查指南、提问、确认这些都不算——所以随手一句 "hi" 不会摆出制作进度。
+ * 模型正把这种工具的参数写出来时也算开工:一次长写入可能要好几分钟,别让人一直看不到进度。
  */
-const productionStarted = () => makeTools().length > 0
+const productionStarted = () => {
+  if (makeTools().length > 0) return true
+  const writing = S.inflight?.kind === 'model' ? S.inflight.stream?.tool?.name : null
+  return Boolean(writing && !INTERNAL_TOOLS.has(writing))
+}
 
 /**
  * 阶段:方案 → 画面 → (长片的样片)→ 镜头 → 剪辑 → 成片。
@@ -1114,10 +1135,26 @@ function noStillsHint() {
   return `还没出关键帧 · 刚${TOOL_VERBS[last.name] ?? '查资料'}`
 }
 
+/**
+ * 长工具的段进度与预计剩余。整片重渲一小时起步,只报秒数看不出还剩多久:
+ * 进度按已做完的段算速率,剩下的段数乘速率就是还要多久。
+ * 命中缓存的段是瞬间复用的,不参与速率——否则一开始就「快好了」,实际还要一小时。
+ */
+function toolProgressText(running) {
+  if (!Number.isFinite(running.done) || !Number.isFinite(running.total) || running.total <= 0) return ''
+  const count = ` ${Math.min(running.done, running.total)}/${running.total}`
+  const rendered = running.done - (running.reused ?? 0)
+  if (rendered <= 0) return count
+  const left = ((Date.now() - running.at) / rendered) * (running.total - running.done)
+  if (left < 60_000) return `${count} · 快好了`
+  const minutes = Math.round(left / 60_000)
+  return `${count} · 约剩 ${minutes >= 60 ? `${Math.floor(minutes / 60)} 小时 ${minutes % 60} 分` : `${minutes} 分钟`}`
+}
+
 /** 进度面板最上面那行:在途的一步优先(说清正在做什么),没有在途的才退回按实物算的阶段提示 */
 function liveLabel(hint) {
   const running = S.inflight
-  if (running?.kind === 'tool') return `正在${TOOL_VERBS[running.name] ?? '继续下一步'}`
+  if (running?.kind === 'tool') return `正在${TOOL_VERBS[running.name] ?? '继续下一步'}${toolProgressText(running)}`
   if (running?.kind === 'model') return modelLabel(running)
   return hint || '刚开工,正在读需求'
 }
@@ -1169,7 +1206,7 @@ function startChatClock() {
       const seconds = Math.floor((Date.now() - (S.roundStart ?? Date.now())) / 1000)
       el.textContent = seconds >= 3 ? `${seconds}s` : ''
     }
-    // 文案跟着进度走:在等开口、还是在写哪个文件、是不是没动静了;预期也每秒刷新一次
+    // 文案跟着进度走:等响应、还是在写哪个文件、是不是没动静了;预期也每秒刷新一次
     const label = document.querySelector('.typing-label')
     if (label) label.textContent = typingLabel()
     const hint = $('typingHint')
@@ -1286,7 +1323,7 @@ function updateMake() {
   }
   const lines = panel.querySelector('.make-lines')
   const running = S.inflight
-  const hintKey = `${tools.length}|${plan.hint}|${running ? `${running.kind}:${running.name ?? ''}:${running.at}` : ''}`
+  const hintKey = `${tools.length}|${plan.hint}|${running ? `${running.kind}:${running.name ?? ''}:${running.at}:${running.done ?? 0}/${running.total ?? 0}` : ''}`
   if (lines && lines.dataset.key !== hintKey) {
     lines.dataset.key = hintKey
     lines.innerHTML = makeLines(tools, plan.hint)
@@ -1404,6 +1441,15 @@ function watchDock() {
   dockObserver.observe(box)
   window.addEventListener('resize', syncDockHeight)
   syncDockHeight()
+}
+
+/** 开工后把进度面板补上:只在它还没浮出来时做一次,之后由 updateMake 增量刷新 */
+function ensureMakePanel() {
+  if (S.home || S.scope !== 'film' || !S.state) return
+  if (S.view === 'overview' || (S.streaming ? S.livePause : S.state.pending)) return
+  if (!$('overlay').hidden || !productionStarted()) return
+  renderOverlay()
+  renderStart()
 }
 
 /** 浮在舞台上的那层:制作中是进度,需要你拍板时是确认卡;方案选择走整页,这里不摆 */
@@ -1592,8 +1638,13 @@ function initCrop() {
     const drag = cropDrag
     cropDrag = null
     drag.box?.remove()
-    // 只是点了一下:不是框选,也不提示"框太小"
-    if (!drag.moved) return
+    // 只是点了一下:返修态下这就是"要这一帧",顺手把意见框叫出来,别让它变成播放/暂停
+    if (!drag.moved) {
+      cropJustDone = true
+      setTimeout(() => { cropJustDone = false }, 0)
+      addFrameTarget()
+      return
+    }
     cropJustDone = true
     setTimeout(() => { cropJustDone = false }, 0)
     if (!drag.last || drag.last.width < 12 || drag.last.height < 12) return toast('框太小了,再拖一次')
@@ -1629,14 +1680,26 @@ function renderCropMarks() {
   }
 }
 
-/** 钉当前帧:按 F 或点「钉当前帧」是明确的意图,没开返修态也直接进;画面先停下,钉的就是眼前这一帧 */
+/** 选当前帧:点画面上的某一帧,或按 F。画面先停下,选的就是眼前这一帧 */
+/** 把某一刻标成返修位置:刻度上点哪就是哪一刻,画面上的"这一帧"传当前播放头 */
+function addFrameAt(time) {
+  if (makingNow()) return toast('这一轮还在做,等它停下再标记返修')
+  if (!allClips().length) return toast('还没有可定位的画面')
+  pauseForCrop()
+  const t = round1(time)
+  const shot = shotAt(t)
+  const frame = { kind: 'frame', t, shot: shot?.shot || shot?.id, clipId: shot?.id }
+  if (S.targets.some((entry) => targetKey(entry) === targetKey(frame))) return toast('这一帧已经在返修位置里了')
+  addTarget(frame)
+  seek(t)
+}
+
+/** 画面上的"就要这一帧":位置取当前播放头 */
 function addFrameTarget() {
+  if (makingNow()) return toast('这一轮还在做,等它停下再标记返修')
   if (!(clock.total > 0) || !allClips().length) return toast('还没有可定位的画面')
   if (!S.markMode) setMarkMode(true)
-  pauseForCrop()
-  const t = round1(clock.t)
-  const shot = shotAt(t)
-  addTarget({ kind: 'frame', t, shot: shot?.shot || shot?.id, clipId: shot?.id })
+  addFrameAt(clock.t)
 }
 
 /** 当前该显示什么:概览、成片,或没有成片时按剪辑单实时预览 */
@@ -1849,6 +1912,8 @@ document.addEventListener('keydown', (event) => {
     if (cropDrag) return cancelCropDrag()
     // 意见框里按 Esc 是跳过这一处:别顺手把返修态也退了
     if (noteAsk) return
+    // 说明卡开着:先收它,别一下退掉整个返修态
+    if (S.markTip) return openMarkTip(false)
     $('lightbox').classList.remove('on')
     $('modal').classList.remove('on')
     closeUndoAsk()
@@ -2131,7 +2196,8 @@ function renderTimeline() {
   canvas.addEventListener('pointerdown', (event) => {
     if (event.button !== 0 || event.pointerType === 'touch' || event.target.closest('.clip')) return
     const at = timeAt(event)
-    drag = { at, from: at, to: at, moved: false, ghost: null, pointerId: event.pointerId }
+    // 记下是不是按在刻度上:返修态下点刻度就是要那一帧
+    drag = { at, from: at, to: at, moved: false, ghost: null, pointerId: event.pointerId, ruler: Boolean(event.target.closest('.ruler')) }
     try { canvas.setPointerCapture(event.pointerId) } catch { /* 合成事件没有活动指针 */ }
   })
   canvas.addEventListener('pointermove', (event) => {
@@ -2158,7 +2224,8 @@ function renderTimeline() {
     if (!drag || event.pointerId !== drag.pointerId) return
     const current = drag
     endDrag()
-    if (!current.moved) return seek(current.at)
+    // 返修态下点刻度:点哪一刻就标哪一帧,顺手把意见框叫出来;别处轻点仍然只是定位
+    if (!current.moved) return current.ruler && S.markMode ? addFrameAt(current.at) : seek(current.at)
     if (current.to - current.from < 0.15) return seek((current.from + current.to) / 2)
     if (!S.markMode) return seek(current.to)
     addTarget({ kind: 'range', from: round1(current.from), to: round1(current.to) })
@@ -2322,18 +2389,72 @@ function shotAt(t) {
 }
 
 // ───────── 返修态:打开后才能把选中的帧、时间段、镜头、画面框加入返修位置 ─────────
-/** 返修按钮:开着是实心,选过几处但没开是描边加计数;引导条只在开着时出现 */
+/** 这一轮还在做:agent 正在改页面与剪辑单,现在标的位置几分钟后可能就不存在了 */
+const makingNow = () => Boolean(S.streaming || S.state?.busy)
+
+const MARK_TIP_KEY = 'motionshot.markTipSeen'
+S.markTipShown = localStorage.getItem(MARK_TIP_KEY) === '1'
+
+/** 工具栏那几句说明是不是被宽度收掉了(收掉了才需要把用法摊开讲) */
+function markHintsHidden() {
+  const guide = $('markGuide')
+  if (!guide || guide.hidden) return true
+  return getComputedStyle(guide).display === 'none'
+}
+
+/** 「返修怎么用」说明卡:点问号开合;贴着问号浮着,下面放不下就翻到上面 */
+function openMarkTip(on) {
+  const tip = $('markTip')
+  const help = $('markHelp')
+  if (!tip || !help) return
+  S.markTip = Boolean(on)
+  tip.hidden = !S.markTip
+  help.setAttribute('aria-expanded', String(S.markTip))
+  if (!S.markTip) return
+  const r = help.getBoundingClientRect()
+  const gap = 8
+  const height = tip.offsetHeight
+  const width = tip.offsetWidth
+  const below = r.bottom + gap
+  const top = below + height > window.innerHeight - gap ? Math.max(gap, r.top - gap - height) : below
+  // 右边和问号对齐,但别越出窗口
+  const left = Math.min(Math.max(gap, r.right - width), window.innerWidth - gap - width)
+  tip.style.top = `${Math.round(top)}px`
+  tip.style.left = `${Math.round(left)}px`
+  tip.style.right = 'auto'
+}
+window.addEventListener('resize', () => {
+  if (S.markTip) openMarkTip(false)
+})
+$('markHelp').onclick = (event) => {
+  event.stopPropagation()
+  openMarkTip(!S.markTip)
+}
+$('markTipClose').onclick = () => openMarkTip(false)
+// 它是浮在时间线上的:点别处就收起,别挡着拖选
+document.addEventListener('click', (event) => {
+  if (!S.markTip) return
+  if ($('markTip')?.contains(event.target) || $('markHelp')?.contains(event.target)) return
+  openMarkTip(false)
+})
+
+/** 返修按钮:模式唯一的开关——没开时低调,选过几处是描边加计数,开着是柔和的强调色(文案"退出返修");引导条只在开着时出现;制作中不让进 */
 function renderMarkButton() {
   const button = $('markMode')
   if (!button) return
   const count = S.targets.length
+  const making = makingNow()
   button.classList.toggle('on', S.markMode)
   button.classList.toggle('has', count > 0)
   button.setAttribute('aria-pressed', String(S.markMode))
   $('markModeText').textContent = S.markMode ? '退出返修' : '标记返修'
-  button.title = S.markMode
-    ? '退出返修态,回到只看与播放(快捷键 M 或 Esc)'
-    : `进入返修态:拖选时间段、点镜头、在画面上拖框、钉当前帧(快捷键 M)${count ? `;已选 ${count} 处` : ''}`
+  // 已经在返修态里时仍然能点(那是退出);没开时制作中直接禁用
+  button.disabled = making && !S.markMode
+  button.title = making && !S.markMode
+    ? '这一轮还在做,等它停下再标记返修'
+    : S.markMode
+      ? '退出返修态,回到只看与播放(快捷键 M 或 Esc)'
+      : `进入返修态:拖选时间段、点镜头、点画面选帧或拖框(快捷键 M)${count ? `;已选 ${count} 处` : ''}`
   const badge = $('markCount')
   if (badge) {
     badge.hidden = count === 0
@@ -2341,9 +2462,13 @@ function renderMarkButton() {
   }
   const guide = $('markGuide')
   if (guide) guide.hidden = !S.markMode
+  const help = $('markHelp')
+  if (help) help.hidden = !S.markMode
 }
 
 function setMarkMode(on) {
+  // 制作中不让进:返修位置是"对这一版剪辑单的意见",片子正在被改,标了也会很快过期
+  if (on && makingNow()) return toast('这一轮还在做,等它停下再标记返修')
   S.markMode = Boolean(on)
   app.classList.toggle('marking', S.markMode)
   if (!S.markMode) {
@@ -2353,10 +2478,15 @@ function setMarkMode(on) {
   }
   renderMarkButton()
   renderComposer()
+  // 第一次进返修态、而工具栏又放不下那几句说明时,把用法摊开说一次;以后靠问号
+  if (!S.markMode) openMarkTip(false)
+  else if (!S.markTipShown && markHintsHidden()) {
+    S.markTipShown = true
+    localStorage.setItem(MARK_TIP_KEY, '1')
+    openMarkTip(true)
+  }
 }
 $('markMode').onclick = () => setMarkMode(!S.markMode)
-$('markPin').onclick = addFrameTarget
-$('markDone').onclick = () => setMarkMode(false)
 
 /** 撤销最后加的一处:连它的意见一起拿掉 */
 function undoLastTarget() {
@@ -3388,6 +3518,8 @@ function toolLabel(name, args) {
   switch (name) {
     case 'write_file':
       return `写了 ${code(a.file)}`
+    case 'edit_file':
+      return `改了 ${code(a.file)}${Array.isArray(a.edits) ? ` · ${a.edits.length} 处` : ''}`
     case 'read_file':
       return `读了 ${code(a.film ? `${a.film}/${a.file}` : a.file)}`
     case 'delete_file':
@@ -3561,6 +3693,7 @@ function chatGroupHtml(group) {
 const TOOL_VERBS = {
   get_workspace: '读取工作区',
   write_file: '写文件',
+  edit_file: '修改文件',
   read_file: '读文件',
   delete_file: '删除文件',
   put_film: '整理剪辑单',
@@ -3590,15 +3723,25 @@ function charsText(chars) {
   return chars >= 10_000 ? `${(chars / 10_000).toFixed(1)} 万字` : `${chars} 字`
 }
 
-/** 在途的模型请求:在等开口、还是在写什么。一个字节都没来时别装作在写 */
+/**
+ * 这一步是不是真的没动静了:进度事件只在有字节时才来,
+ * 所以服务端报的空档加上本地又过去的时间,才是此刻真实的空档。
+ */
+function streamStalled(running) {
+  const stream = running?.stream
+  if (!stream?.bytes) return false
+  const quiet = (stream.idleMs ?? 0) + (running.streamAt ? Date.now() - running.streamAt : 0)
+  return quiet >= 15_000
+}
+
+/** 在途的模型请求:在等响应、还是在写什么。一个字节都没来时别装作在写 */
 function modelLabel(running) {
   const stream = running.stream
   if (!stream) return '正在想下一步'
   const tail = stream.continuations > 0 ? `(续写第 ${stream.continuations} 次)` : ''
-  // 进度事件只在有字节时才来:超过 15 秒没有新事件,就是真的没动静了
-  const quiet = stream.bytes > 0 && running.streamAt ? Math.floor((Date.now() - running.streamAt) / 1000) : 0
-  const idle = quiet >= 15 ? ` · 已经 ${quiet} 秒没有新内容` : ''
-  if (!stream.bytes) return `在等模型开口${tail}`
+  // 卡住了只说一句状态,秒数留在右侧那一个地方,免得同一行出现两个互相打架的数字
+  const idle = streamStalled(running) ? ' · 没有新内容' : ''
+  if (!stream.bytes) return `等待模型响应${tail}`
   if (stream.tool) {
     const verb = TOOL_VERBS[stream.tool.name] ?? stream.tool.name
     return `正在${verb}${stream.tool.target ? ` ${stream.tool.target}` : ''} · ${charsText(stream.chars)}${tail}${idle}`
@@ -3614,7 +3757,7 @@ function typingHint() {
   if (running?.kind !== 'model' || !running.typicalMs) return ''
   const usual = Math.max(1, Math.round(running.typicalMs / 1000))
   if (Date.now() - running.at > Math.max(running.typicalMs * 3, 60_000)) {
-    return `比平时慢得多(通常 ${usual} 秒) · 思考强度 max 时常见,可在输入框上方换成 medium`
+    return `比平时慢得多(通常 ${usual} 秒) · 可换 medium 提速`
   }
   return `通常 ${usual} 秒左右`
 }
@@ -3623,7 +3766,7 @@ function typingLabel() {
   if (S.offline) return '连接中断,正在重连'
   // 在途的一步优先:工具开工、模型在途都说清楚,不拿上一件做完的事冒充"正在做"
   const running = S.inflight
-  if (running?.kind === 'tool') return `正在${TOOL_VERBS[running.name] ?? '继续下一步'}`
+  if (running?.kind === 'tool') return `正在${TOOL_VERBS[running.name] ?? '继续下一步'}${toolProgressText(running)}`
   if (running?.kind === 'model') return modelLabel(running)
   const last = S.live[S.live.length - 1]
   if (last?.kind === 'agent' && last.tools?.length) {
@@ -3634,7 +3777,7 @@ function typingLabel() {
   return '正在理解你的意思'
 }
 
-const typingHtml = () => `<div class="typing" role="status"><span class="typing-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="typing-label">${esc(typingLabel())}</span><span class="typing-hint" id="typingHint">${esc(typingHint())}</span><span class="typing-time mono" id="typingTime"></span></div>`
+const typingHtml = () => `<div class="typing" role="status"><span class="typing-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="typing-label">${esc(typingLabel())}</span><span class="typing-meta"><span class="typing-hint" id="typingHint">${esc(typingHint())}</span><span class="typing-time mono" id="typingTime"></span></span></div>`
 
 /** 空对话:先说清楚这里能做什么,不做成一条警示框 */
 function chatEmptyHtml(st) {
@@ -3721,13 +3864,142 @@ function planAskHtml(pause) {
   return `<div class="card-q qcard"><span class="q-tag">${ic('i-wand')}等你确认 · 选一个方案</span><div class="subtle">${mdLite(pause.question)}</div><div class="q-actions"><button class="btn btn-dark q-opt q-strong" data-answer="${esc(label)}" data-choice="${esc(plan?.id ?? '')}">用这个方案</button><button class="btn q-opt q-alt" data-type="改这一版:">让 agent 改这一版</button></div></div>`
 }
 
-/** 风格板:色板、字体、运动与参考图 */
+/** 颜色 → [r,g,b];认不出的颜色返回 null(模型给的色值不一定是合法 CSS);带透明度的那两位不看 */
+function rgbOf(color) {
+  const text = String(color ?? '').trim()
+  const short = /^#([0-9a-f])([0-9a-f])([0-9a-f])$/i.exec(text)
+  const long = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})(?:[0-9a-f]{2})?$/i.exec(text)
+  if (short) return short.slice(1).map((part) => parseInt(part + part, 16))
+  if (long) return long.slice(1).map((part) => parseInt(part, 16))
+  return null
+}
+
+function luminanceOf(color) {
+  const rgb = rgbOf(color)
+  if (!rgb) return null
+  const [r, g, b] = rgb.map((value) => {
+    const c = value / 255
+    return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4
+  })
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+
+/** 在底色上读得清的字色:色板里挑一个对比最强的,都不行就用白/黑 */
+function inkOn(background, palette) {
+  const base = luminanceOf(background)
+  if (base === null) return '#f5f2ea'
+  let best = { color: '#ffffff', ratio: 0 }
+  for (const candidate of [...palette.slice(1), '#ffffff', '#111111']) {
+    const value = luminanceOf(candidate)
+    if (value === null) continue
+    const ratio = (Math.max(base, value) + 0.05) / (Math.min(base, value) + 0.05)
+    if (ratio > best.ratio) best = { color: candidate, ratio }
+  }
+  return best.color
+}
+
+/** 字体名写成 CSS 字体栈:名字里的引号先去掉,免得把 style 属性弄断 */
+function fontStack(name, fallback) {
+  const clean = String(name ?? '').replace(/["'\\]/g, '').trim()
+  return clean ? `"${clean}", ${fallback}` : fallback
+}
+
+/** 颜色名换成 #rrggbb;认不出返回 null */
+function hexOf(color) {
+  const rgb = rgbOf(color)
+  return rgb ? `#${rgb.map((value) => value.toString(16).padStart(2, '0')).join('')}` : null
+}
+
+/** 带透明度的同色;认不出的颜色当作透明,不让一个坏色值把整层背景弄没 */
+function tint(color, alpha) {
+  const hex = hexOf(color)
+  if (!hex) return 'transparent'
+  return `${hex}${Math.round(Math.max(0, Math.min(1, alpha)) * 255).toString(16).padStart(2, '0')}`
+}
+
+/** 按名字定死的星尘:同一版风格每次都一样,切换版本才变,不闪 */
+function dustLayer(seed, colors) {
+  let hash = 2166136261
+  for (const char of String(seed)) hash = Math.imul(hash ^ char.codePointAt(0), 16777619) >>> 0
+  const next = () => {
+    hash = (Math.imul(hash, 1664525) + 1013904223) >>> 0
+    return hash / 4294967296
+  }
+  const layers = []
+  for (let i = 0; i < 26; i += 1) {
+    const x = (next() * 100).toFixed(1)
+    const y = (next() * 100).toFixed(1)
+    const r = (0.4 + next() * 1.9).toFixed(1)
+    const color = colors[i % colors.length] ?? '#ffffff'
+    layers.push(`radial-gradient(circle at ${x}% ${y}%, ${tint(color, 0.14 + next() * 0.42)} 0 ${r}px, transparent calc(${r}px + 0.7px))`)
+  }
+  return layers
+}
+
+/** 样张右上角那行大字:取名字里最有代表性的一半的头两个字,当排版样字 */
+function ghostWord(name) {
+  const text = String(name ?? '').replace(/[（(][^)）]*[)）]/g, '').trim()
+  const tail = text.split('·').pop()?.trim() || text
+  return Array.from(tail).slice(0, 2).join('')
+}
+
+/**
+ * 风格示意:拿这一版自己的底色、强调色和字体画一张 16:9 的样张。
+ * 不渲染、不落盘,切换版本立刻换一张——比只有色块直观,又不花几十秒去渲一帧。
+ */
+function styleFrameHtml(style) {
+  const palette = (style.palette ?? []).filter((color) => rgbOf(color))
+  const background = palette[0] ?? '#141412'
+  const accent = palette[2] ?? palette[1] ?? '#d79a3a'
+  const second = palette[3] ?? palette[1] ?? accent
+  const ink = inkOn(background, palette)
+  const summary = String(style.summary ?? '').trim()
+  const line = summary.length > 64 ? `${summary.slice(0, 64)}…` : summary
+  // 一束主光 + 一片副光 + 一道斜掠的光带 + 星尘:固定几层,任何色板都能画出「有画面」的一张
+  const field = [
+    `radial-gradient(115% 95% at 76% 14%, ${tint(accent, 0.34)} 0%, transparent 62%)`,
+    `radial-gradient(95% 85% at 8% 90%, ${tint(second, 0.26)} 0%, transparent 58%)`,
+    `linear-gradient(104deg, transparent 32%, ${tint(accent, 0.15)} 45%, transparent 57%)`,
+    ...dustLayer(style.name, [accent, second]),
+  ].join(',')
+  const fonts = `--sf-display:${esc(fontStack(style.type?.display, 'var(--serif)'))};--sf-body:${esc(fontStack(style.type?.body, 'var(--sans)'))};--sf-mono:${esc(fontStack(style.type?.mono, 'var(--mono)'))}`
+  // 这一版取自外部风格包:直接盖它的成片画面。取不到(包卸了、图没了)就撤掉,退回下面画的这张示意
+  const photo = style.from
+    ? `<img class="sf-photo" src="/api/style-frame/${encodeURIComponent(style.from)}" alt="" loading="lazy" onerror="this.remove()">`
+    : ''
+  return `<div class="style-frame" role="img" aria-label="风格示意:${esc(style.name)}" style="background-color:${esc(background)};background-image:${esc(field)};color:${esc(ink)};--sf-accent:${esc(accent)};${fonts}">
+      <b class="sf-word" aria-hidden="true">${esc(ghostWord(style.name))}</b>
+      <span class="sf-top"><i></i>风格示意<b>16:9</b></span>
+      <div class="sf-lower">
+        <b class="sf-title">${esc(style.name)}</b>
+        ${line ? `<p class="sf-sub">${esc(line)}</p>` : ''}
+      </div>
+      ${photo}
+    </div>`
+}
+
+/** 风格板:左边一张按这一版色板画的样张,右边色板、节奏与字体,参考图垫底 */
 function styleBoardHtml(style) {
   const refs = style.references ?? []
+  // 认不出的色值不画:空 chip 只会让人以为界面坏了
+  const chips = (style.palette ?? []).filter((color) => rgbOf(color))
+  const fonts = {
+    display: fontStack(style.type?.display, 'var(--serif)'),
+    body: fontStack(style.type?.body, 'var(--sans)'),
+    mono: fontStack(style.type?.mono, 'var(--mono)'),
+  }
+  const typeRows = [
+    style.type?.display ? `<div><em>标题</em><b style="font-family:${esc(fonts.display)}">${esc(style.type.display)}</b></div>` : '',
+    style.type?.body ? `<div><em>正文</em><span style="font-family:${esc(fonts.body)}">${esc(style.type.body)}</span></div>` : '',
+    style.type?.mono ? `<div><em>等宽</em><code style="font-family:${esc(fonts.mono)}">${esc(style.type.mono)}</code></div>` : '',
+  ].join('')
   return `<div class="style-board">
-    <div class="style-copy"><h2>${esc(style.name)}</h2>${style.summary ? `<p>${esc(style.summary)}</p>` : ''}<p class="style-motion">${esc(style.motion)}</p></div>
-    <div class="style-palette">${(style.palette ?? []).map((color) => `<span style="background:${esc(color)}" title="${esc(color)}"><i>${esc(color)}</i></span>`).join('')}</div>
-    <div class="style-type"><b>${esc(style.type?.display ?? '')}</b><span>${esc(style.type?.body ?? '')}</span>${style.type?.mono ? `<code>${esc(style.type.mono)}</code>` : ''}</div>
+    ${styleFrameHtml(style)}
+    <div class="style-side">
+      <div class="style-palette">${chips.map((color) => `<span style="background:${esc(color)}" title="${esc(color)}"><i>${esc(color)}</i></span>`).join('')}</div>
+      ${style.motion ? `<p class="style-motion"><em>节奏</em>${esc(style.motion)}</p>` : ''}
+      ${typeRows ? `<div class="style-type">${typeRows}</div>` : ''}
+    </div>
     ${refs.length ? `<div class="style-refs">${refs.map((ref) => `<img src="${fileUrl(ref)}" alt="" loading="lazy" onerror="this.remove()">`).join('')}</div>` : ''}
   </div>`
 }
@@ -3755,7 +4027,7 @@ function renderStyleOptions(pause) {
 
 /** 已选风格的静态页:选定之后主区停在这里,直到有分镜/静帧 */
 function renderStylePage(style) {
-  $('plans').innerHTML = `<div class="pl-top"><span class="pl-label">已选风格</span><span class="pl-rec">你选的这一版</span></div>${styleBoardHtml(style)}`
+  $('plans').innerHTML = `<div class="pl-top"><span class="pl-label">已选风格</span><span class="pl-rec">你选的这一版</span></div><div class="pl-head"><h2>${esc(style.name)}</h2>${style.summary ? `<p>${esc(style.summary)}</p>` : ''}</div>${styleBoardHtml(style)}`
 }
 
 /** 主区的分镜版本页:版本切换、方案标题与说明、示意画面、预览控制条、四条轨道 */
@@ -4003,11 +4275,14 @@ async function chooseModel(model) {
   }
 }
 
-const REF_IMAGE = /\.(png|jpe?g|webp|gif)$/i
-const REF_VIDEO = /\.(mp4|webm|mov)$/i
-const REF_MAX_BYTES = 80 * 1024 * 1024
+const ATTACH_IMAGE = /\.(png|jpe?g|webp|gif)$/i
+const ATTACH_VIDEO = /\.(mp4|webm|mov)$/i
+const ATTACH_AUDIO = /\.(mp3|wav|ogg)$/i
+const ATTACH_MAX_BYTES = 80 * 1024 * 1024
+const ATTACH_MAX_COUNT = 10
 
-function addReferences(files) {
+/** 往输入框上挂附件:图片、视频、音频都行,一次最多 10 个、每个不超过 80MB。用途由 agent 定,这里不选 */
+function addAttachments(files) {
   const next = S.refs.slice()
   for (const file of files) {
     const id = `${file.name}-${file.size}-${file.lastModified}`
@@ -4015,25 +4290,20 @@ function addReferences(files) {
       toast(`${file.name} 已经附上了`)
       continue
     }
-    const image = REF_IMAGE.test(file.name)
-    const video = REF_VIDEO.test(file.name)
-    if (!image && !video) {
-      toast('参考只能是图片或视频')
+    const kind = ATTACH_IMAGE.test(file.name) ? 'image' : ATTACH_VIDEO.test(file.name) ? 'video' : ATTACH_AUDIO.test(file.name) ? 'audio' : null
+    if (!kind) {
+      toast('附件只能是图片、视频或音频')
       continue
     }
-    if (file.size > REF_MAX_BYTES) {
+    if (file.size > ATTACH_MAX_BYTES) {
       toast(`${file.name} 超过 80MB`)
       continue
     }
-    if (video && next.some((item) => item.kind === 'video')) {
-      toast('一次只能附一条参考视频')
+    if (next.length >= ATTACH_MAX_COUNT) {
+      toast(`一次最多附 ${ATTACH_MAX_COUNT} 个文件`)
       continue
     }
-    if (image && next.filter((item) => item.kind === 'image').length >= 4) {
-      toast('一次最多四张参考图')
-      continue
-    }
-    next.push({ id, name: file.name, kind: image ? 'image' : 'video', file })
+    next.push({ id, name: file.name, kind, file })
   }
   S.refs = next
   renderComposer()
@@ -4047,29 +4317,33 @@ function renderComposer() {
   if (refBtn) {
     refBtn.hidden = S.scope === 'workspace'
     refBtn.disabled = Boolean(st?.pending)
-    refBtn.title = st?.pending ? '先回答当前的问题,参考等下一句再附' : '附上参考图或参考视频'
+    refBtn.title = st?.pending ? '先回答当前的问题,附件等下一句再附' : '附上图片、视频或音频(一次最多 10 个,每个不超过 80MB)'
   }
   if (S.targets.length > 0) {
-    const label = document.createElement('span')
-    label.className = 'ref-label'
-    label.innerHTML = `${ic('i-frame')}返修位置`
-    row.append(label)
+    const card = document.createElement('div')
+    card.className = 'refs'
+    const head = document.createElement('div')
+    head.className = 'refs-head'
+    head.innerHTML = `${ic('i-frame')}返修位置<b>${S.targets.length}</b>处<span class="refs-tip">点一行写意见</span>`
+    const list = document.createElement('div')
+    list.className = 'refs-list'
     for (const target of S.targets) {
       const sub = targetSub(target)
       const name = `${targetLabel(target)}${sub ? ` ${sub}` : ''}`
-      const chip = document.createElement('span')
-      chip.className = 'refchip'
-      // 点这一处本身:补写或改写它的意见
-      const edit = document.createElement('button')
-      edit.type = 'button'
-      edit.className = 'ref-edit'
-      edit.title = target.note ? `意见:${target.note}(点一下改写)` : '点一下补写这一处的意见'
-      edit.setAttribute('aria-label', `${target.note ? '改写' : '补写'}返修位置 ${name} 的意见`)
-      edit.innerHTML = `${ic(targetIcon(target))}<b>${esc(targetLabel(target))}</b>${sub ? `<small>${esc(sub)}</small>` : ''}${target.note ? `<em>${esc(target.note)}</em>` : ''}`
-      edit.onclick = () => askTargetNote(target)
+      const item = document.createElement('div')
+      item.className = 'ref-item'
+      // 点一行本身:补写或改写这一处的意见
+      const main = document.createElement('button')
+      main.type = 'button'
+      main.className = 'ref-main'
+      main.title = target.note ? `意见:${target.note}(点一下改写)` : '点一下补写这一处的意见'
+      main.setAttribute('aria-label', `${target.note ? '改写' : '补写'}返修位置 ${name} 的意见`)
+      // 两行:上面是位置,下面是你写的那句——位置是参照,意见才是这行要看的内容
+      main.innerHTML = `${ic(targetIcon(target))}<span class="ref-body"><span class="ref-where"><span class="ref-pos">${esc(targetLabel(target))}</span>${sub ? `<span class="ref-sub">${esc(sub)}</span>` : ''}</span><span class="ref-note${target.note ? '' : ' empty'}">${esc(target.note || '写一句要改成什么')}</span></span>`
+      main.onclick = () => askTargetNote(target)
       // 悬停/聚焦:看这一处的画面和你写的意见
-      edit.onmouseenter = edit.onfocus = () => showTargetTip(edit, target)
-      edit.onmouseleave = edit.onblur = hideTargetTip
+      main.onmouseenter = main.onfocus = () => showTargetTip(main, target)
+      main.onmouseleave = main.onblur = hideTargetTip
       // 只有 × 才是移除:免得想补写意见时把这一处弄丢了
       const x = document.createElement('button')
       x.type = 'button'
@@ -4078,11 +4352,15 @@ function renderComposer() {
       x.setAttribute('aria-label', `移除返修位置 ${name}`)
       x.innerHTML = ic('i-x')
       x.onclick = () => removeTarget(targetKey(target))
-      chip.append(edit, x)
-      row.append(chip)
+      item.append(main, x)
+      list.append(item)
     }
+    card.append(head, list)
+    row.append(card)
   }
   if (S.scope !== 'workspace' && S.refs.length > 0) {
+    const files = document.createElement('div')
+    files.className = 'ref-files'
     for (const ref of S.refs) {
       const chip = document.createElement('span')
       chip.className = 'refchip file'
@@ -4094,15 +4372,16 @@ function renderComposer() {
       x.type = 'button'
       x.className = 'ref-x'
       x.title = '这次不附上'
-      x.setAttribute('aria-label', `移除参考 ${ref.name}`)
+      x.setAttribute('aria-label', `移除附件 ${ref.name}`)
       x.innerHTML = ic('i-x')
       x.onclick = () => {
         S.refs = S.refs.filter((item) => item.id !== ref.id)
         renderComposer()
       }
       chip.append(name, x)
-      row.append(chip)
+      files.append(chip)
     }
+    row.append(files)
   }
   const hasTargets = S.targets.length > 0
   // 开着返修态时头部这句让位给引导条;没开时它负责说清"怎么进"
@@ -4136,12 +4415,12 @@ async function send(options = {}) {
   const typed = $('draft').value.trim()
   const refs = S.scope === 'workspace' ? [] : S.refs.slice()
   if (!typed && refs.length === 0) return toast(S.targets.length ? '先写一句修改意见,再发给 agent' : '先说说你想改什么')
-  const text = typed || '照这个参考做'
+  const text = typed || '看看这些附件'
   if (S.streaming || S.sending) return toast('这一轮还在进行;等它结束,或者先撤销')
-  if (scopeState()?.pending && refs.length > 0) return toast('先回答当前的问题,参考等下一句再附')
+  if (scopeState()?.pending && refs.length > 0) return toast('先回答当前的问题,附件等下一句再附')
   if (!S.library?.llm) return toast('没有配置模型:点左下角「设置」把模型配好,保存后立刻生效')
   S.sending = true
-  const references = []
+  const attachments = []
   let targetScope = null
   try {
     // 草稿工作区:第一句话才真正建它(连按两下回车只建一次)
@@ -4154,9 +4433,9 @@ async function send(options = {}) {
     }
     targetScope = { scope: S.scope, workspace: S.workspace, film: S.film }
     try {
-      for (const ref of refs) references.push({ name: ref.file.name, data: await fileBase64(ref.file) })
+      for (const ref of refs) attachments.push({ name: ref.file.name, data: await fileBase64(ref.file) })
     } catch (error) {
-      return toast(`参考没有读出来:${error.message}`)
+      return toast(`附件没有读出来:${error.message}`)
     }
     if (S.scope !== targetScope.scope || S.workspace !== targetScope.workspace || S.film !== targetScope.film) return
   } finally {
@@ -4164,7 +4443,7 @@ async function send(options = {}) {
   }
   const targets = S.targets.slice()
   const message = messageWithTargets(text)
-  const shown = refs.length ? `${message}\n参考：${refs.map((ref) => ref.name).join('、')}` : message
+  const shown = refs.length ? `${message}\n附件：${refs.map((ref) => ref.name).join('、')}` : message
   $('draft').value = ''
   S.targets = []
   S.refs = S.scope === 'workspace' ? S.refs : []
@@ -4177,7 +4456,7 @@ async function send(options = {}) {
   renderChat()
   void run(
     scopeState()?.pending ? 'answer' : 'agent',
-    { message, autopilot: autopilotOn(), ...(references.length ? { references } : {}), ...(options.handoff === true ? { handoff: true } : {}) },
+    { message, autopilot: autopilotOn(), ...(attachments.length ? { attachments } : {}), ...(options.handoff === true ? { handoff: true } : {}) },
     () => {
       if (S.scope !== targetScope.scope || S.workspace !== targetScope.workspace || S.film !== targetScope.film) return
       if (!$('draft').value && typed) $('draft').value = typed
@@ -4359,14 +4638,28 @@ function handleEvent(event) {
     renderSidebar()
   }
   // 在途的一步:开工时记下,任何别的结果回来(模型回话、工具结果、挂起、收尾)就清掉
-  if (event.type === 'thinking') S.inflight = { kind: 'model', at: Date.now(), typicalMs: event.typicalMs ?? null, stream: null, streamAt: null }
+  if (event.type === 'thinking') {
+    // 这一轮开工了:片子正在被改,先退出返修态(已选的位置留着,失效的镜头之后会被筛掉)
+    if (S.markMode) {
+      setMarkMode(false)
+      if (S.targets.length > 0) toast('这一轮开工了,先退出返修态;已选的位置还在')
+    }
+    S.inflight = { kind: 'model', at: Date.now(), typicalMs: event.typicalMs ?? null, stream: null, streamAt: null }
+  }
   else if (event.type === 'model_progress') {
     // 进度不算结果:这一步还在跑,别把在途状态清掉
     if (S.inflight?.kind !== 'model') S.inflight = { kind: 'model', at: Date.now(), typicalMs: null, stream: null, streamAt: null }
     S.inflight.stream = event.stream
     S.inflight.streamAt = Date.now()
   }
-  else if (event.type === 'tool_start') S.inflight = { kind: 'tool', name: event.name, at: Date.now() }
+  else if (event.type === 'tool_start') S.inflight = { kind: 'tool', name: event.name, at: Date.now(), done: 0, total: 0, reused: 0 }
+  else if (event.type === 'tool_progress') {
+    // 进度不是结果:这一步还在跑,别把在途状态清掉。刷新回来没赶上开工那条时,按第一条进度重新计时
+    if (S.inflight?.kind !== 'tool' || S.inflight.name !== event.name) S.inflight = { kind: 'tool', name: event.name, at: Date.now(), done: 0, total: 0, reused: 0 }
+    S.inflight.done = event.done
+    S.inflight.total = event.total
+    S.inflight.reused = event.reused ?? 0
+  }
   else S.inflight = null
   if (event.type === 'user') {
     if (S.echo) S.echo = false
@@ -4403,12 +4696,11 @@ function handleEvent(event) {
     }
   } else if (event.type === 'error') S.liveError = event.message
   updateMake()
-  // 进度面板只在真的动手后才出现:这一轮第一次产出东西时补上,之后交给 updateMake 增量更新;
+  // 返修按钮跟着在途状态走:这一轮开始或停下,能不能进返修态要立刻反映出来
+  renderMarkButton()
+  // 进度面板只在真的动手后才出现:这一轮开工后补上,之后交给 updateMake 增量更新;
   // 起手页同时让开,别让例子盖在进度下面
-  if (event.type === 'tool' && $('overlay').hidden && productionStarted()) {
-    renderOverlay()
-    renderStart()
-  }
+  ensureMakePanel()
   if (event.type === 'pause') {
     // 确认卡浮到画面上;给的是候选方案时,主区整块换成版本页
     renderOverlay()
@@ -4587,7 +4879,7 @@ $('refBtn').onclick = () => {
   $('refInput').click()
 }
 $('refInput').onchange = (event) => {
-  addReferences([...event.target.files])
+  addAttachments([...event.target.files])
   event.target.value = ''
 }
 for (const chip of document.querySelectorAll('.chip[data-say]')) chip.onclick = () => (($('draft').value = chip.dataset.say), send())

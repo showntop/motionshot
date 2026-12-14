@@ -234,10 +234,10 @@ describe('工作台:两级库', () => {
   })
 
   it('工作区层信息:新建时写入,PATCH 修改,封面上传后可读取', async () => {
-    await post('/api/workspaces', { film: true, title: 'brand', description: '一个工作区', background: '频道做给独立开发者', intent: '发布前预热', goals: ['3 秒内出现名字', '  '], audience: '老用户', platform: '竖屏 9:16', style: '暗色科技' })
+    await post('/api/workspaces', { film: true, title: 'brand', description: '一个工作区', background: '频道做给独立开发者', intent: '发布前预热', goals: ['3 秒内出现名字', '  '], audience: '老用户', platform: '竖屏 9:16' })
     // 列表只带标题与描述(库里的派生列);其余字段打开工作区才读文件
     expect((await get('/api/library')).workspaces[0]).toMatchObject({ name: 'brand', title: 'brand', description: '一个工作区' })
-    expect(await get('/api/workspaces/brand')).toMatchObject({ name: 'brand', description: '一个工作区', background: '频道做给独立开发者', intent: '发布前预热', goals: ['3 秒内出现名字'], audience: '老用户', platform: '竖屏 9:16', style: '暗色科技', cover: null, coverUrl: null })
+    expect(await get('/api/workspaces/brand')).toMatchObject({ name: 'brand', description: '一个工作区', background: '频道做给独立开发者', intent: '发布前预热', goals: ['3 秒内出现名字'], audience: '老用户', platform: '竖屏 9:16', cover: null, coverUrl: null })
     await get('/api/workspaces/brand/films/main')
     const patch = (body: unknown): Promise<Response> => fetch(`${base}/api/workspaces/brand`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
     // 没提到的字段不动;给了空串的清掉
@@ -332,6 +332,29 @@ describe('工作台:文件服务', () => {
     expect((await fetch(`${base}/files/brand/film.html`)).status).toBe(404)
     expect((await fetch(`${base}/api/workspaces/none`)).status).toBe(404)
     expect((await fetch(`${base}/nope`)).status).toBe(404)
+  })
+
+  it('外部风格包的成片画面:按参考 id 取图,包里没有的或编出来的 id 都 404', async () => {
+    const lib = join(rootDir, 'lemo')
+    mkdirSync(join(lib, 'styles/ascii-crt/demo/stills'), { recursive: true })
+    writeFileSync(join(lib, 'styles/ascii-crt/STYLE.md'), '# ascii')
+    const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xd9])
+    writeFileSync(join(lib, 'styles/ascii-crt/demo/stills/styleframe.jpg'), jpeg)
+    // 包外的同名文件不算数:只认 styles/<slug>/ 里的帧
+    writeFileSync(join(lib, 'styleframe.jpg'), Buffer.from([0, 1, 2]))
+    const talking = await open({ references: { lemoLib: lib } })
+    try {
+      const url = `http://127.0.0.1:${talking.url.split(':').pop()}`
+      const shot = await fetch(`${url}/api/style-frame/${encodeURIComponent('guide:lemo-style-ascii-crt')}`)
+      expect(shot.status).toBe(200)
+      expect(shot.headers.get('content-type')).toContain('image/jpeg')
+      expect(Buffer.from(await shot.arrayBuffer())).toEqual(jpeg)
+      expect((await fetch(`${url}/api/style-frame/${encodeURIComponent('guide:lemo-style-nope')}`)).status).toBe(404)
+      expect((await fetch(`${url}/api/style-frame/${encodeURIComponent('guide:style-keynote')}`)).status).toBe(404)
+      expect((await fetch(`${url}/api/style-frame/${encodeURIComponent('guide:lemo-style-..%2F..%2Fetc')}`)).status).toBe(404)
+    } finally {
+      await talking.close()
+    }
   })
 })
 
@@ -448,21 +471,23 @@ describe('工作台:状态', () => {
 })
 
 describe('工作台:对话与撤销', () => {
-  it('参考图随这句话进模型,参考视频只把路径写进消息', async () => {
+  it('附的图片缩图随这句话进模型,视频只把路径写进消息', async () => {
     await post('/api/workspaces', { title: 'demo', film: true })
     const llm = new ScriptedLLM([{ role: 'assistant', content: '看到了' }])
     const talking = await open({ llm })
     try {
       const talk = `http://127.0.0.1:${talking.url.split(':').pop()}`
       const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
+      const clip = join(rootDir, 'spot.mp4')
+      execFileSync(ffmpegPath(), ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'color=c=black:s=64x36:r=10:d=0.3', '-pix_fmt', 'yuv420p', clip])
       const res = await fetch(`${talk}/api/workspaces/demo/films/main/agent`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
           message: '照这个气质',
-          references: [
+          attachments: [
             { name: 'cover.png', data: png },
-            { name: 'spot.mp4', data: Buffer.from('video-bytes').toString('base64') },
+            { name: 'spot.mp4', data: readFileSync(clip).toString('base64') },
           ],
         }),
       })
@@ -472,31 +497,34 @@ describe('工作台:对话与撤销', () => {
       const user = request.messages.find((message) => message.role === 'user' && Array.isArray(message.content))
       const parts = user!.content as Array<{ type: string; text?: string; image_url?: { url: string } }>
       expect(parts.some((part) => part.type === 'text' && part.text?.includes('read_video'))).toBe(true)
-      expect(parts.some((part) => part.image_url?.url.startsWith('data:image/png;base64,'))).toBe(true)
-      expect(existsSync(join(root, 'demo/main/.state/reference/source.mp4'))).toBe(true)
+      expect(parts.some((part) => part.type === 'text' && part.text?.includes('assets/spot.mp4'))).toBe(true)
+      // 图片给的是本机缩图(data url),视频没有进模型
+      expect(parts.some((part) => part.image_url?.url.startsWith('data:image/jpeg;base64,'))).toBe(true)
+      expect(parts.filter((part) => part.type === 'image_url')).toHaveLength(1)
+      expect(existsSync(join(root, 'demo/main/assets/spot.mp4'))).toBe(true)
       const state = (await (await fetch(`${talk}/api/workspaces/demo/films/main`)).json()) as { conversation: Array<{ kind: string; text?: string }> }
-      expect(state.conversation[0]).toMatchObject({ kind: 'user', text: '照这个气质\n参考：cover.png、spot.mp4' })
+      expect(state.conversation[0]).toMatchObject({ kind: 'user', text: '照这个气质\n附件：cover.png、spot.mp4' })
     } finally {
       await talking.close()
     }
   })
 
-  it('正在跑这一轮或没配模型时，拒掉的请求不会把现有的参考视频覆盖掉', async () => {
+  it('正在跑这一轮或没配模型时，拒掉的请求不会把已有的附件覆盖掉', async () => {
     await post('/api/workspaces', { title: 'demo', film: true })
-    const refDir = join(root, 'demo/main/.state/reference')
-    mkdirSync(refDir, { recursive: true })
-    writeFileSync(join(refDir, 'source.mp4'), 'original-ref')
-    // 没配模型 -> 503，但现有参考原封不动
+    const assets = join(root, 'demo/main/assets')
+    mkdirSync(assets, { recursive: true })
+    writeFileSync(join(assets, 'spot.mp4'), 'original-ref')
+    // 没配模型 -> 503，但已有文件原封不动
     const noLlm = await fetch(`${base}/api/workspaces/demo/films/main/agent`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
-        message: '新参考',
-        references: [{ name: 'next.mp4', data: Buffer.from('overwritten').toString('base64') }],
+        message: '新附件',
+        attachments: [{ name: 'spot.mp4', data: Buffer.from('overwritten').toString('base64') }],
       }),
     })
     expect(noLlm.status).toBe(503)
-    expect(readFileSync(join(refDir, 'source.mp4')).toString()).toBe('original-ref')
+    expect(readFileSync(join(assets, 'spot.mp4')).toString()).toBe('original-ref')
 
     // 这一轮进行中 -> 409，同样不覆盖
     let release!: () => void
@@ -526,12 +554,12 @@ describe('工作台:对话与撤销', () => {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
-          message: '插队带参考',
-          references: [{ name: 'next.mp4', data: Buffer.from('overwritten').toString('base64') }],
+          message: '插队带附件',
+          attachments: [{ name: 'spot.mp4', data: Buffer.from('overwritten').toString('base64') }],
         }),
       })
       expect(conflict.status).toBe(409)
-      expect(readFileSync(join(refDir, 'source.mp4')).toString()).toBe('original-ref')
+      expect(readFileSync(join(assets, 'spot.mp4')).toString()).toBe('original-ref')
       release()
       await (await first).text()
     } finally {

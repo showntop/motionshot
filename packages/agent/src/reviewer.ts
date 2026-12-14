@@ -72,17 +72,34 @@ export function parseCritique(text: string): Critique {
  * 用一个干净的上下文审一次片:给它策划、实测结论、联系表和几张原始分辨率的单帧,拿回问题清单。
  * 联系表每格只有 320 像素宽,字在里面只剩几个像素;原尺寸单帧是给"文字读不读得清"看的。
  */
-export async function critiqueFilm(options: { llm: LLM; filmDir: string; report: ReviewReport; sheet: string; stills?: string[]; signal?: AbortSignal }): Promise<Critique> {
+export async function critiqueFilm(options: {
+  llm: LLM
+  filmDir: string
+  report: ReviewReport
+  sheet: string
+  stills?: string[]
+  /** 有原尺寸单帧的镜头 id;没抽到的镜头只有联系表,不能因为看不清就判成问题 */
+  coverage?: string[]
+  /** 全片镜头 id:用来告诉审片哪些镜头没有原尺寸帧 */
+  allShots?: string[]
+  signal?: AbortSignal
+}): Promise<Critique> {
   const treatmentFile = join(options.filmDir, 'treatment.md')
   const treatment = existsSync(treatmentFile) ? readFileSync(treatmentFile, 'utf8').slice(0, 6000) : '(没有策划)'
   const findings = options.report.findings.map((finding) => `- [${finding.level}] ${finding.message}`).join('\n') || '(无)'
   const image = dataUrl(options.sheet)
   const stills = (options.stills ?? []).map(dataUrl).filter((item): item is string => item !== null)
+  const covered = options.coverage ?? []
+  const uncovered = (options.allShots ?? []).filter((shot) => !covered.includes(shot))
+  const coverageLine =
+    options.allShots && options.allShots.length > 0
+      ? `\n\n## 原尺寸单帧的覆盖范围\n有原尺寸单帧的镜头:${covered.length > 0 ? covered.join('、') : '(一张都没抽到)'}。${uncovered.length > 0 ? `只有联系表的镜头:${uncovered.join('、')}——这些镜头里看不清文字是抽帧范围的问题,不是片子的毛病;要判断就写成 level 为 unsure 的一条,并点名要补哪一镜。` : ''}`
+      : ''
   const reply = await options.llm.chat({
     messages: [
       { role: 'system', content: SYSTEM },
       visionMessage(
-        `## 策划\n${treatment}\n\n## 实测\n时长 ${options.report.duration.toFixed(2)} 秒\n${findings}\n\n## 联系表\n${image ? '见下图,每格约一秒一帧。' : '(没有联系表,只凭策划与实测判断)'}${stills.length > 0 ? `\n\n## 原始分辨率单帧\n下面 ${stills.length} 张是按镜头抽的原尺寸画面,文字与细节以它们为准。` : ''}`,
+        `## 策划\n${treatment}\n\n## 实测\n时长 ${options.report.duration.toFixed(2)} 秒\n${findings}\n\n## 联系表\n${image ? '见下图,每格约一秒一帧。' : '(没有联系表,只凭策划与实测判断)'}${stills.length > 0 ? `\n\n## 原始分辨率单帧\n下面 ${stills.length} 张是按镜头抽的原尺寸画面,文字与细节以它们为准。` : ''}${coverageLine}`,
         [...(image ? [image] : []), ...stills],
       ),
     ],

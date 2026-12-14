@@ -4,14 +4,15 @@
 //   词在页面上 = 画面片段 start + (成片时间 - 画面片段 at) * 画面 speed
 // 页面用 <script src="../voice.js"></script> 读 window.VOICE.shots[<data-shot>].words。
 import { existsSync, readFileSync } from 'node:fs'
-import { selectTts } from '@motionshot/capabilities'
-import { readFilmMeta, type Clip, type FilmDoc } from '@motionshot/protocol'
+import { isCapabilityError, selectTts } from '@motionshot/capabilities'
+import { readFilmMeta, VOICE_FILE, type Clip, type FilmDoc } from '@motionshot/protocol'
 import { shortHash, type FilmWorkspace } from '../film-workspace.js'
+import { clearHealth, healthKey, noteHealth, readHealth } from '../health.js'
 import { done, fail, num, schema, str, tryRead, type ToolDefinition } from './shared.js'
 import { parseVtt } from './subtitles.js'
 
-/** 锚点表:页面读它,工具生成它;不要手改 */
-export const VOICE_FILE = 'voice.js'
+/** 锚点表:页面读它,工具生成它;不要手改。建片时已有一份空表(见 protocol 的 VOICE_STUB) */
+export { VOICE_FILE }
 
 const round3 = (value: number): number => Math.round(value * 1000) / 1000
 
@@ -162,13 +163,31 @@ export const voiceTools: ToolDefinition[] = [
       const meta = readFilmMeta(ctx.workspace.home)
       const provider = ((typeof args.provider === 'string' && args.provider.trim()) || meta.voiceProvider || registry.default).toLowerCase()
       const tts = selectTts(registry, provider)
-      if (!tts.available) return fail(`旁白供应商不可用(${provider}):${tts.reason}`)
+      if (!tts.available) return fail(`旁白供应商不可用(${provider}):${tts.reason}`, undefined, { code: 'provider_unavailable' })
+      // 健康表:哪家已经确认用不了(额度耗尽、密钥失效)。问的那家不发了,回执里带上全部记录,免得模型一家家试过去
+      const table = readHealth(ctx.workspace)
+      const health = Object.fromEntries(
+        Object.entries(table)
+          .filter(([key]) => key.startsWith('tts:'))
+          .map(([key, entry]) => [key.slice(4), { code: entry.code, message: entry.message }]),
+      )
+      const sick = health[provider]
+      if (sick) {
+        const others = Object.keys(registry.providers).filter((id) => !health[id])
+        return fail(`旁白供应商 ${provider} 已知不可用(${sick.code}):${sick.message}`, undefined, {
+          code: 'provider_unavailable',
+          retry_hint: others.length > 0 ? `换一家再查:${others.join('、')}` : '没有别的入口可用:继续做默片。',
+        })
+      }
       let voices
       try {
         voices = await tts.voices()
       } catch (error) {
-        return fail(error)
+        const noted = noteHealth(ctx.workspace, healthKey('tts', provider), error)
+        if (noted) return fail(`${noted.message}(已记进健康表)`, undefined, { code: noted.code, retry_hint: '换一家供应商再查。' })
+        return fail(error, undefined, { code: isCapabilityError(error) ? error.code : 'tool_error' })
       }
+      clearHealth(ctx.workspace, healthKey('tts', provider))
       const search = typeof args.search === 'string' ? args.search.trim().toLowerCase() : ''
       const language = typeof args.language === 'string' ? args.language.trim().toLowerCase() : ''
       const limit = Math.min(100, Math.max(1, typeof args.limit === 'number' ? Math.round(args.limit) : 40))
@@ -180,6 +199,7 @@ export const voiceTools: ToolDefinition[] = [
       return done({
         provider,
         default: registry.default,
+        ...(Object.keys(health).length > 0 ? { health, note: `这些入口上次确认不可用,别再试:${Object.keys(health).join('、')}` } : {}),
         // 有哪些入口能换:同一个协议可能挂了多份(国内外站),别让模型以为只能在内置那几家之间选
         providers: Object.entries(registry.providers).map(([id, capability]) => ({ id, protocol: capability.protocol, label: registry.labels[id] ?? id })),
         total: voices.length,

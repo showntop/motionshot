@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { parseFilm, writeFileInProject, writeFilm, type FilmDoc } from '@motionshot/protocol'
 import { probe } from '@motionshot/review'
-import { concurrencyFromEnv, keepDaysFromEnv, mergeSecondsFromEnv, mergeSegments, planSegments, pruneSegmentCache, renderFilmSmart, segmentKey } from './index.js'
+import { concurrencyFromEnv, keepDaysFromEnv, mergeSecondsFromEnv, mergeSegments, planSegments, pruneSegmentCache, renderFilmSmart, segmentKey, wavFromMono } from './index.js'
 
 const clip = (id: string, src: string, at: number, end: number) => ({ id, kind: 'page' as const, src, at, start: 0, end, overrides: [], extra: {} })
 const two = (secondAt = 2): FilmDoc => ({ width: 640, height: 360, lang: 'zh', css: '', tracks: [{ clips: [clip('one', 'shots/one.html', 0, 2), clip('two', 'shots/two.html', secondAt, 2)] }] })
@@ -80,6 +80,30 @@ describe('分段缓存键', () => {
     writeFileInProject(dir, 'assets/lib/katex/fonts/katex-main.woff2', 'font')
     expect(segmentKey(dir, two(), first!)).not.toBe(withFont)
   })
+
+  it('声音不进画面键:改音量、换音效文件、静音一条轨都不重画;画面变了才换键', () => {
+    writeFileInProject(dir, 'assets/tone.wav', 'tone v1')
+    const withSound = (volume: number, muted = false): FilmDoc => {
+      const doc = two()
+      doc.tracks.push({ muted, clips: [{ id: 'm', kind: 'audio' as const, src: 'assets/tone.wav', at: 0, start: 0, end: 4, volume, overrides: [], extra: {} }] })
+      return doc
+    }
+    const key = segmentKey(dir, withSound(0.6), planSegments(withSound(0.6))[0]!)
+    // 音量、静音:只影响音轨,段文件是无声的
+    expect(segmentKey(dir, withSound(0.25), planSegments(withSound(0.25))[0]!)).toBe(key)
+    expect(segmentKey(dir, withSound(0.6, true), planSegments(withSound(0.6, true))[0]!)).toBe(key)
+    // 换声音素材本身也不重画
+    writeFileInProject(dir, 'assets/tone.wav', 'tone v2')
+    expect(segmentKey(dir, withSound(0.6), planSegments(withSound(0.6))[0]!)).toBe(key)
+    // 画面变了才换键
+    writeFileInProject(dir, 'shots/one.html', 'one v2')
+    expect(segmentKey(dir, withSound(0.6), planSegments(withSound(0.6))[0]!)).not.toBe(key)
+    // 隐藏一条画面轨是画面变化,换键
+    const hidden = withSound(0.6)
+    const before = segmentKey(dir, hidden, planSegments(hidden)[0]!)
+    hidden.tracks[0]!.hidden = true
+    expect(segmentKey(dir, hidden, planSegments(hidden)[0]!)).not.toBe(before)
+  })
 })
 
 describe('分段缓存淘汰', () => {
@@ -134,6 +158,36 @@ describe('分段缓存淘汰', () => {
   })
 })
 
+describe('渲染进度', () => {
+  let dir = ''
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'motionshot-partial-progress-'))
+    writeFileInProject(dir, 'shots/one.html', 'one')
+    writeFileInProject(dir, 'shots/two.html', 'two')
+    writeFilm(dir, two())
+  })
+  afterEach(() => rmSync(dir, { recursive: true, force: true }))
+
+  it('开工先报一次总段数:界面不用等第一段渲完才知道这一趟要做多少', async () => {
+    const updates: Array<{ done: number; total: number; reused: number }> = []
+    // 中止的轮次不开渲染,但进度先报:整片重渲要一小时,「要做几段」本身就该立刻可见
+    await expect(renderFilmSmart(dir, { minSeconds: 0, signal: AbortSignal.abort(), progress: (update) => updates.push(update) })).rejects.toThrow('已被中止')
+    expect(updates).toEqual([{ done: 0, total: 2, reused: 0 }])
+  })
+
+  it('进度回调自己出错不能把渲染带崩', async () => {
+    await expect(
+      renderFilmSmart(dir, {
+        minSeconds: 0,
+        signal: AbortSignal.abort(),
+        progress: () => {
+          throw new Error('界面已经关了')
+        },
+      }),
+    ).rejects.toThrow('已被中止')
+  })
+})
+
 describe.skipIf(!process.env.MOTIONSHOT_NET)('真实分段渲染', () => {
   it('改一镜只重渲一段;只改文档一段都不重渲;帧数与整片一致', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'motionshot-partial-real-'))
@@ -173,6 +227,49 @@ describe.skipIf(!process.env.MOTIONSHOT_NET)('真实分段渲染', () => {
       expect(readdirSync(join(dir, '.state/cache/render'))).toEqual([])
       expect(existsSync(whole.out)).toBe(true)
       expect(statSync(whole.out).size).toBeGreaterThan(0)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  }, 240_000)
+
+  it('段里没有音轨;只改音量一段都不重渲,成片照样有声音', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'motionshot-partial-sound-'))
+    const page = (color: string) =>
+      `<!doctype html><html><head><meta charset="utf-8"></head><body style="margin:0;background:${color}"><script>window.film = { duration: 2, ready: Promise.resolve(), frame(t) { document.body.textContent = '${color} ' + t.toFixed(2) } };</script></body></html>`
+    writeFileInProject(dir, 'shots/one.html', page('#c33'))
+    writeFileInProject(dir, 'shots/two.html', page('#36c'))
+    const samples = new Float32Array(4 * 44_100)
+    for (let i = 0; i < samples.length; i++) samples[i] = Math.sin((2 * Math.PI * 440 * i) / 44_100) * 0.5
+    mkdirSync(join(dir, 'assets'), { recursive: true })
+    writeFileSync(join(dir, 'assets/tone.wav'), wavFromMono(samples))
+    const doc = (volume: number): FilmDoc => ({
+      width: 640,
+      height: 360,
+      lang: 'zh',
+      css: '',
+      tracks: [
+        { clips: [clip('one', 'shots/one.html', 0, 2), clip('two', 'shots/two.html', 2, 2)] },
+        { clips: [{ id: 'm', kind: 'audio' as const, src: 'assets/tone.wav', at: 0, start: 0, end: 4, volume, overrides: [], extra: {} }] },
+      ],
+    })
+    try {
+      writeFilm(dir, doc(0.6))
+      const first = await renderFilmSmart(dir, { minSeconds: 0 })
+      expect(first, first.log).toMatchObject({ code: 0, mode: 'segments', segments: 2, reused: 0, rendered: 2 })
+      expect(first.log).toContain('音轨单独混了一次')
+      expect((await probe(first.out)).streams.audio).toBeTruthy()
+      // 段是无声的:声音只在成片里混一次
+      for (const file of readdirSync(join(dir, '.state/cache/render')).filter((name) => name.endsWith('.mp4'))) {
+        expect((await probe(join(dir, '.state/cache/render', file))).streams.audio, `${file} 不该有音轨`).toBeFalsy()
+      }
+
+      // 只改音量:画面一段都不重渲,声音重混一次,成片照样有声音
+      writeFilm(dir, doc(0.25))
+      const second = await renderFilmSmart(dir, { minSeconds: 0 })
+      expect(second, second.log).toMatchObject({ code: 0, mode: 'segments', reused: 2, rendered: 0 })
+      expect(second.log).toContain('音轨单独混了一次')
+      expect((await probe(second.out)).streams.audio).toBeTruthy()
+      expect(statSync(second.out).size).toBeGreaterThan(0)
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }

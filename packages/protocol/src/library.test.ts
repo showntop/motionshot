@@ -67,10 +67,10 @@ describe('库:工作区与片子的两级结构', () => {
   })
 
   it('建工作区时写入工作区层信息;片子记下自己的需求;重名与非法定名字被拒绝', () => {
-    const workspace = createWorkspace(root, 'brand', { title: 'Brand X', description: '描述', intent: '发布前预热', goals: ['拉新'], audience: '老用户', platform: '竖屏 9:16', style: '暗色科技' })
+    const workspace = createWorkspace(root, 'brand', { title: 'Brand X', description: '描述', intent: '发布前预热', goals: ['拉新'], audience: '老用户', platform: '竖屏 9:16' })
     expect(workspace.name).toBe('brand')
     expect(JSON.parse(readFileSync(join(workspace.dir, '.state/workspace.json'), 'utf8'))).toMatchObject({
-      name: 'brand', title: 'Brand X', description: '描述', intent: '发布前预热', goals: ['拉新'], audience: '老用户', platform: '竖屏 9:16', style: '暗色科技',
+      name: 'brand', title: 'Brand X', description: '描述', intent: '发布前预热', goals: ['拉新'], audience: '老用户', platform: '竖屏 9:16',
     })
     const film = addFilm(root, 'brand', 'intro', { brief: '做一支 20 秒预告' })
     expect(readFilmMeta(film.dir).brief).toBe('做一支 20 秒预告')

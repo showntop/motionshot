@@ -1,10 +1,11 @@
 // @motionshot/agent — 工作区与对话类工具:看现状、问用户、申请门禁、写读删文件、记决策、写回工作区层信息。
 import { existsSync, readdirSync } from 'node:fs'
-import { basename, dirname, join } from 'node:path'
+import { basename, dirname, join, posix } from 'node:path'
 import { capabilitySummary } from '@motionshot/capabilities'
-import { FILM_META_FILE, PLAN_NOTE_LOCK, PLAN_ROW_PREFIX, addFilm, cleanFilmTitle, filmDuration, normalizePlan, planRowLock, prunePlanLocks, readFilmMeta, readPlan, readWorkspaceInfo, slug, uniqueName, validName, writePlan, writeWorkspaceInfo, type FilmDoc, type PlanRow, type WorkspaceInfo, type WorkspacePlan } from '@motionshot/protocol'
-import type { FilmWorkspace, Stage } from '../film-workspace.js'
-import { isReferenceSrc } from '../reference.js'
+import { lemoStyleFrame } from '@motionshot/guides'
+import { BRIEF_MAX, FILM_META_FILE, PLAN_NOTE_LOCK, PLAN_ROW_PREFIX, addFilm, normalizeFileName, cleanFilmTitle, filmDuration, normalizePlan, planRowLock, prunePlanLocks, readFilmMeta, readPlan, readWorkspaceInfo, slug, uniqueName, validName, writePlan, writeWorkspaceInfo, type FilmDoc, type PlanRow, type WorkspaceInfo, type WorkspacePlan } from '@motionshot/protocol'
+import type { Credit, FilmWorkspace, Stage } from '../film-workspace.js'
+import { attachmentsSummary, materialOf } from '../materials.js'
 import { referenceTools } from './references.js'
 import { arr, buildCommand, done, errorsFor, fail, guardedFile, invalidArgs, listFilmFiles, LIST_FILES_LIMIT, num, optionList, READ_FILE_DEFAULT_CHARS, workspaceOverview, workspaceSummary, readText, schema, siblingDir, siblingFile, str, text, tryRead, type PlanOption, type PlanShot, type StyleOption, type ToolDefinition } from './shared.js'
 
@@ -55,8 +56,14 @@ const readFileTool: ToolDefinition = {
       })
     }
     if (typeof args.file !== 'string' || !args.file.trim()) return invalidArgs(readFileTool, ['缺必填参数 file(要查剪辑单里的片段就给 clip)'])
-    const file = text(args, 'file')
-    if (isReferenceSrc(file)) return fail('这是参考文件，不能当文本读，也不能放进剪辑单。视频用 read_video 按时刻看画面；图片已经在用户消息里。')
+    const asked = text(args, 'file')
+    const file = normalizeFileName(asked)
+    // 用户附件是二进制:读成文本只会得到一堆乱码,还白占上下文。图片看消息里的缩图,视频用 read_video 取帧
+    const material = materialOf(ctx.workspace, file)
+    if (material) {
+      const how = material.kind === 'video' ? `要看画面用 read_video(file=${material.file}, ts=[时刻秒])` : material.kind === 'image' ? '图片附件的缩图已经在用户消息里,直接看;尺寸用 list_materials 取。' : '音频附件听不了:时长与用途用 list_materials 看。'
+      return fail(`${file} 是用户附件,读不成文本。${how}`)
+    }
     const target = typeof args.film === 'string' ? siblingFile(ctx.workspace, args.film, file) : ctx.workspace.path(file)
     if (target === null) return fail(`这个工作区里没有别的片子:${args.film}`, undefined, { code: 'not_found' })
     const body = readText(target)
@@ -66,7 +73,16 @@ const readFileTool: ToolDefinition = {
     const slice = body.slice(offset, offset + limit)
     const nextOffset = offset + slice.length
     const truncated = nextOffset < body.length
-    return done({ file, offset, chars: slice.length, total: body.length, truncated, ...(truncated ? { nextOffset } : {}), text: slice })
+    return done({
+      file,
+      ...(file !== asked ? { renamedTo: file, note: `文件名 ${asked} 不能直接用,已按 ${file} 读。` } : {}),
+      offset,
+      chars: slice.length,
+      total: body.length,
+      truncated,
+      ...(truncated ? { nextOffset } : {}),
+      text: slice,
+    })
   },
 }
 
@@ -94,6 +110,80 @@ function frameHazards(file: string, content: string): Array<{ line: number; text
     if (out.length >= 8) break
   }
   return out
+}
+
+/** 镜头页里让画面不可复现的写法:写完就报,不拦写入。write_file 与 edit_file 共用同一句话 */
+function frameHazardReport(rel: string, content: string): Record<string, unknown> {
+  const hazards = frameHazards(rel, content)
+  if (hazards.length === 0) return {}
+  return {
+    frameIssues: hazards,
+    note: `这一页有 ${hazards.length} 处写法会让同一个 t 画出不同的画(render_stills 会判不合规):${hazards.map((item) => `第 ${item.line} 行 ${item.why}`).join(';')}。画面必须是 t 的函数:随机数按 t 播种,不读时钟,不用定时器推进。`,
+  }
+}
+
+/**
+ * 这一页引用的本地文件里,哪些还不存在。
+ * 渲染器把 404 当失败:页面先写、共享脚本后写,静帧就整批失败——写的时候说一声,不用等渲染报错。
+ * 只查相对路径的本地引用;外部地址、绝对路径、data:/blob: 与 assets/lib 下的第三方库不查。
+ */
+function missingRefs(workspace: FilmWorkspace, rel: string, content: string): string[] {
+  if (!/\.html?$/i.test(rel)) return []
+  const dir = posix.dirname(rel)
+  const refs = new Set<string>()
+  for (const match of content.matchAll(/<(?:script|img|link|iframe|source|video|audio)\b[^>]*\s(?:src|href)\s*=\s*["']([^"']+)["']/gi)) refs.add(match[1]!)
+  for (const match of content.matchAll(/url\(\s*["']?([^"')]+)["']?\s*\)/gi)) refs.add(match[1]!)
+  const missing = new Set<string>()
+  for (const ref of refs) {
+    const clean = ref.split(/[?#]/)[0]!.trim()
+    if (!clean || clean.startsWith('/') || /^[a-z][a-z0-9+.-]*:/i.test(clean)) continue
+    const resolved = posix.normalize(posix.join(dir, clean))
+    if (resolved.startsWith('..') || resolved.split('/').includes('lib')) continue
+    if (!existsSync(workspace.path(resolved))) missing.add(resolved)
+  }
+  return [...missing].sort()
+}
+
+/** 登记进 credits 的一条:file 由调用方按落盘的相对路径补上 */
+type AssetCredit = Omit<Credit, 'file'>
+
+/**
+ * 写 / 改 assets/ 下的文件时的来源与许可:必填 credit(记进 credits,交付时一起给用户);
+ * 已经存在的文件只有登记为「自制」的能动——工具落的素材(字体、库、生成的音频与图片)版本与许可登记在 credits 里,
+ * 覆盖不了也改不了;模型自己 write_file 写的代码登记为「自制」,那可以改,否则改一行就得换文件名,
+ * 连带所有引用它的页面整轮重写。没登记过的文件同样按工具素材对待。
+ */
+function assetCredit(args: Record<string, unknown>, workspace: FilmWorkspace, rel: string, file: string, exists: boolean, verb: '写' | '改'): { credit: AssetCredit | null; problem: string | null } {
+  const raw = args.credit
+  const field = (key: string): string => (raw && typeof raw === 'object' && typeof (raw as Record<string, unknown>)[key] === 'string' ? ((raw as Record<string, unknown>)[key] as string).trim() : '')
+  const source = field('source')
+  const license = field('license')
+  if (!source || !license) {
+    return { credit: null, problem: `${verb} assets/ 下的素材要同时给 credit:{ source, license, author?, url? };自己做的写 source="自制"、license="项目自有"。来源与许可会记进 credits,交付时一起给用户。` }
+  }
+  if (exists) {
+    const known = workspace.credits().find((item) => item.file === rel)
+    if (known?.source !== '自制') {
+      return { credit: null, problem: `assets/ 下已经有 ${file}${known ? `(来源 ${known.source})` : ''}:工具生成的素材不能${verb === '改' ? '改' : '覆盖'}。要换内容就写一个新文件名,或让用户在工作台替换。` }
+    }
+  }
+  const author = field('author')
+  const url = field('url')
+  return { credit: { source, license, ...(author ? { author } : {}), ...(url ? { url } : {}) }, problem: null }
+}
+
+/** 一段文字在内容里出现了几次(不重叠),以及前几处各自在第几行 */
+function occurrences(content: string, needle: string): { count: number; lines: number[] } {
+  const lines: number[] = []
+  let count = 0
+  let from = 0
+  for (;;) {
+    const at = content.indexOf(needle, from)
+    if (at < 0) return { count, lines }
+    count++
+    if (lines.length < 3) lines.push(content.slice(0, at).split('\n').length)
+    from = at + needle.length
+  }
 }
 
 /** 规划里被用户手改过的部分:总述与行的 id(锁在 series.json 的 human_locks 里,和内容一起落盘) */
@@ -181,17 +271,21 @@ export const workspaceTools: ToolDefinition[] = [
     name: 'request_approval',
     description: '请用户确认一个创作阶段:treatment=风格与叙事,look=分镜与关键帧,sample=样片。look 未确认时 render_film 会拒绝整片渲染;超过 30 秒的成片还要 sample 确认。不要请用户确认制作段落或技术步骤。',
     parameters: schema({ stage: str('treatment | look | sample'), summary: str('给用户看的说明:用风格、叙事、分镜、关键帧这些词,不要提工具或文件') }, ['stage', 'summary']),
-    async run(args) {
+    async run(args, ctx) {
       const stage = text(args, 'stage')
       const summary = text(args, 'summary')
       if (!['treatment', 'look', 'sample'].includes(stage)) return fail('stage 只能是:treatment / look / sample')
-      return done({ waiting: true }, [], { kind: 'approval', stage: stage as Stage, question: summary, options: ['批准', '不批准,我要改'] })
+      // 附件处置由清单生成:模型不用记得写,用户每次批准都能看到用了哪些、没用哪些
+      const attachments = attachmentsSummary(ctx.workspace)
+      const question = attachments ? `${summary}\n\n${attachments}` : summary
+      return done({ waiting: true }, [], { kind: 'approval', stage: stage as Stage, question, options: ['批准', '不批准,我要改'] })
     },
   },
   {
     name: 'propose_options',
     description:
-      '给用户 2–3 个风格或分镜版本让他挑一个:structure 写标题、一句说明、镜头清单、字幕、旁白、配乐;style 写风格名、色板、字体与运动。用户在界面上逐个切换着看,选定之后你才继续做;选中项会记成 treatment 的决定,不用再单独申请 treatment 审批。讲法或风格真有 2–3 种都成立的选择时用;只有一版就直接做。问是非题用 ask_user,请用户批准阶段用 request_approval。',
+      '给用户 2–3 个风格或分镜版本让他挑一个:structure 写标题、一句说明、镜头清单、字幕、旁白、配乐;style 写风格名、色板、字体与运动。用户在界面上逐个切换着看,选定之后你才继续做;选中项会记成 treatment 的决定,不用再单独申请 treatment 审批。讲法或风格真有 2–3 种都成立的选择时用;只有一版就直接做。问是非题用 ask_user,请用户批准阶段用 request_approval。' +
+      '风格取自外部风格包时,把 read_reference 读过的那个风格 id 写进 from,色板与字体照那份写:界面上会让用户直接看到那个包的成片画面。自拟的风格留空,界面画一张示意。',
     parameters: schema(
       {
         question: str('给用户看的一句话:这几个版本分别适合什么、怎么挑'),
@@ -227,6 +321,7 @@ export const workspaceTools: ToolDefinition[] = [
               type: schema({ display: str('标题字体'), body: str('正文字体'), mono: str('等宽字体;可空') }, ['display', 'body']),
               motion: str('镜头运动与节奏'),
               references: str('参考图相对路径,每行一个;可空'),
+              from: str('这一版取自哪份参考的 id(如 guide:lemo-style-ascii-crt);自拟的风格留空'),
             },
             ['id', 'name', 'palette', 'type', 'motion'],
           ),
@@ -234,7 +329,7 @@ export const workspaceTools: ToolDefinition[] = [
       },
       ['question'],
     ),
-    async run(args) {
+    async run(args, ctx) {
       const line = (value: unknown): string => (typeof value === 'string' ? value.trim() : '')
       // 字幕、旁白、参考图是「每行一条」的文本;色板仍是数组。两种都收:模型照新形状传文本,旧回执里的数组也照样能用
       const lines = (value: unknown): string[] => (typeof value === 'string' ? value.split('\n') : Array.isArray(value) ? value : []).map(line).filter(Boolean)
@@ -247,6 +342,8 @@ export const workspaceTools: ToolDefinition[] = [
         if (!Array.isArray(raw) || raw.length < 2 || raw.length > 3) return fail('styles 必须是 2–3 个候选风格')
         if (raw.some((item) => !item || typeof item !== 'object')) return fail('styles 里每一项都要是对象')
         const styles: StyleOption[] = []
+        // 来源指向风格包里没有的 id(模型编的、或包没装):当自拟风格处理,图退回界面画的示意
+        let unsourced = 0
         for (const [index, item] of raw.entries()) {
           const style = item as Record<string, unknown>
           const id = line(style.id)
@@ -264,6 +361,9 @@ export const workspaceTools: ToolDefinition[] = [
           if (!display || !body) return fail(`风格「${name}」缺标题或正文字体`)
           if (!motion) return fail(`风格「${name}」缺运动说明`)
           const references = lines(style.references)
+          const from = line(style.from)
+          const sourced = from ? lemoStyleFrame(from, ctx.references) : null
+          if (from && !sourced) unsourced += 1
           styles.push({
             id,
             name,
@@ -273,11 +373,20 @@ export const workspaceTools: ToolDefinition[] = [
             type: { display, body, ...(mono ? { mono } : {}) },
             motion,
             ...(references.length ? { references } : {}),
+            ...(sourced ? { from } : {}),
           })
         }
         if (new Set(styles.map((style) => style.id)).size !== styles.length) return fail('风格 id 不能重复')
         if (styles.filter((style) => style.recommended).length > 1) return fail('最多推荐一个风格')
-        return done({ waiting: true, styles: styles.length }, [], { kind: 'options', subject: 'style', stage: 'treatment', question, styles })
+        return done(
+          {
+            waiting: true,
+            styles: styles.length,
+            ...(unsourced > 0 ? { note: `${unsourced} 个风格写的来源在风格包里找不到,已当自拟风格处理:界面上画示意,不用包里的图。` } : {}),
+          },
+          [],
+          { kind: 'options', subject: 'style', stage: 'treatment', question, styles },
+        )
       }
 
       const raw = args.plans
@@ -324,7 +433,7 @@ export const workspaceTools: ToolDefinition[] = [
   {
     name: 'write_file',
     description:
-      '写一个片子内文本文件(小写路径):镜头页面、timeline.js、treatment.md、credits.md、build.sh 等。写坏会使片子不合规的内容被拒绝并回退,issues 说明原因。film.html 与 .state/ 等隐藏路径不能写:剪辑单用 put_film,状态由工具和用户维护。assets/ 下可以写文本素材(svg、json、css、txt 等;二进制素材仍走 generate_voice / get_media / make_music / make_sfx),但要同时给 credit 登记来源与许可;工具生成的素材不能覆盖,你自己写过的(登记为自制)可以直接改。assets/lib 与 assets/fonts 由 use_lib / use_font 维护。',
+      '新建或整体重写一个片子内文本文件(小写路径):镜头页面、timeline.js、treatment.md、build.sh 等。只改已有文件里的几处用 edit_file(只发要换的那几段),不要把整份文件重写一遍。写完就落盘,不回退:页面能不能画出画面由渲染器说了算(render_stills 会报出确切原因),回执里的 missingRefs 只提醒你引用的本地文件还没写。film.html 与 .state/ 等隐藏路径不能写:剪辑单用 put_film,状态由工具和用户维护。assets/ 下可以写文本素材(svg、json、css、txt 等;二进制素材仍走 generate_voice / get_media / make_music / make_sfx),但要同时给 credit 登记来源与许可;工具生成的素材不能覆盖,你自己写过的(登记为自制)可以直接改。assets/lib 与 assets/fonts 由 use_lib / use_font 维护。',
     parameters: schema({
       file: str('相对片子根的小写路径'),
       content: str('全文内容'),
@@ -332,7 +441,8 @@ export const workspaceTools: ToolDefinition[] = [
     }, ['file', 'content']),
     async run(args, ctx) {
       const { workspace } = ctx
-      const file = text(args, 'file')
+      const asked = text(args, 'file')
+      const file = normalizeFileName(asked)
       const content = text(args, 'content')
       const target = workspace.path(file)
       const guarded = guardedFile(workspace, file)
@@ -342,54 +452,136 @@ export const workspaceTools: ToolDefinition[] = [
       const denied = ctx.writeGuard?.(rel)
       if (denied) return fail(denied)
       const inAssets = rel.split('/')[0] === 'assets'
-      let credit: { source: string; license: string; author?: string; url?: string } | null = null
+      let credit: AssetCredit | null = null
       if (inAssets) {
-        const raw = args.credit
-        const source = raw && typeof raw === 'object' && typeof (raw as Record<string, unknown>).source === 'string' ? ((raw as Record<string, unknown>).source as string).trim() : ''
-        const license = raw && typeof raw === 'object' && typeof (raw as Record<string, unknown>).license === 'string' ? ((raw as Record<string, unknown>).license as string).trim() : ''
-        if (!source || !license) {
-          return fail('写 assets/ 下的素材要同时给 credit:{ source, license, author?, url? };自己做的写 source="自制"、license="项目自有"。来源与许可会记进 credits,交付时一起给用户。')
-        }
-        const author = raw && typeof (raw as Record<string, unknown>).author === 'string' ? ((raw as Record<string, unknown>).author as string).trim() : ''
-        const url = raw && typeof (raw as Record<string, unknown>).url === 'string' ? ((raw as Record<string, unknown>).url as string).trim() : ''
-        credit = { source, license, ...(author ? { author } : {}), ...(url ? { url } : {}) }
-        if (existsSync(target)) {
-          // 工具落的素材(字体、库、生成的音频与图片)不能覆盖:它们的版本与许可登记在 credits 里。
-          // 模型自己 write_file 写的代码登记为「自制」,那可以改——否则改一行就得换文件名,
-          // 连带所有引用它的页面整轮重写。没登记过的文件同样按工具素材对待。
-          const known = workspace.credits().find((item) => item.file === rel)
-          if (known?.source !== '自制') {
-            return fail(`assets/ 下已经有 ${file}${known ? `(来源 ${known.source})` : ''}:工具生成的素材不能覆盖。要换内容就写一个新文件名,或让用户在工作台替换。`)
-          }
-        }
+        const checked = assetCredit(args, workspace, rel, file, existsSync(target), '写')
+        if (checked.problem) return fail(checked.problem)
+        credit = checked.credit
       }
-      const before = readText(target)
       try {
         workspace.write(file, content)
       } catch (error) {
         return fail(error)
       }
-      const read = tryRead(workspace)
-      const issues = read ? errorsFor(read.issues, file) : []
-      if (issues.length > 0) {
-        // 回退也是记账的写入:撤销这一轮时两步一起还原
-        if (before === null) workspace.remove(file)
-        else workspace.write(file, before)
-        return fail(`写入会让片子不合规,已回退 ${file}`, issues)
-      }
+      // 写完不回退:页面能不能画出画面由渲染器加载过才算数,静态扫文本只会误判。
+      // 回退更糟——模型刚写的一大段内容凭空消失,它只能重写一遍。
       if (credit) workspace.addCredit({ file: rel, ...credit })
-      const hazards = frameHazards(rel, content)
+      const read = tryRead(workspace)
+      const missing = missingRefs(workspace, rel, content)
       return done({
         file,
+        ...(file !== asked ? { renamedTo: file, note: `文件名 ${asked} 不能直接用,已改成 ${file} 并按这个名字落盘;引用它的地方也用这个名字。` } : {}),
         bytes: content.length,
         ...(credit ? { credit } : {}),
-        ...(read ? { warnings: read.issues.filter((issue) => issue.level === 'warning') } : {}),
-        ...(hazards.length > 0
+        ...(read && read.issues.length > 0 ? { warnings: read.issues } : {}),
+        ...(missing.length > 0
           ? {
-              frameIssues: hazards,
-              note: `这一页有 ${hazards.length} 处写法会让同一个 t 画出不同的画(render_stills 会判不合规):${hazards.map((item) => `第 ${item.line} 行 ${item.why}`).join(';')}。画面必须是 t 的函数:随机数按 t 播种,不读时钟,不用定时器推进。`,
+              missingRefs: missing,
+              note: `这一页引用了 ${missing.length} 个还不存在的本地文件:${missing.join('、')}。渲染会 404:先把它们写出来(共享的 common.js / timeline.js 之类),或去掉引用。`,
             }
           : {}),
+        ...frameHazardReport(rel, content),
+      })
+    },
+  },
+  {
+    name: 'edit_file',
+    description:
+      '改一个已经存在的片子内文本文件里的几处:只发要换的那几段,不用把整份文件重写一遍。先用 read_file 读出要改的那一段,edits 里的 old 照着读到的原文一字不差地复制(缩进、换行都算),而且只能出现一次——出现多次就多带几行上下文,或给 replaceAll=true 把这几处一起换;找不到就报错,不猜、不做模糊匹配。edits 按顺序应用,任一段失败整个文件都不动。改完就落盘,不回退:页面能不能画出画面由渲染器说了算(render_stills 会报出确切原因)。只能改已有的文件,新建或整体重写用 write_file;film.html 与 .state/ 等隐藏路径、assets/lib、assets/fonts 改不了;改 assets/ 下的文本素材要同时给 credit,工具生成的素材不能改,你自己写过(登记为自制)的可以。',
+    parameters: schema(
+      {
+        file: str('相对片子根的小写路径'),
+        edits: arr('要做的替换,按顺序应用;每一段 { old, new, replaceAll? }', schema({ old: str('文件里原样的那段文字,一字不差'), new: str('换成什么;删掉这一段就给空串'), replaceAll: { type: 'boolean', description: 'old 出现多次时全部替换;缺省 false:必须恰好出现一次' } }, ['old', 'new'])),
+        credit: { type: 'object', description: '改 assets/ 时必填:{ source, license, author?, url? };自己做的写 source="自制"、license="项目自有"' },
+      },
+      ['file', 'edits'],
+    ),
+    async run(args, ctx) {
+      const { workspace } = ctx
+      const asked = text(args, 'file')
+      const file = normalizeFileName(asked)
+      const target = workspace.path(file)
+      const guarded = guardedFile(workspace, file)
+      if (guarded) return fail(guarded)
+      const rel = workspace.rel(target)
+      // 并行写镜头的写手只放行自己那几页
+      const denied = ctx.writeGuard?.(rel)
+      if (denied) return fail(denied)
+      const before = readText(target)
+      if (before === null) return fail(`文件不存在:${file}`, undefined, { code: 'not_found', retry_hint: 'edit_file 只改已经存在的文件:新建或整体重写用 write_file;路径拿不准先用 list_files 查。' })
+
+      const rawEdits = args.edits
+      if (!Array.isArray(rawEdits) || rawEdits.length === 0) {
+        return fail('edits 要是非空数组:每段 { old, new, replaceAll? }', undefined, { code: 'invalid_args', retry_hint: '只改几处时用它:{"file":"shots/01.html","edits":[{"old":"文件里原样的那几行","new":"换成的文字"}]}。' })
+      }
+      const edits: Array<{ old: string; new: string; replaceAll: boolean }> = []
+      for (const [index, item] of rawEdits.entries()) {
+        const where = `第 ${index + 1} 段`
+        if (!item || typeof item !== 'object' || Array.isArray(item)) return fail(`${where}要是一个对象 { old, new, replaceAll? }`, undefined, { code: 'invalid_args' })
+        const spec = item as Record<string, unknown>
+        if (typeof spec.old !== 'string' || spec.old === '') return fail(`${where}的 old 要是非空字符串(文件里原样的那段文字)`, undefined, { code: 'invalid_args' })
+        if (typeof spec.new !== 'string') return fail(`${where}的 new 要是字符串(换成什么;删掉这一段就给空串)`, undefined, { code: 'invalid_args' })
+        if (spec.replaceAll !== undefined && typeof spec.replaceAll !== 'boolean') return fail(`${where}的 replaceAll 只能是 true 或 false`, undefined, { code: 'invalid_args' })
+        edits.push({ old: spec.old, new: spec.new, replaceAll: spec.replaceAll === true })
+      }
+
+      // 多段先在内存里按顺序应用:任一段失败就整份不写,文件停在改之前的样子
+      let content = before
+      let replaced = 0
+      for (const [index, edit] of edits.entries()) {
+        const where = `第 ${index + 1} 段`
+        const found = occurrences(content, edit.old)
+        if (found.count === 0) {
+          return fail(`${where}的 old 在 ${file} 里找不到(开头是「${edit.old.slice(0, 40)}${edit.old.length > 40 ? '…' : ''}」)`, undefined, {
+            code: 'no_match',
+            retry_hint: 'old 必须和文件里的文字一字不差,包括缩进与换行:先用 read_file 读出那一段再原样复制。文件可能已经不是你记得的样子,不要凭记忆改。',
+          })
+        }
+        if (found.count > 1 && !edit.replaceAll) {
+          return fail(`${where}的 old 在 ${file} 里出现了 ${found.count} 处(第 ${found.lines.join('、')} 行${found.count > found.lines.length ? '等' : ''})`, undefined, {
+            code: 'ambiguous_match',
+            retry_hint: '多带几行上下文让 old 只出现一次,或给这一段 replaceAll=true 把这几处一起换。',
+          })
+        }
+        content = content.split(edit.old).join(edit.new)
+        replaced += found.count
+      }
+      if (content === before) {
+        return fail(`这些替换没有改动 ${file}(每一段的 old 和 new 都一样),文件没动`, undefined, { code: 'no_change', retry_hint: '要改内容就把 new 写成替换后的文字;确实什么都不用改就不要调用。' })
+      }
+
+      const inAssets = rel.split('/')[0] === 'assets'
+      let credit: AssetCredit | null = null
+      if (inAssets) {
+        const checked = assetCredit(args, workspace, rel, file, true, '改')
+        if (checked.problem) return fail(checked.problem)
+        credit = checked.credit
+      }
+      try {
+        workspace.write(file, content)
+      } catch (error) {
+        return fail(error)
+      }
+      // 改完不回退:页面能不能画出画面由渲染器加载过才算数,静态扫文本只会误判;
+      // 回退更糟——模型刚改的那几段凭空消失,它只能重写一遍。
+      if (credit) workspace.addCredit({ file: rel, ...credit })
+      const read = tryRead(workspace)
+      const missing = missingRefs(workspace, rel, content)
+      return done({
+        file,
+        ...(file !== asked ? { renamedTo: file, note: `文件名 ${asked} 不能直接用,已按 ${file} 处理。` } : {}),
+        edits: edits.length,
+        replaced,
+        bytes: content.length,
+        ...(credit ? { credit } : {}),
+        ...(read && read.issues.length > 0 ? { warnings: read.issues } : {}),
+        ...(missing.length > 0
+          ? {
+              missingRefs: missing,
+              note: `这一页引用了 ${missing.length} 个还不存在的本地文件:${missing.join('、')}。渲染会 404:先把它们写出来(共享的 common.js / timeline.js 之类),或去掉引用。`,
+            }
+          : {}),
+        ...frameHazardReport(rel, content),
       })
     },
   },
@@ -400,7 +592,8 @@ export const workspaceTools: ToolDefinition[] = [
     parameters: schema({ file: str('相对片子根的路径') }, ['file']),
     async run(args, ctx) {
       const { workspace } = ctx
-      const file = text(args, 'file')
+      const asked = text(args, 'file')
+      const file = normalizeFileName(asked)
       let target: string
       try {
         target = workspace.path(file)
@@ -469,7 +662,7 @@ export const workspaceTools: ToolDefinition[] = [
   {
     name: 'update_workspace',
     description:
-      '把工作区层的信息写回 workspace.json:名称、一句话描述、背景、意图、目标、受众、平台、风格。它们是所有片子共同的约束,和用户讨论出来后就写回来,后面的片子直接读。用户在工作台手改过的字段不会覆盖(列在 skipped 里),除非传 force=true。空串不清空:清空是用户的操作。',
+      '把工作区层的信息写回 workspace.json:名称、一句话描述、背景、意图、目标、受众、平台。它们是所有片子共同的约束,和用户讨论出来后就写回来,后面的片子直接读。风格按片定,不写在这一层——上一部的风格不该约束下一部。用户在工作台手改过的字段不会覆盖(列在 skipped 里),除非传 force=true。空串不清空:清空是用户的操作。',
     parameters: schema({
       title: str('工作区名称(只改显示名,文件夹名不动)'),
       description: str('一句话描述:这是什么工作区'),
@@ -478,7 +671,6 @@ export const workspaceTools: ToolDefinition[] = [
       goals: { type: 'array', items: { type: 'string' }, description: '目标:想达成什么' },
       audience: str('受众:给谁看'),
       platform: str('平台与画幅:横屏、竖屏或两者'),
-      style: str('风格基调:指南里的风格名,或一句话'),
       force: { type: 'boolean', description: '用户手改过的字段也覆盖;只在用户明确要求时用' },
     }),
     async run(args, ctx) {
@@ -491,7 +683,7 @@ export const workspaceTools: ToolDefinition[] = [
       const next: WorkspaceInfo = { ...info }
       const written: string[] = []
       const skipped: Array<{ field: string; reason: string }> = []
-      for (const field of ['title', 'description', 'background', 'intent', 'audience', 'platform', 'style'] as const) {
+      for (const field of ['title', 'description', 'background', 'intent', 'audience', 'platform'] as const) {
         if (typeof args[field] !== 'string') continue
         const value = (args[field] as string).trim()
         if (!value) continue
@@ -547,7 +739,6 @@ function isBlankFilm(workspace: FilmWorkspace): boolean {
 }
 
 /** brief 的上限:用户原文里的硬约束(配色、数字怎么滚、每章一个主角)不能被悄悄截掉 */
-const BRIEF_MAX = 4_000
 
 /** 片子层:改这一部自己的名字与需求。用户描述这一部要做什么时用它,而不是另开一部 */
 export const updateFilmTool: ToolDefinition = {

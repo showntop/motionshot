@@ -32,6 +32,8 @@ export interface ReviewLimits {
   blackMinSeconds?: number
   /** 画面静止至少多长才报(秒) */
   freezeMinSeconds?: number
+  /** 字幕与正文的字号下限,按画高的比例算(0.045 = 1080p 下的 48.6px);有意的小标注不受它约束 */
+  minFontShare?: number
   /** 静音至少多长才报(秒) */
   silenceMinSeconds?: number
   /** 静音判定的噪声门(dB) */
@@ -44,6 +46,10 @@ export interface ReviewLimits {
   voiceOverMusicBlocker?: number
   /** 音效落在旁白里时至少要比人声低多少 dB */
   sfxUnderVoiceMin?: number
+  /** 配乐被让路压到这个倍数以下,短促音效落在里面就算裸露 */
+  sfxDuckedGainMax?: number
+  /** 同一份音效素材、同一个音量出现这么多次就算原样复用(听感机械) */
+  sfxRepeatMax?: number
   /** 一镜里超过这个比例的时间不动就报出来 */
   stillShare?: number
   /** 且不少于这么多秒 */
@@ -56,12 +62,15 @@ export const DEFAULT_REVIEW_LIMITS: Required<ReviewLimits> = {
   truePeakCeiling: TRUE_PEAK_CEILING,
   blackMinSeconds: BLACK_MIN_SECONDS,
   freezeMinSeconds: FREEZE_MIN_SECONDS,
+  minFontShare: 0.045,
   silenceMinSeconds: SILENCE_MIN_SECONDS,
   silenceNoiseDb: SILENCE_NOISE_DB,
   musicMinSeconds: 4,
   voiceOverMusicOk: 12,
   voiceOverMusicBlocker: 6,
   sfxUnderVoiceMin: 6,
+  sfxDuckedGainMax: 0.5,
+  sfxRepeatMax: 3,
   stillShare: 0.6,
   stillMinSeconds: 3,
 }
@@ -247,6 +256,8 @@ export interface LoudnessFix {
   reason?: string
   /** 真峰值顶到上限、没能提到目标 */
   capped?: boolean
+  /** 峰值余量不够,靠限幅器把峰值压在上限里才提到目标 */
+  limited?: boolean
 }
 
 /** 从 ebur128 的日志里取整体响度与真峰值:有结尾汇总取汇总,否则取最后一个读数 */
@@ -281,8 +292,33 @@ export async function measureSegmentLoudness(file: string, start: number, second
 }
 
 /**
- * 把成片的整体响度调到目标:只加线性增益,不压限、不改变动态。
- * 峰值余量不够时少提一些(留给编码的上限);本来就在目标上的原样不动。
+ * 素材里一段的采样峰值(dBFS):量某个片段实际用到的那一段;量不出来返回 null。
+ * 短音效(< 0.4 秒)用 ebur128 量不出响度——它的积分窗要 400 毫秒,量不到就返回 -70 LUFS 的地板值,
+ * 拿这个数去比"音效有没有压过人声"永远是"低 60 多 dB",检查等于没有。短促的声音用峰值比才对。
+ */
+export async function measureSegmentPeak(file: string, start: number, seconds: number): Promise<number | null> {
+  if (!(seconds > 0)) return null
+  const result = await run(ffmpegPath(), ['-nostats', '-vn', '-ss', String(Math.max(0, start)), '-t', String(seconds), '-i', file, '-af', 'volumedetect', '-f', 'null', '-'])
+  if (result.code !== 0) return null
+  const hit = /max_volume:\s*(-?\d+(?:\.\d+)?|-?inf)\s*dB/.exec(`${result.out}\n${result.err}`)
+  if (!hit) return null
+  const value = Number(hit[1])
+  return Number.isFinite(value) ? value : null
+}
+
+/** ebur128 量得出积分响度的最短时长(秒):比它短的素材一律返回地板值,不能当真 */
+export const LOUDNESS_MIN_SECONDS = 0.4
+
+/**
+ * 限幅最多替线性增益补多少 dB:再多就是在压动态了,那属于混音的问题,不是归一的问题。
+ */
+const MAX_LIMIT_DB = 6
+
+/**
+ * 把成片的整体响度调到目标。
+ * 峰值余量够时只加线性增益(不压限、不改变动态);余量不够时用限幅器把峰值压在上限里,
+ * 整体响度照样提到目标——只提一半再让模型去解释「响度不达标」,是归一没做完,不是片子的取舍。
+ * 本来就在目标上的原样不动。
  */
 export async function normalizeLoudness(file: string): Promise<LoudnessFix> {
   const untouched = (reason: string, integrated: number | null, gainDb: number | null = null): LoudnessFix => ({ applied: false, gainDb, before: integrated, after: integrated, reason })
@@ -291,12 +327,19 @@ export async function normalizeLoudness(file: string): Promise<LoudnessFix> {
   const wanted = LOUD_TARGET - before.integrated
   const headroom = before.truePeak !== null && Number.isFinite(before.truePeak) ? TRUE_PEAK_CEILING - before.truePeak : Number.POSITIVE_INFINITY
   const gain = Math.min(wanted, headroom)
-  if (Math.abs(gain) < 0.1) return untouched('本来就在目标上', before.integrated, 0)
+  if (Math.abs(wanted) < 0.1) return untouched('本来就在目标上', before.integrated, 0)
+  // 线性增益够不着目标(峰值余量不够)且差得不多:限幅器把峰值压在上限里,响度照样到目标
+  const limited = wanted > headroom + 0.1 && wanted - headroom <= MAX_LIMIT_DB
+  // 采样峰值比真峰值低 1 dB:留出编码与采样间峰值的余量,免得限完真峰值又超
+  const limit = Math.pow(10, (TRUE_PEAK_CEILING - 1) / 20)
   const extension = extname(file).toLowerCase() || '.mp4'
   const temp = `${file}.loudnorm-${process.pid}${extension}`
   // 画面原样拷贝,只重新编码声音
   const audio = extension === '.webm' ? ['-c:a', 'libopus', '-b:a', '128k'] : ['-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart']
-  const result = await run(ffmpegPath(), ['-v', 'error', '-y', '-i', file, '-af', `volume=${gain.toFixed(2)}dB`, '-c:v', 'copy', ...audio, temp])
+  const filter = limited
+    ? `volume=${wanted.toFixed(2)}dB,alimiter=limit=${limit.toFixed(4)}:attack=5:release=60:level=false`
+    : `volume=${gain.toFixed(2)}dB`
+  const result = await run(ffmpegPath(), ['-v', 'error', '-y', '-i', file, '-af', filter, '-c:v', 'copy', ...audio, temp])
   if (result.code !== 0 || !existsSync(temp)) {
     rmSync(temp, { force: true })
     return untouched(`响度归一失败:${result.err.slice(-300)}`, before.integrated)
@@ -304,16 +347,17 @@ export async function normalizeLoudness(file: string): Promise<LoudnessFix> {
   renameSync(temp, file)
   const after = await measureLoudness(file)
   // 峰值余量不够、只提到一半:把差多少说清楚,并给一条能接着做的路——不然模型只会把"响度不达标"写进交付说明
-  const capped = gain < wanted - 0.1
+  const capped = !limited && gain < wanted - 0.1
   return {
     applied: true,
-    gainDb: Math.round(gain * 100) / 100,
+    gainDb: Math.round((limited ? wanted : gain) * 100) / 100,
     before: before.integrated,
     after: after.integrated,
+    ...(limited ? { limited: true } : {}),
     ...(capped
       ? {
           capped: true,
-          reason: `真峰值已到上限(${TRUE_PEAK_CEILING} dBFS),只提到 ${after.integrated ?? before.integrated} LUFS,离目标 ${LOUD_TARGET} 还差 ${Math.round((wanted - gain) * 10) / 10} dB:用 mix_audio 提高人声电平,或给配乐与音效加静态 volume 让出峰值。`,
+          reason: `真峰值已到上限(${TRUE_PEAK_CEILING} dBFS),只提到 ${after.integrated ?? before.integrated} LUFS,离目标 ${LOUD_TARGET} 还差 ${Math.round((wanted - gain) * 10) / 10} dB,超过限幅能补的 ${MAX_LIMIT_DB} dB:峰值被配乐或音效占满了,给它们加静态 volume 让出峰值,或重新生成配乐。`,
         }
       : {}),
   }

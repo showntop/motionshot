@@ -213,8 +213,15 @@ export interface LLMStreamStats {
   frames: number
   /** 收到第一段字节之后,相邻两段字节之间最长的一次空档 */
   maxIdleMs: number
-  /** 怎么收的场:正常读完,还是被中断后抢救回来 */
-  outcome: 'done' | 'interrupted'
+  /**
+   * 这次 chat() 里模型思考了多少字符(reasoning_content / reasoning):只统计,不进正文也不进对话。
+   * 和 chars 一起落进 span 与分片:一步花了多少输出、其中多少没变成可见内容,不用再靠 token 反推。
+   */
+  thinkingChars: number
+  /** 这次 chat() 里落到正文与工具调用参数里的字符(可见输出) */
+  chars: number
+  /** 怎么收的场:正常读完、被中断后抢救回来,还是彻底失败 */
+  outcome: 'done' | 'interrupted' | 'failed'
   /** 中断后补发了几次续写 */
   continuations: number
 }
@@ -300,6 +307,47 @@ function targetOf(args: string): string | undefined {
  * 用流式不是为了逐字显示:非流式请求要等整段生成完才回响应头,长输出会先被链路上的"空闲"超时掐掉。
  * 流被打断时把已经收到的部分原样带出去:上层靠它续写,几分钟的生成不能跟着连接一起丢。
  */
+/**
+ * 工具调用按 index 归位,不直接当下标用数组:网关会跳号(先给 1 再给 0、0 之后直接 2)、乱序,
+ * 用数组存就成了稀疏数组——find 不跳过空槽,读空槽的 .name 会抛 TypeError,map 还会把跳号那格的调用悄悄丢掉。
+ */
+type CallSlot = { id: string; name: string; arguments: string }
+
+/** 一帧里的工具调用增量:元素可能是 null、缺 function、index 不是非负整数,一律按运行时形状收 */
+function slotOf(raw: unknown, slots: Map<number, CallSlot>): void {
+  if (!raw || typeof raw !== 'object') return
+  const call = raw as { index?: unknown; id?: unknown; function?: unknown }
+  const index = typeof call.index === 'number' && Number.isInteger(call.index) && call.index >= 0 ? call.index : slots.size
+  const slot = slots.get(index) ?? { id: '', name: '', arguments: '' }
+  slots.set(index, slot)
+  if (typeof call.id === 'string' && call.id) slot.id = call.id
+  const fn = call.function
+  if (!fn || typeof fn !== 'object') return
+  const { name, arguments: args } = fn as { name?: unknown; arguments?: unknown }
+  // 名字与参数都可能分几帧到:按到达顺序接起来
+  if (typeof name === 'string' && name) slot.name += name
+  if (typeof args === 'string' && args) slot.arguments += args
+}
+
+/** 按 index 升序压成紧凑数组:上层拿到的永远没有空槽、没有 undefined */
+function orderedCalls(slots: Map<number, CallSlot>): CallSlot[] {
+  return [...slots.entries()].sort((left, right) => left[0] - right[0]).map(([, slot]) => slot)
+}
+
+/** 整包 JSON 里的工具调用(非流式分支):和流式一样可能带 null、缺 function、缺 id,统一成能安全遍历的形状 */
+function normalizeCalls(raw: unknown): LLMToolCall[] {
+  if (!Array.isArray(raw)) return []
+  return raw.flatMap((item, index) => {
+    if (!item || typeof item !== 'object') return []
+    const call = item as { id?: unknown; function?: unknown }
+    const fn = call.function
+    if (!fn || typeof fn !== 'object') return []
+    const { name, arguments: args } = fn as { name?: unknown; arguments?: unknown }
+    if (typeof name !== 'string' || !name) return []
+    return [{ id: typeof call.id === 'string' && call.id ? call.id : `call_${index}`, type: 'function' as const, function: { name, arguments: typeof args === 'string' ? args : '' } }]
+  })
+}
+
 async function readStream(response: Response, hooks: StreamHooks = {}): Promise<StreamRead> {
   if (!response.body) throw new Error('LLM 流式响应没有 body')
   const reader = response.body.getReader()
@@ -310,7 +358,7 @@ async function readStream(response: Response, hooks: StreamHooks = {}): Promise<
   let usage: ChatCompletionResponse['usage']
   let complete = false
   let failure: unknown
-  const calls: Array<{ id: string; name: string; arguments: string }> = []
+  const slots = new Map<number, CallSlot>()
   /** 处理一帧;返回 true 表示这一条流到头了 */
   const take = (line: string): boolean => {
     const match = /^data:\s*(.*)$/.exec(line)
@@ -333,13 +381,8 @@ async function readStream(response: Response, hooks: StreamHooks = {}): Promise<
       // 思考增量只记长度:界面要能说"在思考、已经想了多少",正文里不能混进思考
       if (typeof delta?.reasoning_content === 'string') reasoning += delta.reasoning_content
       else if (typeof delta?.reasoning === 'string') reasoning += delta.reasoning
-      for (const call of delta?.tool_calls ?? []) {
-        const index = call.index ?? calls.length
-        const slot = calls[index] ?? (calls[index] = { id: '', name: '', arguments: '' })
-        if (call.id) slot.id = call.id
-        if (call.function?.name) slot.name += call.function.name
-        if (call.function?.arguments) slot.arguments += call.function.arguments
-      }
+      const incoming: unknown = delta?.tool_calls
+      if (Array.isArray(incoming)) for (const item of incoming) slotOf(item, slots)
     }
     if (chunk.usage) usage = chunk.usage
     return false
@@ -380,7 +423,7 @@ async function readStream(response: Response, hooks: StreamHooks = {}): Promise<
           break
         }
       }
-      hooks.onSnapshot?.({ content, reasoning, calls })
+      hooks.onSnapshot?.({ content, reasoning, calls: orderedCalls(slots) })
       if (finished) {
         complete = true
         break
@@ -394,7 +437,7 @@ async function readStream(response: Response, hooks: StreamHooks = {}): Promise<
     // [DONE] 之后网关不一定立刻关连接:主动收掉,别把 socket 挂在那里
     void reader.cancel().catch(() => {})
   }
-  return { message: messageOf(content, calls), usage, complete, ...(failure === undefined ? {} : { failure }) }
+  return { message: messageOf(content, orderedCalls(slots)), usage, complete, ...(failure === undefined ? {} : { failure }) }
 }
 
 /** 网关可能忽略 stream 直接回整包 JSON(少数兼容层):按 content-type 分开读 */
@@ -409,8 +452,10 @@ async function readReply(response: Response, hooks: StreamHooks = {}): Promise<S
     }
     const message = data.choices?.[0]?.message
     if (!message) throw new Error(`LLM 响应缺少 choices[0].message:${data.error?.message ?? 'unknown'}`)
+    // 整包 JSON 同样可能带 null、缺 function、缺 id 的调用:统一规范化,不让上层读到半截形状
+    const toolCalls = normalizeCalls(message.tool_calls)
     return {
-      message: { role: 'assistant', content: message.content ?? null, ...(message.tool_calls?.length ? { tool_calls: message.tool_calls } : {}) },
+      message: { role: 'assistant', content: message.content ?? null, ...(toolCalls.length ? { tool_calls: toolCalls } : {}) },
       usage: data.usage,
       complete: true,
     }
@@ -585,13 +630,14 @@ export function createOpenAILLM(options: OpenAIOptions): LLM {
     },
     async chat(request: LLMRequest): Promise<LLMMessage> {
       last = undefined
-      stream = undefined
       const startedAt = Date.now()
-      const stats: LLMStreamStats = { headerMs: 0, elapsedMs: 0, bytes: 0, frames: 0, maxIdleMs: 0, outcome: 'done', continuations: 0 }
+      // 进度对象从请求发出那一刻就对外可见:失败时也要读得到——是卡死(一个字节都没有)还是太慢(一直在出字),
+      // 只凭一句「超时」分不出来,而失败恰恰是最需要它的时候
+      const stats: LLMStreamStats = { headerMs: 0, elapsedMs: 0, bytes: 0, frames: 0, maxIdleMs: 0, thinkingChars: 0, chars: 0, outcome: 'done', continuations: 0 }
+      stream = stats
       const finish = (outcome: LLMStreamStats['outcome']): void => {
         stats.outcome = outcome
         stats.elapsedMs = Date.now() - startedAt
-        stream = { ...stats }
       }
       let attempt = 0
       // 网关不认 stream_options 时降一档:仍走流式,只是这一轮拿不到用量。只降一次
@@ -638,7 +684,9 @@ export function createOpenAILLM(options: OpenAIOptions): LLM {
           }
         }
         snapshot = { content: '', reasoning: '', calls: [] }
-        // 请求刚发出:界面先知道"在等模型开口",而不是干等
+        // 思考与可见输出按增量累计:快照是这一段流的累计值,同一段不能算两次;续写时各自从零开始
+        let counted = { thinking: 0, chars: 0 }
+        // 请求刚发出:界面先知道"等待模型响应",而不是干等
         report(true)
         const hooks: StreamHooks = {
           signal,
@@ -658,7 +706,12 @@ export function createOpenAILLM(options: OpenAIOptions): LLM {
             const first = !sawContent
             sawContent = true
             snapshot = next
-            // 第一段内容立刻报:界面从"在等开口"切到"在写什么",不用等节流窗口
+            // 统计进 stats:思考与可见输出分开记,这一步花了多少、其中多少没变成内容,落盘后直接看
+            const visible = next.content.length + next.calls.reduce((sum, call) => sum + call.arguments.length, 0)
+            stats.thinkingChars += Math.max(0, next.reasoning.length - counted.thinking)
+            stats.chars += Math.max(0, visible - counted.chars)
+            counted = { thinking: next.reasoning.length, chars: visible }
+            // 第一段内容立刻报:界面从"等待响应"切到"在写什么",不用等节流窗口
             report(first)
           },
         }

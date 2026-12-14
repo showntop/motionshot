@@ -148,6 +148,38 @@ describe('回执进对话前缩短', () => {
     expect(projected.images).toEqual([])
   })
 
+  it('review_film 的结论按严重程度排:音轨结论与 error 不被黑帧、静止挤掉', () => {
+    // 真实片子:92 条里前 20 条全是黑帧与静止,音轨和谐(人声/配乐/音效)排在后面,按生成顺序截断就全丢了
+    const findings = [
+      ...Array.from({ length: 40 }, (_, index) => ({ level: 'warning', message: `${index}.00–${index + 1}.00s 是黑帧` })),
+      ...Array.from({ length: 30 }, (_, index) => ({ level: 'warning', message: `${index}.00–${index + 1}.00s 画面静止超过 3 秒` })),
+      { level: 'info', message: '时长 300.00s' },
+      { level: 'warning', message: '音效 fx-c1 裸露' },
+      { level: 'error', message: '配乐盖过旁白' },
+    ]
+    const projected = projectForModel(
+      'review_film',
+      {
+        ok: true,
+        report: { duration: 300, loudness: -14.3, findings },
+        tracks: { voice: -23.4, music: -24.9, voiceOverMusic: 1.5, voiceOverMusicInSpeech: 11.7 },
+        sheet: '.state/stills/review-2.png',
+        rounds: 2,
+        maxRounds: 2,
+      },
+      [],
+    )
+    const body = JSON.parse(projected.content) as { findings: Array<{ level: string; message: string }>; tracks: Record<string, number>; findingCounts: Record<string, number>; omitted: number }
+    // 音轨数字单独带上,不参与截断
+    expect(body.tracks).toEqual({ voice: -23.4, music: -24.9, voiceOverMusic: 1.5, voiceOverMusicInSpeech: 11.7 })
+    // error 排在最前,音效这类声音结论也排进前 20
+    expect(body.findings[0]).toEqual({ level: 'error', message: '配乐盖过旁白' })
+    expect(body.findings.some((finding) => finding.message === '音效 fx-c1 裸露')).toBe(true)
+    expect(body.findingCounts).toEqual({ error: 1, warning: 71, info: 1 })
+    // 没列完要说清楚还有多少、怎么取回
+    expect(body.omitted).toBeGreaterThan(0)
+  })
+
   it('可重取的只读结果超限:换出成结构化预览 + 能照抄的重调地址,不是把 JSON 截断', () => {
     const limit = Math.round(TOOL_RESULT_LIMIT_TOKENS * DEFAULT_CHARS_PER_TOKEN)
     const code = `${'// 填充\n'.repeat(Math.ceil(limit / 4))}function drawGrid() {}\nclass Stage {}`

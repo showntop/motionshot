@@ -43,7 +43,7 @@
 |---|---|
 | 调度 | `runShots`(`agent/src/shots.ts`):镜头按顺序切成几份,每个写手一份;写手数缺省 3(`MOTIONSHOT_SHOT_WORKERS`,封顶 8) |
 | 每个写手 | 独立的 `FilmWorkspace` + 独立的一轮(`agent_key = shots:<批次>:<n>`),同一批带同一个 `batch_id` |
-| 写手能做什么 | 工具白名单 8 个(`write_file` / `read_file` / `list_files` / `render_stills` / `recall` / `list_references` / `read_reference` / `get_workspace`)+ 写路径白名单:只能写自己分到的 `shots/<id>.html` |
+| 写手能做什么 | 工具白名单 9 个(`write_file` / `edit_file` / `read_file` / `list_files` / `render_stills` / `recall` / `list_references` / `read_reference` / `get_workspace`)+ 写路径白名单:只能写自己分到的 `shots/<id>.html` |
 | 写手不做什么 | 剪辑单、旁白、配乐、素材、门禁与整片渲染仍由主对话在收工之后做 |
 | 撤销 | 最近一轮属于某一批时整批一起撤;回滚按 `journal.id` 全局倒序(按轮分开回滚会把后写的版本当成用户手改) |
 | 预算 | 整批共用 `MOTIONSHOT_BUDGET`,用完让还在跑的写手停下,已经写好的页面留着 |

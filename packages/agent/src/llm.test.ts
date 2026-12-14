@@ -519,7 +519,7 @@ describe('流式', () => {
     expect(llm.lastStream).toMatchObject({ outcome: 'interrupted', continuations: 0 })
   })
 
-  it('在途进度:先报在等开口,出字后报在写哪个文件、写了多少', async () => {
+  it('在途进度:先报等待响应,出字后报在写哪个文件、写了多少', async () => {
     const seen: LLMProgress[] = []
     const llm = createOpenAILLM({
       apiKey: 'k',
@@ -538,7 +538,7 @@ describe('流式', () => {
     const message = await llm.chat({ messages: [], tools: [], onProgress: (progress) => seen.push(progress) })
 
     expect(message.tool_calls?.[0]?.function.name).toBe('write_file')
-    // 请求刚发出:一个字节都没有,界面据此说"在等模型开口"
+    // 请求刚发出:一个字节都没有,界面据此说"等待模型响应"
     expect(seen[0]).toMatchObject({ headers: false, bytes: 0, chars: 0 })
     expect(seen[0]!.tool).toBeUndefined()
     // 收到响应头、还没出字
@@ -573,6 +573,96 @@ describe('流式', () => {
     expect(message.content).toBe('答案')
     // 思考那段:有字节、正文还没开始,进度里只有思考长度
     expect(seen.some((progress) => progress.thinkingChars === 4 && progress.chars === 0)).toBe(true)
+  })
+
+  it('lastStream 记下思考与可见输出各多少字符:续写的那一段也累计进来', async () => {
+    const whole = JSON.stringify({ file: 'a.html', content: 'y'.repeat(400) })
+    let calls = 0
+    const llm = createOpenAILLM({
+      apiKey: 'k',
+      model: 'm',
+      timeoutMs: 5_000,
+      idleTimeoutMs: 40,
+      retries: 0,
+      fetchImpl: (async () => {
+        calls++
+        // 两段都先思考再出字:思考与可见输出分开累计,续写的那一段也加进来
+        if (calls > 1) return sse([delta({ reasoning_content: '再想' }), delta({ content: whole.slice(260) })])
+        return new Response(new ReadableStream({
+          start(controller) {
+            controller.enqueue(encoder.encode(`data: ${JSON.stringify(delta({ reasoning_content: '先想一下' }))}\n\n`))
+            controller.enqueue(encoder.encode(`data: ${JSON.stringify({ choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: 'c1', type: 'function', function: { name: 'write_file', arguments: whole.slice(0, 260) } }] } }] })}\n\n`))
+          },
+        }), { status: 200, headers: { 'content-type': 'text/event-stream' } })
+      }) as typeof globalThis.fetch,
+    })
+
+    const message = await llm.chat({ messages: [], tools: [] })
+
+    expect(calls).toBe(2)
+    expect(message.tool_calls?.[0]?.function.arguments).toBe(whole)
+    // 思考 4 + 2 个字符;可见输出是两段参数与正文加起来,正好是整段参数的长度
+    expect(llm.lastStream).toMatchObject({ outcome: 'interrupted', continuations: 1, thinkingChars: 6, chars: whole.length })
+  })
+
+  it('工具调用的 index 跳号或乱序:不抛错、不丢调用,按 index 排好', async () => {
+    // 稀疏数组的坑:find 不跳过空槽(读空槽的 .name 抛 TypeError),map 会把跳号那格的调用悄悄丢掉
+    const seen: LLMProgress[] = []
+    const llm = createOpenAILLM({
+      apiKey: 'k',
+      model: 'm',
+      fetchImpl: (async () => sse([
+        { choices: [{ index: 0, delta: { tool_calls: [{ index: 2, id: 'c2', type: 'function', function: { name: 'write_file', arguments: '{"file":"b.html"}' } }] } }] },
+        { choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: 'c0', type: 'function', function: { name: 'read_file', arguments: '{"file":"a.html"}' } }] } }] },
+      ])) as typeof globalThis.fetch,
+    })
+
+    const message = await llm.chat({ messages: [], tools: [], onProgress: (progress) => seen.push(progress) })
+
+    expect(message.tool_calls?.map((call) => call.function.name)).toEqual(['read_file', 'write_file'])
+    expect(message.tool_calls?.map((call) => call.id)).toEqual(['c0', 'c2'])
+    expect(seen.length).toBeGreaterThan(0)
+  })
+
+  it('工具调用增量里的 null、缺 function、非法 index:跳过或归位,不抛错', async () => {
+    const llm = createOpenAILLM({
+      apiKey: 'k',
+      model: 'm',
+      fetchImpl: (async () => sse([
+        {
+          choices: [{
+            index: 0,
+            delta: {
+              tool_calls: [
+                null,
+                { index: 0, id: 'c0', type: 'function', function: { name: 'read_file', arguments: '{"file":"a.html"}' } },
+                { index: -1, function: { name: 'check_film' } },
+                { id: 'c1', function: { name: 'list_files' } },
+              ],
+            },
+          }],
+        },
+      ])) as typeof globalThis.fetch,
+    })
+
+    const message = await llm.chat({ messages: [], tools: [], onProgress: () => {} })
+
+    expect(message.tool_calls?.map((call) => call.function.name)).toEqual(['read_file', 'check_film', 'list_files'])
+  })
+
+  it('整包 JSON 里的工具调用带 null 或缺 function:规范化后照样可用', async () => {
+    const llm = createOpenAILLM({
+      apiKey: 'k',
+      model: 'm',
+      fetchImpl: (async () =>
+        jsonResponse({
+          choices: [{ message: { content: null, tool_calls: [null, { id: 'c1', type: 'function', function: { name: 'read_file', arguments: '{}' } }, { id: 'c2', type: 'function' }] } }],
+        })) as typeof globalThis.fetch,
+    })
+
+    const message = await llm.chat({ messages: [], tools: [] })
+
+    expect(message.tool_calls).toEqual([{ id: 'c1', type: 'function', function: { name: 'read_file', arguments: '{}' } }])
   })
 
   it('续写时进度里带上续写次数', async () => {

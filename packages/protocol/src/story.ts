@@ -45,6 +45,8 @@ export interface StyleOption {
   motion: string
   /** 参考图(相对片子根的路径) */
   references?: string[]
+  /** 这一版取自哪份参考(如 guide:lemo-style-ascii-crt);自拟的风格没有,界面上就画一张示意 */
+  from?: string
 }
 
 /** 用户在提案里做过的决定:风格与结构可以分别选,保留最后一次选择 */

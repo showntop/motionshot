@@ -211,30 +211,28 @@ describe('项目约定校验', () => {
     expect(messages(readProject(project).issues)).toContainEqual(expect.stringContaining('找不到文件:assets/two.wav'))
   })
 
-  it('页面没有 window.film 或没有 frame(t)', () => {
+  it('页面契约与外链不在写入处判:能不能画、引用了什么由渲染器加载过才算数', () => {
     const project = makeProject(TWO_SHOTS, {
-      'shots/one.html': '<html><body>hi</body></html>',
-      'shots/two.html': 'window.film = { duration: 2 };',
+      // 合法的属性写法,旧的静态正则会误拒;以及一个真的没有 window.film 的页面
+      'shots/one.html': '<html><body><script>window.film = { duration: 2, frame: function (t) { draw(t) } };</script></body></html>',
+      'shots/two.html': '<html><body>hi</body></html>',
       'assets/two.wav': 'x',
     })
-    const issues = readProject(project).issues
-    expect(issues.map((issue) => issue.message)).toContainEqual(expect.stringContaining('没有暴露 window.film'))
-    expect(issues.map((issue) => issue.message)).toContainEqual(expect.stringContaining('没有 frame(t)'))
+    expect(readProject(project).issues.filter((issue) => issue.level === 'error')).toEqual([])
   })
 
-  it('页面引用外部地址', () => {
-    const project = makeProject(TWO_SHOTS, {
-      'shots/one.html': PAGE.replace('<body>', '<body><script src="https://cdn.example/lib.js"></script>'),
-      'shots/two.html': PAGE,
-      'assets/two.wav': 'x',
-    })
-    expect(messages(readProject(project).issues)).toContainEqual(expect.stringContaining('引用了外部地址'))
+  it('页面里的 // 注释不会被当成外部地址', () => {
+    const page = PAGE.replace('draw(t)', 'draw(t) //没有空格的注释\n')
+    const project = makeProject(TWO_SHOTS, { 'shots/one.html': page, 'shots/two.html': PAGE, 'assets/two.wav': 'x' })
+    expect(readProject(project).issues.filter((issue) => issue.level === 'error')).toEqual([])
   })
 
-  it('片段用到的时间超过页面 duration', () => {
+  it('片段用到的时间超过页面 duration:只提醒,不拦写入', () => {
     const html = TWO_SHOTS.replace('src="shots/one.html#t=0,2"', 'src="shots/one.html#t=0,3"')
     const project = makeProject(html, { 'shots/one.html': PAGE, 'shots/two.html': PAGE, 'assets/two.wav': 'x' })
-    expect(messages(readProject(project).issues)).toContain('片段 shot-one 用到 3s,超过页面时长 2s:shots/one.html')
+    const issues = readProject(project).issues
+    expect(messages(issues)).toContain('片段 shot-one 用到 3s,超过页面时长 2s:shots/one.html')
+    expect(issues.filter((issue) => issue.level === 'error')).toEqual([])
   })
 
   it('文件名必须全小写;状态目录不检查', () => {
@@ -293,8 +291,8 @@ describe('项目约定校验', () => {
   it('声音片段标了镜头但没有同 id 的画面片段', () => {
     const html = TWO_SHOTS.replace('data-shot="two"></audio>', 'data-shot="three"></audio>')
     const project = makeProject(html, { 'shots/one.html': PAGE, 'shots/two.html': PAGE, 'assets/two.wav': 'x' })
-    expect(messages(readProject(project).issues)).toContain(
-      '声音片段 vo-two 标了镜头 three,但没有同 id 的画面片段',
+    expect(messages(readProject(project).issues)).toContainEqual(
+      expect.stringContaining('声音片段 vo-two 标了镜头 three,但没有同 id 的画面片段'),
     )
   })
 
@@ -327,6 +325,14 @@ describe('项目内写文件', () => {
   it('落在项目外或非小写路径被拒绝', () => {
     expect(() => writeFileInProject(dir, '../escape.html', 'x')).toThrow('路径落在项目外')
     expect(() => writeFileInProject(dir, 'Shots/One.html', 'x')).toThrow('全小写')
+  })
+
+  it('只查小写不够:怪字符与空格也在写入前拒掉,免得落下一个谁也不读的文件', () => {
+    expect(() => writeFileInProject(dir, 'shot>01.html', 'x')).toThrow('不能用的字符')
+    expect(() => writeFileInProject(dir, 'shots/my file.html', 'x')).toThrow('不能用的字符')
+    // 片子根上的成片与字幕跟着片名走,不受这套字符约束
+    expect(() => writeFileInProject(dir, '片名.srt', 'x')).not.toThrow()
+    expect(() => writeFileInProject(dir, 'assets/lib/katex/KaTeX_Main.woff2', 'x')).not.toThrow()
   })
 
   it('自动建目录并写入', () => {

@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { DEFAULT_REVIEW_LIMITS, SHEET_MAX_EDGE, contactSheet, ffmpegPath, LOUD_TARGET, normalizeLoudness, parseDetectLog, parseLoudness, probe, resolveLimits, review, sheetLayout } from './index.js'
+import { DEFAULT_REVIEW_LIMITS, SHEET_MAX_EDGE, TRUE_PEAK_CEILING, contactSheet, ffmpegPath, LOUD_TARGET, measureLoudness, normalizeLoudness, parseDetectLog, parseLoudness, probe, resolveLimits, review, sheetLayout } from './index.js'
 
 const LOUD_LOG = `[Parsed_ebur128_0 @ 0x7f] t: 0.100   TARGET:-23 LUFS    M: -70.0 S: -70.1     I: -70.0 LUFS
 [Parsed_ebur128_0 @ 0x7f] t: 2.000   TARGET:-23 LUFS    M: -30.1 S: -28.9     I: -31.5 LUFS
@@ -82,6 +82,30 @@ describe('响度归一(ffmpeg)', () => {
     expect(made.status, made.stderr?.toString()).toBe(0)
     return file
   }
+
+  it('峰值余量不够时用限幅器把峰值压在上限里,响度照样到目标', async () => {
+    // 整体偏小、但里面有几下很响的瞬态:线性增益提不上去(峰值会顶破上限)
+    const dir = mkdtempSync(join(tmpdir(), 'motionshot-loud-limit-'))
+    dirs.push(dir)
+    const file = join(dir, 'main.mp4')
+    const made = spawnSync(ffmpegPath(), [
+      '-v', 'error', '-y',
+      '-f', 'lavfi', '-i', 'color=c=black:s=64x36:d=4',
+      '-f', 'lavfi', '-i', "aevalsrc='0.14*sin(2*PI*440*t)+if(lt(mod(t,0.5),0.01),0.5*sin(2*PI*1000*t),0)':d=4:s=48000",
+      '-t', '4', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', file,
+    ])
+    expect(made.status, made.stderr?.toString()).toBe(0)
+    const before = await measureLoudness(file)
+    expect(before.integrated).toBeLessThan(-18)
+    expect(before.truePeak).toBeGreaterThan(-3)
+    const fix = await normalizeLoudness(file)
+    expect(fix.applied).toBe(true)
+    expect(fix.limited).toBe(true)
+    expect(fix.capped).toBeUndefined()
+    expect(fix.after).toBeGreaterThanOrEqual(LOUD_TARGET - 1)
+    const after = await measureLoudness(file)
+    expect(after.truePeak).toBeLessThanOrEqual(TRUE_PEAK_CEILING + 0.3)
+  })
 
   it('偏小的成片被线性提到 -14 LUFS,画面不动,目录里不留临时文件', async () => {
     const file = await make('-25dB')

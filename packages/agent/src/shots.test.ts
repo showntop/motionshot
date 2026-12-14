@@ -57,7 +57,7 @@ const shots = (count: number) => Array.from({ length: count }, (_, index) => ({ 
 describe('写手的工具与写路径白名单', () => {
   it('只给写页、读文件、出静帧与查参考这几样;剪辑单、旁白、素材、门禁与成片渲染都不给', () => {
     const names = shotWorkerTools().map((tool) => tool.name).sort()
-    expect(names).toEqual(['get_workspace', 'list_files', 'list_references', 'read_file', 'read_reference', 'recall', 'render_stills', 'write_file'])
+    expect(names).toEqual(['edit_file', 'get_workspace', 'list_files', 'list_materials', 'list_references', 'read_file', 'read_reference', 'recall', 'render_stills', 'write_file'])
     for (const forbidden of ['put_film', 'patch_film', 'generate_voice', 'voice_cues', 'make_music', 'get_media', 'use_lib', 'render_film', 'review_film', 'request_approval', 'ask_user', 'delete_file']) {
       expect(names).not.toContain(forbidden)
     }

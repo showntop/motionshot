@@ -1,5 +1,5 @@
 diff --git a/plugins/film/lib/host.mjs b/plugins/film/lib/host.mjs
-index c7b74d2d524c86d248f31153d069788c34f3f21f..52d0b8d8826f4d26e8f12aa6eee24ce3ceb05d59 100644
+index c7b74d2..52d0b8d 100644
 --- a/plugins/film/lib/host.mjs
 +++ b/plugins/film/lib/host.mjs
 @@ -383,6 +383,13 @@ const READY_MS = 60_000;
@@ -122,3 +122,58 @@ index c7b74d2d524c86d248f31153d069788c34f3f21f..52d0b8d8826f4d26e8f12aa6eee24ce3
    }
  
    /**
+diff --git a/plugins/film/actions.mjs b/plugins/film/actions.mjs
+index e956778..89ecc82 100644
+--- a/plugins/film/actions.mjs
++++ b/plugins/film/actions.mjs
+@@ -19,4 +19,4 @@ export const look = (input, { run, say, cwd }) => runFilmCommand('look', wordsOf
+ 
+ /** @param {Record<string, unknown>} input @param {Context} context */
+ export const render = (input, { run, say, cwd }) => runFilmCommand('render', wordsOf(input),
+-  optionsOf(input, ['out', 'fps', '4k', 'scale', 'blur', 'samples', 'shutter', 'alpha', 'workers', 'subtitles', 'loudness']), { run, say, cwd });
++  optionsOf(input, ['out', 'fps', '4k', 'scale', 'blur', 'samples', 'shutter', 'alpha', 'workers', 'subtitles', 'loudness', 'silent', 'soundOnly']), { run, say, cwd });
+diff --git a/plugins/film/plugin.json b/plugins/film/plugin.json
+index fc86e28..39de703 100644
+--- a/plugins/film/plugin.json
++++ b/plugins/film/plugin.json
+@@ -174,6 +174,14 @@
+                 "type": "number",
+                 "minimum": -70,
+                 "maximum": -5
++              },
++              "silent": {
++                "description": "Draw the picture without mixing its sound (the sound alone: --sound-only).",
++                "type": "boolean"
++              },
++              "soundOnly": {
++                "description": "Mix the film's sound alone into --out and draw no frame: what a host that keeps its picture in pieces runs again when only the sound changed.",
++                "type": "boolean"
+               }
+             },
+             "additionalProperties": false
+diff --git a/plugins/film/lib/render.mjs b/plugins/film/lib/render.mjs
+index 12c291f..017d416 100644
+--- a/plugins/film/lib/render.mjs
++++ b/plugins/film/lib/render.mjs
+@@ -296,6 +296,21 @@ export async function render(args, opts = {}) {
+   const total = f1 - f0;
+   if (total <= 0) { await probe.close(); await pool?.give(lent); throw new UsageError(`nothing to render between ${fmt(from)} and ${fmt(to)}${meta.duration != null ? `: the film is ${fmt(meta.duration)} long` : ''}`); }
+   if (range && range[1] > end) console.error(`openfilm film render: ${fmt(range[0])}-${fmt(range[1])} runs past the film's end (${fmt(meta.duration)}): rendered to there`);
++  /* --sound-only: the film's sound mixed alone into --out, no frame drawn. A host that keeps its picture in pieces
++     keys them by what they show: when only the sound changed, this is what it runs again. */
++  if (opts.soundOnly) {
++    if (!opts.out) { await probe.close(); await pool?.give(lent); throw new UsageError('--sound-only writes the sound alone: give --out, e.g. --out sound.m4a'); }
++    const file = resolve(opts.out);
++    mkdirSync(dirname(file), { recursive: true });
++    const all = await filmSound(probe, selection ? 0 : from, opts.signal);
++    const clips = selection ? selectionClips(all, selection.spans) : all;
++    const ext = extname(file).toLowerCase();
++    const codec = ext === '.wav' ? ['-c:a', 'pcm_s16le'] : ext === '.flac' ? ['-c:a', 'flac'] : ['-c:a', 'aac', '-b:a', '192k'];
++    if (clips.length) await mix(clips, to - from, file, codec, { limit: true, signal: opts.signal });
++    await probe.close();
++    await pool?.give(lent);
++    return { ok: true, out: file, silent: !clips.length, lines: clips.length ? [`♪ ${fmt(to - from)} of sound → ${shown(file)}`] : ['! the film has no sound to mix'] };
++  }
+   const scale = opts.scale ?? (opts['4k'] ? 3840 / meta.width : 1);
+   // A host that has proved static picture intervals (isolated caption cues) may reuse the captured PNG between
+   // these source-frame boundaries. Encoding and the output clock still include every frame, including alpha reads.

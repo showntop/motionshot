@@ -11,7 +11,7 @@
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, rmdirSync, statSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
-import { FILM_FILE, STATE_DIR, createFilm, readProject, serializeFilm, type CheckpointDecision, type Issue, type Override } from '@motionshot/protocol'
+import { FILM_FILE, STATE_DIR, VOICE_FILE, VOICE_STUB, createFilm, fileNameProblem, readProject, serializeFilm, type CheckpointDecision, type Issue, type Override } from '@motionshot/protocol'
 import type { JournalRow, LibraryRecord, OverrideRow, RenderFailure } from '@motionshot/store'
 import { writeAtomic } from './files.js'
 import { compactShards, pruneObjects, pruneSpans } from './retention.js'
@@ -185,8 +185,9 @@ export class FilmWorkspace {
    * 写坏会让片子不合规的内容由工具自己回退:回退也是一次记账的写入,撤销时两步一起还原。
    */
   write(file: string, content: string | Uint8Array): void {
-    if (file !== file.toLowerCase()) {
-      throw new Error(`文件名必须全小写:${file}。片子里的路径只用小写字母、数字、连字符、下划线与斜杠(如 treatment.md、shots/01.html);中文标题写进文件正文,不要当文件名`)
+    const problem = fileNameProblem(file)
+    if (problem) {
+      throw new Error(`${problem}。片子里的路径只用小写字母、数字、连字符、下划线、点与斜杠(如 treatment.md、shots/01.html);中文标题写进文件正文,不要当文件名`)
     }
     const target = this.path(file)
     this.change(this.rel(target), target, typeof content === 'string' ? Buffer.from(content, 'utf8') : content)
@@ -530,9 +531,10 @@ export class FilmWorkspace {
     return found.sort((a, b) => b.mtimeMs - a.mtimeMs)
   }
 
-  /** 没有剪辑单时建一份空的(默认 1920×1080) */
+  /** 没有剪辑单时建一份空的(默认 1920×1080);锚点表同理,永远有一份(空表或 voice_cues 写好的) */
   ensureFilm(): void {
     if (!existsSync(join(this.home, FILM_FILE))) this.write(FILM_FILE, serializeFilm(createFilm()))
+    if (!existsSync(join(this.home, VOICE_FILE))) this.write(VOICE_FILE, VOICE_STUB)
   }
 
   /** 片子里的源文件清单(相对路径) */
@@ -553,7 +555,13 @@ export class FilmWorkspace {
           walk(full, `${relDir}${name}/`)
           continue
         }
-        if (SOURCE_EXTENSIONS.test(name)) out.push({ ref: `${relDir}${name}`, mtimeMs: info.mtimeMs })
+        if (SOURCE_EXTENSIONS.test(name)) {
+          const ref = `${relDir}${name}`
+          // 建片时落的空锚点表不算这部片子写了什么:它由工具落盘,内容与「什么都没写」等价。
+          // voice_cues 生成的真锚点表照常算——那是片子真的往前走了一步。
+          if (ref === VOICE_FILE && readFileSync(full, 'utf8') === VOICE_STUB) continue
+          out.push({ ref, mtimeMs: info.mtimeMs })
+        }
       }
     }
     walk(this.home, '')

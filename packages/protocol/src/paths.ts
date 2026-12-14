@@ -16,3 +16,20 @@ export const STATE_DIR = '.state'
 export function libraryRoot(baseDir: string): string {
   return join(resolve(baseDir), LIBRARY_DIR)
 }
+
+/**
+ * 旁白锚点表:页面用 <script src="../voice.js"> 读它,voice_cues 写它。
+ * 建片时就落一份空表——页面先写、旁白后合成是正常顺序,文件不存在会让渲染器把整批静帧判失败,
+ * 模型不该为了这个去记写入顺序,更不该临时删掉引用。
+ */
+export const VOICE_FILE = 'voice.js'
+export const VOICE_STUB = `// 由 voice_cues 生成,不要手改。还没有旁白时这是一份空表:页面读 window.VOICE.shots 取不到词,按写死的秒数画。
+window.VOICE = { "fingerprint": "", "shots": {}, "missing": [] };
+`
+
+/**
+ * 一部片子的需求(brief)最多存多少字符。
+ * 用户第一句话经常就是整篇口播稿,截掉一半等于把需求丢了;给一个够大的上限,只防有人粘进一整本书。
+ * 全工程只认这一个常量:工作台写 film.json 与 update_film 用同一个。
+ */
+export const BRIEF_MAX = 20_000

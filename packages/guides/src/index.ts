@@ -172,6 +172,27 @@ export function lemoLibOf(options: ReferenceOptions = {}): string | null {
   return process.env.LEMO_LIB?.trim() || join(options.home ?? homedir(), 'lemo-opuscar')
 }
 
+const LEMO_STYLE_ID = /^guide:lemo-style-([a-z0-9][a-z0-9-]*)$/
+
+/**
+ * 外部风格包里这一版自带的示意画面(成片里的一帧),给风格参考 id 换图。
+ * 优先用 demo/stills/styleframe.jpg:封面 poster.jpg 上印着片名与包名,当缩略图会把别人的署名带出去。
+ * 只认包内 styles/<slug>/ 且要求 STYLE.md 在位:模型编出来的 id、越界路径一律取不到。
+ */
+export function lemoStyleFrame(id: string, options: ReferenceOptions = {}): { slug: string; path: string } | null {
+  const slug = LEMO_STYLE_ID.exec(String(id ?? '').trim())?.[1]
+  if (!slug) return null
+  const lib = lemoLibOf(options)
+  if (!lib || !existsSync(lib)) return null
+  const dir = join(lib, 'styles', slug)
+  if (!existsSync(join(dir, 'STYLE.md'))) return null
+  for (const file of ['demo/stills/styleframe.jpg', 'demo/stills/styleframe.png', 'poster.jpg', 'poster.png']) {
+    const path = resolve(dir, file)
+    if (path.startsWith(resolve(dir) + sep) && existsSync(path)) return { slug, path }
+  }
+  return null
+}
+
 export interface LemoPackInfo {
   /** 包的位置 */
   lib: string

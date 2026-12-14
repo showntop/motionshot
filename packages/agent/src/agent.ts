@@ -7,9 +7,9 @@ import { resolve } from 'node:path'
 import { calibrateCharsPerToken, contextViewWithStats, projectForModel, type FoldState } from './context.js'
 import { ConversationShard, pauseTool, plainUserText, readRounds, readUsage, rebuild, toolLine, type ConversationView, type EventType, type ShardLine } from './conversation.js'
 import { SpanLog, type SpanHandle } from './otel.js'
-import { countImageMessages, hydrateImages, pruneImages, visionMessage, IMAGE_CAPTION, LLMTimeoutError, type LLM, type LLMMessage, type LLMProgress } from './llm.js'
+import { countImageMessages, hydrateImages, pruneImages, visionMessage, IMAGE_CAPTION, LLMTimeoutError, type LLM, type LLMMessage, type LLMProgress, type LLMStreamStats } from './llm.js'
 import { llmFromProviders } from './providers.js'
-import { resetReferenceReads } from './reference.js'
+import { resetVideoReads } from './materials.js'
 import { lemoPackInfo, listReferences, type ReferenceOptions } from '@motionshot/guides'
 import { type CheckpointDecision, type PlanOption, type StyleOption } from '@motionshot/protocol'
 import type { HumanDecisions, LibraryRecord } from '@motionshot/store'
@@ -27,6 +27,8 @@ export type AgentEvent =
   | { type: 'model_progress'; step: number; stream: LLMProgress }
   /** 工具开始执行:结果要等执行完才发,长工具(渲染、合成、审片)期间靠这条说清在做什么。只带工具名,参数留给结果那条 */
   | { type: 'tool_start'; name: string }
+  /** 长工具自己的进度:整片重渲要一小时,只报「开工」的话界面只能显示一个在涨的秒数 */
+  | { type: 'tool_progress'; name: string; done: number; total: number; reused: number }
   | { type: 'tool'; name: string; args: unknown; ok: boolean; detail: string; note: string | null; images: string[] }
   | { type: 'pause'; pause: Pause }
   /** 托管时替用户答复了一个挂起:界面据此明示"已自动批准/已自动选" */
@@ -221,6 +223,24 @@ function readImageDataUrl(path: string): string | null {
   }
 }
 
+/**
+ * 流进度写进 span 的属性。outcome 给定时覆盖:失败时 lastStream 里的 outcome 还是初值,照抄会把失败记成 done。
+ * bytes 是判断「卡死」还是「太慢」的关键——一个字节都没收到就是卡死,收到了却断在中途是另一回事。
+ * thinking_chars 与 chars 一起给:这一步思考了多少、写出多少,哪个工具组合最费思考,直接聚合这两个数就行。
+ */
+function streamAttributes(stream: LLMStreamStats | undefined, outcome?: LLMStreamStats['outcome']): Record<string, unknown> {
+  if (!stream) return {}
+  return {
+    'motionshot.stream.outcome': outcome ?? stream.outcome,
+    'motionshot.stream.continuations': stream.continuations,
+    'motionshot.stream.max_idle_ms': stream.maxIdleMs,
+    'motionshot.stream.bytes': stream.bytes,
+    'motionshot.stream.thinking_chars': stream.thinkingChars,
+    'motionshot.stream.chars': stream.chars,
+    ...(stream.firstByteMs !== undefined ? { 'motionshot.stream.first_byte_ms': stream.firstByteMs } : {}),
+  }
+}
+
 export class Agent {
   readonly options: AgentOptions
   readonly workspace: FilmWorkspace
@@ -239,7 +259,7 @@ export class Agent {
    * 这一轮里每个调用签名的历史:发过几次、上一次的结果摘要、连续几次结果一模一样。
    * 会写片子的工具按次数熔断;只读工具不拦,只在"读到的东西和上次一模一样"时如实提醒。
    */
-  private signatures = new Map<string, { seen: number; lastResult?: string; same: number; settled?: string }>()
+  private signatures = new Map<string, { seen: number; lastResult?: string; same: number; settled?: string; lastOk?: boolean }>()
   /** 折叠边界按批推进:两次折叠之间前缀不变,网关的自动前缀缓存才命中 */
   private foldState: FoldState = {}
   /** 这一轮的用量累计:每轮开头清零,收尾前由 emitUsage 发出一次 */
@@ -256,6 +276,10 @@ export class Agent {
   private blockedTools = new Set<string>()
   /** 这一轮累计多少次工具调用 */
   private toolCalls = 0
+  /** 这一轮的根 span:中止时也要把它收掉,不然这条 trace 的 span 全是没有根的孤儿 */
+  private roundSpan?: SpanHandle
+  /** 这一轮的失败已经由循环里记进分片了:send/answer 的兜底不再重复记一条 */
+  private loopErrorRecorded = false
   private round = 0
   /** 这一轮在库里那一行的 id;没有在跑的一轮时为 null */
   private roundId: string | null = null
@@ -410,6 +434,15 @@ export class Agent {
     }
   }
 
+  /** 单次工具调用的上下文:多一个进度口子,把段进度发给界面(工具名跟着这次调用)
+   *  这是「没有进度事件」的直接修复:整片重渲要一小时,只有开工那一条的话界面只能显示一个在涨的秒数 */
+  private contextWith(tool: string): ToolContext {
+    return {
+      ...this.context,
+      progress: (update) => this.emit({ type: 'tool_progress', name: tool, done: update.done, total: update.total, reused: update.reused }),
+    }
+  }
+
   /** 参考从哪来:调用方给的优先;案例目录缺省用仓库里的 */
   private get references(): ReferenceOptions {
     return { casesDir: DEFAULT_CASES_DIR, ...this.options.references }
@@ -461,8 +494,9 @@ export class Agent {
     } catch (error) {
       this.emitUsage()
       const message = error instanceof Error ? error.message : String(error)
-      // 这一轮到此为止:错误要留在对话里,刷新回来也知道为什么停的(循环里那几次重试不记)
-      this.record({ type: 'error', payload: { message } }, { kind: 'error', message })
+      // 这一轮到此为止:错误要留在对话里,刷新回来也知道为什么停的。
+      // 循环里已经记过的那一条(带 step 与流进度)就是这一轮的失败记录,不再重复记
+      if (!this.loopErrorRecorded) this.record({ type: 'error', payload: { message } }, { kind: 'error', message })
       this.commit()
       throw error
     }
@@ -486,8 +520,9 @@ export class Agent {
     } catch (error) {
       this.emitUsage()
       const message = error instanceof Error ? error.message : String(error)
-      // 这一轮到此为止:错误要留在对话里,刷新回来也知道为什么停的(循环里那几次重试不记)
-      this.record({ type: 'error', payload: { message } }, { kind: 'error', message })
+      // 这一轮到此为止:错误要留在对话里,刷新回来也知道为什么停的。
+      // 循环里已经记过的那一条(带 step 与流进度)就是这一轮的失败记录,不再重复记
+      if (!this.loopErrorRecorded) this.record({ type: 'error', payload: { message } }, { kind: 'error', message })
       this.commit()
       throw error
     }
@@ -656,8 +691,8 @@ export class Agent {
     // 上一轮被中止过:这一轮重新开始计数
     if (this.controller.signal.aborted) this.controller = new AbortController()
     const { signal } = this.controller
-    // 参考视频每轮重新计次
-    resetReferenceReads(this.workspace.home)
+    // 视频附件每轮重新计次
+    resetVideoReads(this.workspace)
     // 用量从零记起:answer() 续跑的那一段算这一轮
     this.roundUsage = { requests: 0, promptTokens: 0, completionTokens: 0, cachedTokens: 0, totalTokens: 0 }
     this.roundStartedAt = Date.now()
@@ -667,6 +702,8 @@ export class Agent {
     const maxToolCalls = this.options.maxToolCalls ?? DEFAULT_MAX_TOOL_CALLS
     const traceId = this.spans.trace()
     const roundSpan = this.spans.begin(traceId, 'invoke_agent', { 'gen_ai.operation.name': 'invoke_agent', ...(this.modelName ? { 'gen_ai.request.model': this.modelName } : {}) })
+    this.roundSpan = roundSpan
+    this.loopErrorRecorded = false
     // 这一轮的护栏状态每轮清零
     this.signatures = new Map()
     this.invalidArgs = new Map()
@@ -729,9 +766,10 @@ export class Agent {
         const message = error instanceof Error ? error.message : String(error)
         // 流进度要跟着错误一起记:是卡死(没有字节)还是太慢(一直在出字),只凭一句"超时"分不出来
         const stream = this.options.llm.lastStream
-        this.spans.end(chatSpan, { ...(stream ? { 'motionshot.stream.outcome': stream.outcome, 'motionshot.stream.continuations': stream.continuations, 'motionshot.stream.max_idle_ms': stream.maxIdleMs } : {}) }, message)
-        // 被中止打断的请求不算故障;其余先记进分片
-        this.record({ type: 'error', payload: { step, ...(signal.aborted ? { aborted: true } : {}), message, ...(stream ? { stream } : {}) } })
+        this.spans.end(chatSpan, streamAttributes(stream, 'failed'), message)
+        // 被中止打断的请求不算故障;其余先记进分片(这一条就是这一轮的失败记录,send/answer 不再重复记)
+        this.loopErrorRecorded = true
+        this.record({ type: 'error', payload: { step, ...(signal.aborted ? { aborted: true } : {}), message, ...(stream ? { stream } : {}) } }, signal.aborted ? null : { kind: 'error', message })
         if (signal.aborted) return this.stopped()
         // 超时不等于这一轮做不下去:告诉模型这一步没做成、让它把活拆小再继续。
         // 传输层已经会把被打断的内容续写回来,走到这里的都是续不上的硬失败
@@ -760,14 +798,7 @@ export class Agent {
       }
       this.spans.end(chatSpan, {
         'gen_ai.response.tool_calls': reply.tool_calls?.length ?? 0,
-        ...(stream
-          ? {
-              'motionshot.stream.outcome': stream.outcome,
-              'motionshot.stream.continuations': stream.continuations,
-              'motionshot.stream.max_idle_ms': stream.maxIdleMs,
-              ...(stream.firstByteMs !== undefined ? { 'motionshot.stream.first_byte_ms': stream.firstByteMs } : {}),
-            }
-          : {}),
+        ...streamAttributes(stream),
         ...(usage
           ? {
               'gen_ai.usage.input_tokens': usage.promptTokens,
@@ -844,7 +875,9 @@ export class Agent {
         const tracked = !PAUSE_TOOLS.has(call.function.name) && !readOnly
         // 上一次同参数调用结束之后片子里有文件变过:同一个调用不再是重复(改了素材再渲同一段是正常流程),计数从头来
         const changed = tracked && history.seen > 0 && history.settled !== undefined && this.fingerprint() !== history.settled
-        const seen = changed ? 1 : history.seen + 1
+        // 上一次同参数调用失败了:原样重试是正当的(渲染偶发失败、网络抖动),不该按重复处理
+        const retry = tracked && history.lastOk === false
+        const seen = changed || retry ? 1 : history.seen + 1
         this.signatures.set(signature, { ...history, seen })
         const repeated = tracked && seen >= REPEAT_BLOCK_AT
         const toolSpan = this.spans.begin(
@@ -871,12 +904,12 @@ export class Agent {
           // (被熔断、重复拦下或参数不合法的调用没有真正执行,不算开工)
           if (parsed.ok) this.emit({ type: 'tool_start', name: call.function.name })
           run = parsed.ok
-            ? await executeTool(call.function.name, parsed.value, this.context, this.options.tools)
+            ? await executeTool(call.function.name, parsed.value, this.contextWith(call.function.name), this.options.tools)
             : { result: { ok: false, code: 'invalid_args', error: parsed.error, retry_hint: '参数要写成合法 JSON。' }, images: [] }
           resultSig = digestOf(projectForModel(call.function.name, run.result, run.images).content)
           const same = history.lastResult === resultSig ? history.same + 1 : 0
           // settled:这次调用做完之后片子的指纹。下一次同参数调用拿它比:没变才算重复
-          this.signatures.set(signature, { seen, lastResult: resultSig, same, settled: this.fingerprint() })
+          this.signatures.set(signature, { seen, lastResult: resultSig, same, settled: this.fingerprint(), lastOk: run.result.ok !== false })
           const note = repeatNote(call.function.name, seen, readOnly, same)
           if (note) run = { ...run, result: { ...run.result, note } }
           // 连续参数错误:这一轮不再让它调这个工具,免得刷步数
@@ -890,7 +923,12 @@ export class Agent {
         }
         this.spans.end(
           toolSpan,
-          { 'motionshot.tool.ok': run.result.ok !== false, ...(typeof run.result.code === 'string' ? { 'motionshot.tool.error_code': run.result.code } : {}) },
+          {
+            'motionshot.tool.ok': run.result.ok !== false,
+            // 失败必带一个可聚合的错误码:工具没给 code 的(校验不过、素材量不出时长)一律记 tool_error,
+            // 不然 span 里只剩一句人话,统计「哪类失败最多」只能靠读文本
+            ...(run.result.ok === false ? { 'motionshot.tool.error_code': typeof run.result.code === 'string' ? run.result.code : 'tool_error' } : {}),
+          },
           run.result.ok === false ? String(run.result.error ?? '') : undefined,
         )
         const errorHead = String(run.result.error ?? '').split('\n')[0] ?? ''
@@ -1024,6 +1062,11 @@ export class Agent {
   private stopped(): AgentOutcome {
     this.emitUsage()
     this.closeOpenCalls('这一轮被用户中止,这次调用没有做完')
+    // 中止也要把这一轮的根 span 收掉:不收的话这条 trace 的所有 span 都成了没有根的孤儿,事后排障拼不起来
+    if (this.roundSpan) {
+      this.spans.end(this.roundSpan, { 'motionshot.stop_reason': 'aborted', 'motionshot.steps': this.step + 1, 'motionshot.tool_calls': this.toolCalls })
+      this.roundSpan = undefined
+    }
     const text = '已停下。这一轮已经做出来的改动留在片子里:可以撤销这一轮,或再说一句接着做'
     this.record({ type: 'done', payload: { step: this.step, status: 'aborted', text } }, { kind: 'agent', text, status: 'aborted' })
     this.commit()

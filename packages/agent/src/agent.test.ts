@@ -9,7 +9,7 @@ import { Agent, isApproval } from './agent.js'
 import { plainUserText, readPending, readRounds, readShard, readViews, rebuild } from './conversation.js'
 import { FilmWorkspace } from './film-workspace.js'
 import { LLMTimeoutError, ScriptedLLM, toolCall, type LLM, type LLMMessage, type LLMUsage } from './llm.js'
-import { systemPrompt } from './prompt.js'
+import { shotWorkerPrompt, systemPrompt } from './prompt.js'
 import { workspaceScopeTools, type ToolDefinition } from './tools/index.js'
 
 const fetchImpl = (async () => new Response('{}', { status: 200 })) as unknown as typeof fetch
@@ -214,6 +214,36 @@ describe('工具循环', () => {
     expect(workspace.undoLastRound()).toEqual({ round: 1, rounds: [1], restored: 0, kept: [] })
     loop.reload()
     expect(loop.history).toEqual([])
+  })
+
+  it('长工具报的段进度进事件流:整片重渲一小时,界面不能只有一个在涨的秒数', async () => {
+    const events: Array<{ type: string }> = []
+    const long: ToolDefinition = {
+      name: 'render_film',
+      description: '假渲染:只报进度',
+      parameters: { type: 'object', properties: {} },
+      readOnly: true,
+      async run(_args, ctx) {
+        ctx.progress?.({ done: 0, total: 4, reused: 0 })
+        ctx.progress?.({ done: 3, total: 4, reused: 1 })
+        return { result: { ok: true }, images: [] }
+      },
+    }
+    const loop = new Agent({
+      llm: new ScriptedLLM([{ role: 'assistant', content: null, tool_calls: [toolCall('r', 'render_film', {})] }, final('完成')]),
+      capabilities: createCapabilities({ env: {}, fetchImpl }),
+      workspace,
+      human,
+      tools: [long],
+      onEvent: (event) => events.push(event),
+    })
+    await loop.send('做一个短片')
+    expect(events.filter((event) => event.type === 'tool_progress')).toEqual([
+      { type: 'tool_progress', name: 'render_film', done: 0, total: 4, reused: 0 },
+      { type: 'tool_progress', name: 'render_film', done: 3, total: 4, reused: 1 },
+    ])
+    // 进度夹在开工与结果之间,收尾照常
+    expect(events.map((event) => event.type)).toEqual(['thinking', 'tool_start', 'tool_progress', 'tool_progress', 'tool', 'thinking', 'usage', 'done'])
   })
 
   it('第一次制作做到一半停下:半成品留在片子里,撤销这一轮能收回去', async () => {
@@ -635,6 +665,58 @@ describe('护栏:重复调用、参数错误、停滞与预算', () => {
     // 每步写入都要校验整份片子,42 步在并发跑全量时偶尔超过默认 5 秒
   }, 20_000)
 
+  it('可观测性:中止的轮次也把根 span 收掉;失败的工具与请求都带可聚合的错误码与流进度', async () => {
+    const spansOf = (): Array<Record<string, any>> => readFileSync(join(dir, '.state/spans.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line) as Record<string, any>)
+
+    // 1) 中止:根 span 要落盘,这条 trace 才拼得起来
+    const both = {
+      role: 'assistant',
+      content: null,
+      tool_calls: [toolCall('w', 'write_file', { file: 'shots/one.html', content: '<b>x</b>' }), toolCall('w2', 'write_file', { file: 'shots/two.html', content: '<b>y</b>' })],
+    } as LLMMessage
+    const loop = agent([both, final('做好了')])
+    loop.options.onEvent = (event) => {
+      if (event.type === 'tool') loop.abort()
+    }
+    expect((await loop.send('做一个短片')).status).toBe('aborted')
+    const aborted = spansOf()
+    const root = aborted.find((span) => span.name === 'invoke_agent')
+    expect(root?.attributes['motionshot.stop_reason']).toBe('aborted')
+    const ids = new Set(aborted.map((span) => span.span_id))
+    expect(aborted.filter((span) => span.parent_span_id).every((span) => ids.has(span.parent_span_id))).toBe(true)
+
+    // 2) 工具失败没有 code 的也要记一个:不然 span 里只剩一句人话,统计不了哪类失败最多
+    const guarded = agent([{ role: 'assistant', content: null, tool_calls: [toolCall('g', 'write_file', { file: 'film.html', content: 'x' })] }, final('完成')])
+    await guarded.send('写剪辑单')
+    const failedTool = spansOf().find((span) => span.name === 'execute_tool' && span.attributes['gen_ai.tool.name'] === 'write_file' && span.status.code === 'ERROR')
+    expect(failedTool?.attributes['motionshot.tool.error_code']).toBe('tool_error')
+
+    // 3) 请求失败要带流进度:一个字节都没收到(卡死)和收到一半断掉(太慢)是两回事
+    const failing: LLM = {
+      chat: async () => {
+        throw new Error('LLM 请求超时(600000ms)')
+      },
+      lastStream: { headerMs: 0, elapsedMs: 600_000, bytes: 0, frames: 0, maxIdleMs: 0, thinkingChars: 0, chars: 0, outcome: 'done', continuations: 0 },
+    }
+    const broken = new Agent({ llm: failing, capabilities: createCapabilities({ env: {}, fetchImpl }), workspace, human })
+    await expect(broken.send('做一个短片')).rejects.toThrow('超时')
+    const chat = spansOf().filter((span) => span.name === 'chat').at(-1)
+    expect(chat?.status.code).toBe('ERROR')
+    expect(chat?.attributes['motionshot.stream.outcome']).toBe('failed')
+    expect(chat?.attributes['motionshot.stream.bytes']).toBe(0)
+    // 思考与可见输出分开落盘:一步花了多少、其中多少没变成内容,直接看这两个数
+    expect(chat?.attributes['motionshot.stream.thinking_chars']).toBe(0)
+    expect(chat?.attributes['motionshot.stream.chars']).toBe(0)
+
+    // 4) 一次失败只记一条:循环里记过的那条带 step 与流进度,兜底不再重复
+    const errors = shardLines().filter((event) => event.type === 'error')
+    expect(errors).toHaveLength(1)
+    expect(errors[0]!.payload.step).toBe(0)
+    expect(errors[0]!.view).toMatchObject({ kind: 'error' })
+    // 流进度原样进分片:思考与可见输出也在里面,事后不用靠 token 反推
+    expect(errors[0]!.payload.stream).toMatchObject({ thinkingChars: 0, chars: 0 })
+  })
+
   it('分片带结构化字段(sig / repeat / resultSig / chars),span 单独落盘且不带正文', async () => {
     const loop = agent([
       { role: 'assistant', content: null, tool_calls: [toolCall('a', 'log_decision', { category: 'c', subject: 's', choice: 'x' })] },
@@ -922,6 +1004,17 @@ describe('系统提示', () => {
     const prompt = systemPrompt({ references: [], externalStyles: null })
     expect(prompt).toContain('一次回复最多写 3–5 个镜头页')
     expect(prompt).toContain('不要在一段回复里铺开全片')
+  })
+
+  it('整份重写的三个高发处都指向 edit_file:共享文件、返修轮、改前先读', () => {
+    const prompt = systemPrompt({ references: [], externalStyles: null })
+    // 共享文件与返修轮最容易整份重写:实测 common.js 被整份重写 6 次、镜头页各 10–12 次
+    expect(prompt).toContain('要动的地方用 edit_file 只换那几段')
+    expect(prompt).toContain('要改的地方用 edit_file 局部改')
+    // old 要一字不差:不先读就凭记忆写,只会撞 no_match
+    expect(prompt).toContain('改之前先用 read_file 读出要改的那一段')
+    const worker = shotWorkerPrompt({ references: [], externalStyles: null })
+    expect(worker).toContain('先 read_file 读出要改的那一段')
   })
 })
 

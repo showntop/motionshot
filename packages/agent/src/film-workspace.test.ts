@@ -157,6 +157,14 @@ describe('记账的写入', () => {
     expect(() => workspace.writeVendored('assets/other/LICENSE', 'x')).toThrow('assets/lib/')
   })
 
+  it('小写但有怪字符的名字同样拒掉:shot>01.html 落盘后谁也不会去读它', () => {
+    expect(() => workspace.write('shot>01.html', PAGE)).toThrow('不能用的字符')
+    expect(() => workspace.write('shots/my file.html', PAGE)).toThrow('不能用的字符')
+    expect(existsSync(join(dir, 'shot>01.html'))).toBe(false)
+    // 片子根上的成片与导出字幕跟着片名走,中文与大小写都可以
+    expect(() => workspace.write('片名.srt', 'x')).not.toThrow()
+  })
+
   it('adopt:把外部写手落在缓存目录的文件搬进片子,搬完记账', () => {
     const id = openRound()
     const staged = join(dir, '.state/cache/staged/render.mp4')

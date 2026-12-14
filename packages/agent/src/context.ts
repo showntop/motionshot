@@ -4,6 +4,7 @@
 import { existsSync } from 'node:fs'
 import { filmDuration, readProject, type FilmDoc } from '@motionshot/protocol'
 import type { FilmWorkspace } from './film-workspace.js'
+import { materialsReport, usageLabel } from './materials.js'
 import type { LLMMessage } from './llm.js'
 import { gateStatus } from './prompt.js'
 
@@ -282,6 +283,30 @@ export function stateIndex(workspace: FilmWorkspace): string {
     sections.push(`片子里的文件 ${files.length} 个:${files.join('、')}(完整清单用 list_files)`)
   }
 
+  // 上一轮审片留下的问题:不列出来,模型交付时就会漏写「哪些没改、为什么」
+  const review = workspace.readJson<{ verdict?: string; issues?: Array<{ level?: string; what?: string; where?: string }>; critiqueSkipped?: boolean; critiqueError?: string } | null>('review.json', null)
+  if (review) {
+    const issues = review.issues ?? []
+    if (review.critiqueSkipped || review.critiqueError) {
+      sections.push(`上一轮审片没有独立审片${review.critiqueError ? `(${review.critiqueError})` : ''}:只有数字体检,交付说明里要写明没有人看过画面。`)
+    } else if (issues.length > 0) {
+      const rows = issues.map((issue) => `- [${issue.level ?? 'nit'}] ${issue.what ?? ''}${issue.where ? `(${issue.where})` : ''}`)
+      sections.push(`上一轮独立审片(${review.verdict ?? '未知'})留下 ${issues.length} 条:${rows.join('\n')}\n每一条要么改掉,要么在交付说明里写明为什么不改。`)
+    }
+  }
+
+  // 用户附件:用途与入片情况每步按现状重算。对话变长、折叠之后模型仍知道自己手里有什么、用了没有,
+  // 不会把「用户给过素材」这件事悄悄丢掉。
+  const materials = materialsReport(workspace)
+  if (materials.items.length > 0) {
+    const rows = materials.items.map((item) => {
+      const size = item.width && item.height ? `${item.width}×${item.height}` : item.duration ? `${item.duration}s` : item.kind
+      const state = item.usage === 'material' ? (item.used ? '已入片' : '未入片') : item.usage === 'reference' ? '不进片' : '还没定用途(用 set_material_usage 定)'
+      return `- ${item.file}(${item.name}) ${size} 用途:${usageLabel(item.usage)} ${state}`
+    })
+    sections.push(`用户附件 ${materials.items.length} 个(尺寸与用途用 list_materials 看):\n${rows.join('\n')}`)
+  }
+
   // assets/ 下自己写的画面代码:sourceFiles() 跳过 assets(空片判断靠它),不说出来模型不知道自己写过什么,
   // 只能反复 read_file 把刚写的绘图库再读一遍确认
   const authored = workspace.authoredAssetStats()
@@ -352,6 +377,8 @@ function digestOf(name: string, body: Record<string, unknown>): Record<string, u
       return pick(body, ['file', 'offset', 'chars', 'total', 'truncated'])
     case 'write_file':
       return pick(body, ['file', 'bytes'])
+    case 'edit_file':
+      return pick(body, ['file', 'edits', 'replaced', 'bytes'])
     case 'put_film':
     case 'patch_film':
       return pick(body, ['clips', 'filled', 'file', 'removed'])
@@ -785,6 +812,18 @@ export function projectForModel(name: string, result: unknown, images: string[])
     const report = body.report as { duration?: number; loudness?: number | null; findings?: Array<{ level?: string; message?: string }> } | undefined
     const findings = report?.findings ?? []
     const critique = body.critique as { verdict?: string; summary?: string; issues?: unknown[] } | null
+    // 按严重程度排:error 全部保留,warning 次之,info 最后。原来按生成顺序截前 20 条,
+    // 而音轨和谐(人声/配乐/音效)的结论是 push 在黑帧、静止之后的——片子一长就被截掉,模型只看到黑帧。
+    const rank = (level?: string): number => (level === 'error' ? 0 : level === 'warning' ? 1 : 2)
+    const ordered = [...findings].sort((a, b) => rank(a.level) - rank(b.level))
+    // 同是 warning 时,黑帧/静止这类"每段一条"的重复项会把声音结论挤掉:它们按区间各报一条,
+    // 几十条都是同一件事。声音结论只有几条,却正是没人看的那一维——所以先按类别各留代表,再补足。
+    const soundPattern = /人声|配乐|旁白|音效|响度|峰值/
+    const sound = ordered.filter((finding) => soundPattern.test(finding.message ?? ''))
+    const rest = ordered.filter((finding) => !soundPattern.test(finding.message ?? ''))
+    const room = Math.max(20, ordered.filter((finding) => finding.level === 'error').length) - sound.length
+    const shown = [...sound, ...rest.slice(0, Math.max(0, room))].sort((a, b) => rank(a.level) - rank(b.level))
+    const tracks = body.tracks as { voice?: number | null; music?: number | null; voiceOverMusic?: number | null; voiceOverMusicInSpeech?: number | null } | null | undefined
     return {
       content: JSON.stringify({
         ok: body.ok,
@@ -793,8 +832,20 @@ export function projectForModel(name: string, result: unknown, images: string[])
         maxRounds: body.maxRounds,
         ...(typeof report?.duration === 'number' ? { duration: report.duration } : {}),
         ...(report && 'loudness' in report ? { loudness: report.loudness } : {}),
-        findings: findings.slice(0, 20).map((finding) => ({ level: finding.level, message: finding.message })),
+        // 音轨结论单独带上:它是声音这一维唯一能信的数字,不能被画面类的警告挤掉
+        ...(tracks ? { tracks: { voice: tracks.voice ?? null, music: tracks.music ?? null, voiceOverMusic: tracks.voiceOverMusic ?? null, voiceOverMusicInSpeech: tracks.voiceOverMusicInSpeech ?? null } } : {}),
+        findings: shown.map((finding) => ({ level: finding.level, message: finding.message })),
         findingCount: findings.length,
+        findingCounts: {
+          error: findings.filter((finding) => finding.level === 'error').length,
+          warning: findings.filter((finding) => finding.level === 'warning').length,
+          info: findings.filter((finding) => finding.level === 'info').length,
+        },
+        ...(shown.length < findings.length ? { omitted: findings.length - shown.length, omittedNote: `还有 ${findings.length - shown.length} 条没列出来(按严重程度排,error 全部保留);要看全量用 recall 取回这一条回执` } : {}),
+        // 哪些镜头有原尺寸单帧:审片说「看不清」时,模型要能分清是没抽到还是真的看不清
+        ...(Array.isArray(body.stillShots) ? { stillShots: body.stillShots } : {}),
+        // 覆盖过的阈值:回执里看得见,交付说明里才写得出来
+        ...(body.limits && typeof body.limits === 'object' ? { limits: body.limits } : {}),
         ...(critique ? { critique: { verdict: critique.verdict, summary: critique.summary, issues: (critique.issues ?? []).slice(0, 20) } } : {}),
         ...(body.critiqueError ? { critiqueError: body.critiqueError } : {}),
         note: [typeof body.note === 'string' ? body.note : '', '联系表不贴回对话。要看某一镜用 render_stills。'].filter(Boolean).join(' '),

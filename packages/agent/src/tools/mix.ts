@@ -111,10 +111,9 @@ export const mixTools: ToolDefinition[] = [
           skipped.push({ clip: clip.id, reason: '这个片段被锁定,让路不改它' })
           continue
         }
-        if (clip.volume !== undefined) {
-          skipped.push({ clip: clip.id, reason: '片段上有静态 volume 属性:先去掉它,让路曲线接管音量' })
-          continue
-        }
+        // 静态 volume 不是障碍:渲染器把片段的 volume 与让路曲线相乘(OpenFilm 的 volume= 与 fadeFilter 的 levels),
+        // 所以曲线照写,静态 volume 作为基准保留——不加区分地跳过,只会让 agent 白跑一轮去删它自己刚加的 volume
+        const baseVolume = clip.volume ?? 1
         // 目标信噪比 → 这段配乐要压到多少倍
         let depth: number
         let gap: number | null = null
@@ -147,6 +146,7 @@ export const mixTools: ToolDefinition[] = [
           seconds: [round3(where.from), round3(where.until)],
           ...(gap !== null ? { voiceOverMusicDb: gap, targetDb } : {}),
           depth: round3(depth),
+          ...(baseVolume !== 1 ? { baseVolume: round3(baseVolume), note: '片段上的静态 volume 作为基准保留,让路曲线在它之上再压' } : {}),
         })
       }
 
@@ -164,7 +164,7 @@ export const mixTools: ToolDefinition[] = [
       }
 
       if (ducked.length > 0) {
-        const written = await commitFilm(workspace, doc)
+        const written = await commitFilm(workspace, doc, 'mix_audio')
         if (!written.ok) return fail('让路曲线写不进去:剪辑单不合规', written.issues)
       }
       // 有旁白却没有可压的配乐:不是"没事可做",是这一轮忘了配乐,得让 agent 看见

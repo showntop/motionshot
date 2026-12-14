@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { listReferences, readReference } from './index.js'
+import { listReferences, lemoStyleFrame, readReference } from './index.js'
 
 let home = ''
 beforeEach(() => {
@@ -94,6 +94,26 @@ describe('参考注册表', () => {
     const found = listReferences({ home }, 'neon')
     expect(readReference(found, 'example:lemo-neon-tubes').files).toEqual(['main.js'])
     expect(() => readReference(found, 'example:lemo-neon-tubes', 'huge.json')).toThrow('太大')
+  })
+
+  it('外部风格的成片画面:优先干净帧,其次封面;编出来的 id 与包外的文件都取不到', () => {
+    const lib = join(home, 'lemo-opuscar')
+    const dir = join(lib, 'styles', 'neon-tubes')
+    mkdirSync(join(dir, 'demo', 'stills'), { recursive: true })
+    writeFileSync(join(dir, 'STYLE.md'), '# neon')
+    writeFileSync(join(dir, 'poster.jpg'), 'cover')
+    // 包根上放一张同名文件:只能取 styles/<slug>/ 里的
+    writeFileSync(join(lib, 'styleframe.jpg'), 'outside')
+
+    expect(lemoStyleFrame('guide:lemo-style-neon-tubes', { home })).toMatchObject({ slug: 'neon-tubes', path: join(dir, 'poster.jpg') })
+    writeFileSync(join(dir, 'demo', 'stills', 'styleframe.jpg'), 'frame')
+    expect(lemoStyleFrame('guide:lemo-style-neon-tubes', { home })?.path).toBe(join(dir, 'demo/stills/styleframe.jpg'))
+
+    // 不是包里的风格 id、没有这份风格、没装包:都当作没有图
+    expect(lemoStyleFrame('guide:style-keynote', { home })).toBeNull()
+    expect(lemoStyleFrame('guide:lemo-style-nope', { home })).toBeNull()
+    expect(lemoStyleFrame('guide:lemo-style-../neon-tubes', { home })).toBeNull()
+    expect(lemoStyleFrame('guide:lemo-style-neon-tubes', { home, lemoLib: null })).toBeNull()
   })
 
   it('案例是范例工程;有策划的案例还带一份范例讲解', () => {

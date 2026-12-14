@@ -10,7 +10,7 @@ import { copyFileSync, existsSync, linkSync, mkdirSync, readdirSync, readFileSyn
 import { dirname, join, resolve } from 'node:path'
 import { pinyin } from 'pinyin-pro'
 import { serializeFilm } from './film-doc.js'
-import { STATE_DIR } from './paths.js'
+import { STATE_DIR, VOICE_FILE, VOICE_STUB } from './paths.js'
 import { createFilm, writeFileInProject } from './project.js'
 
 export const WORKSPACE_FILE = `${STATE_DIR}/workspace.json`
@@ -38,8 +38,6 @@ export interface WorkspaceInfo {
   audience?: string
   /** 平台与画幅:横屏、竖屏或两者 */
   platform?: string
-  /** 风格基调:指南里的风格名,或一句话 */
-  style?: string
   /** 封面图文件名,存在工作区根 */
   cover?: string
   createdAt: string
@@ -367,6 +365,8 @@ export function addFilm(root: string, workspace: string, name: string, options: 
   } else {
     writeFileInProject(dir, 'film.html', serializeFilm(createFilm()))
   }
+  // 锚点表永远在:页面引用它、旁白还没合成时,渲染不该因为缺文件而失败
+  if (!existsSync(join(dir, VOICE_FILE))) writeFileInProject(dir, VOICE_FILE, VOICE_STUB)
   // 工作区层的共享素材每部片子都带一份;变体还要带上原片自己生成的素材
   linkDirFiles(join(parent.dir, 'assets'), join(dir, 'assets'))
   if (source) linkDirFiles(join(source.dir, 'assets'), join(dir, 'assets'))

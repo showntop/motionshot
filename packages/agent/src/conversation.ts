@@ -345,7 +345,8 @@ export function toolLine(name: string, args: unknown, result: Record<string, unk
     name,
     args: humanArgs(args),
     ok: result.ok !== false,
-    note: result.ok !== false ? toolNote(name, result) : (String(result.error ?? '').split('\n')[0] ?? ''),
+    // 失败回执的 error 契约上就是一行、自带诊断:直接显示,不再自己切第一行
+    note: result.ok !== false ? toolNote(name, result) : String(result.error ?? ''),
     images: [...images],
   }
 }

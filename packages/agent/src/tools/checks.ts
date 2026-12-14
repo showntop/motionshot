@@ -5,9 +5,11 @@
 //   check_film      剪辑单与页面核对:画面密度 / 音画同步 / 字体子集 / 整片双绘(一个工具四个 aspect)
 import { existsSync, readFileSync } from 'node:fs'
 import { posix } from 'node:path'
+import { createContext, runInNewContext } from 'node:vm'
 import { clipLength, type Clip, type FilmDoc } from '@motionshot/protocol'
 import { checkFilm } from '@motionshot/render'
 import type { FilmWorkspace } from '../film-workspace.js'
+import { materialsReport } from '../materials.js'
 import { musicRecordOf } from './assets.js'
 import { PART_FILM_SECONDS } from './parts.js'
 import { fontSubsetReport } from './fonts.js'
@@ -62,6 +64,29 @@ function cutPoints(clips: Clip[]): number[] {
   return starts.filter((at, index) => index === 0 || at - starts[index - 1]! > 0.001)
 }
 
+/**
+ * 读片子里的 timeline.js:拍点、速度与是否散板都在那里。
+ * 时间线是浏览器脚本(window.TIMELINE = …),这里在一个只有 window 的沙箱里跑一遍把结果取出来,
+ * 不让模型把几十个拍点手抄进参数——抄错一个,结论就是错的。
+ */
+interface Timeline {
+  bpm?: unknown
+  beats?: unknown
+  free?: unknown
+}
+function readTimeline(workspace: FilmWorkspace): Timeline | null {
+  const file = workspace.path('timeline.js')
+  if (!existsSync(file)) return null
+  try {
+    const sandbox = { window: {} as Record<string, unknown> }
+    runInNewContext(readFileSync(file, 'utf8'), createContext(sandbox), { timeout: 500 })
+    const timeline = sandbox.window.TIMELINE
+    return timeline && typeof timeline === 'object' ? (timeline as Timeline) : null
+  } catch {
+    return null
+  }
+}
+
 /** 画面密度的默认门槛:单个镜头最长 10 秒、每分钟至少 8 个镜头 */
 export const DEFAULT_MAX_SHOT_SECONDS = 10
 export const DEFAULT_MIN_SHOTS_PER_MINUTE = 8
@@ -88,14 +113,35 @@ export function densityOf(film: FilmDoc | null | undefined, limits: { maxShotSec
   const minShotsPerMinute = typeof limits.minShotsPerMinute === 'number' && limits.minShotsPerMinute > 0 ? limits.minShotsPerMinute : DEFAULT_MIN_SHOTS_PER_MINUTE
   const shots = film.tracks.flatMap((track) => track.clips).filter((clip) => clip.kind !== 'audio')
   if (shots.length === 0) return null
-  const rows = shots
-    .map((clip) => {
-      // clipLength 已经把 speed 折算进去了,这里不能再除一次
-      const length = clipLength(clip) ?? 0
-      return { id: clip.id, shot: clip.shot ?? clip.id, at: round2(clip.at), seconds: round2(length), tooLong: length > maxShotSeconds }
-    })
-    .sort((a, b) => a.at - b.at)
-  const total = rows.reduce((sum, row) => sum + row.seconds, 0)
+  const rows: DensityReport['shots'] = []
+  const raw: number[] = []
+  let previous: Clip | null = null
+  for (const clip of [...shots].sort((a, b) => a.at - b.at)) {
+    // clipLength 已经把 speed 折算进去了,这里不能再除一次
+    const length = clipLength(clip) ?? 0
+    const last = rows.at(-1)
+    // 同一页面上首尾相接的时间窗算一个镜头:一镜到底的片子把同一页按时间窗拆成几段,它们之间没有切点,
+    // 按片段数算会把一条长镜头报成「每分钟十几个镜头」。
+    // 页面本地时间也要接得上(上一段的止点 = 下一段的起点):同一个页面在两处重复使用是两次出现,不是一条长镜头。
+    const contiguous =
+      previous !== null &&
+      last !== undefined &&
+      previous.src === clip.src &&
+      Math.abs(previous.at + (clipLength(previous) ?? 0) - clip.at) <= 0.001 &&
+      previous.end !== null &&
+      clip.start !== null &&
+      Math.abs(previous.end - clip.start) <= 0.001
+    if (contiguous && last) {
+      raw[raw.length - 1] = (raw[raw.length - 1] ?? 0) + length
+      last.seconds = round2(raw[raw.length - 1]!)
+      last.tooLong = raw[raw.length - 1]! > maxShotSeconds
+    } else {
+      raw.push(length)
+      rows.push({ id: clip.id, shot: clip.shot ?? clip.id, at: round2(clip.at), seconds: round2(length), tooLong: length > maxShotSeconds })
+    }
+    previous = clip
+  }
+  const total = raw.reduce((sum, value) => sum + value, 0)
   const filmSeconds = Math.max(
     total,
     film.tracks.flatMap((track) => track.clips).reduce((end, clip) => Math.max(end, clip.at + (clipLength(clip) ?? 0)), 0),
@@ -175,11 +221,12 @@ export const checkTools: ToolDefinition[] = [
       '核对剪辑单与页面:aspect=density 画面密度(单个镜头最长 10 秒、每分钟至少 8 个镜头,超标的镜头要拆开或在镜内加变化;讲解型长镜头可放宽两个门槛),' +
       'aspect=sync 音画是否对得上(同一镜头的画面与旁白起点、旁白有没有被裁剪或变速、旁白比画面长多少、锚点表 voice.js 在不在与是否过期、有旁白的页面有没有读锚点表),' +
       'aspect=fonts 文字有没有落在字体子集之外(use_font 传了 text 的中文字体只带用到的字形,改文案出现新字会悄悄换成别的字体)。' +
+      'aspect=materials 用户附件的用途与入片情况(定成参考的附件被剪辑单或页面引用是 error,整片渲染会被拦;没定用途、声明要用却没进片是 warning)。' +
       'aspect=determinism 整片抽到的时刻各画两遍(两种乱序),同一个 t 必须是同一幅画面:页面只能按 t 推导,不跨帧留状态、不读时钟、随机数按 t 播种。整片渲染不做这项检查,交付前自己跑一次;它要起浏览器画整片,比另外三项慢。' +
       '只统计会渲染出来的字:标签之间的文字、alt / title / placeholder / value、脚本里的字符串;注释、代码符号与颜色、路径、选择器这类机器记号不算,运行时拼出来的文字看不到。' +
       '默认只回 problems 与计数:要看逐镜明细用 detail=true。排好剪辑单、写过页面后调一次;passes 为 false 时按 problems 修。',
     parameters: schema({
-      aspect: str('核对哪一项:density / sync / fonts / determinism', { enum: ['density', 'sync', 'fonts', 'determinism'] }),
+      aspect: str('核对哪一项:density / sync / fonts / materials / determinism', { enum: ['density', 'sync', 'fonts', 'materials', 'determinism'] }),
       detail: { type: 'boolean', description: '回逐镜明细(镜头清单、音画配对表、字体缺字明细);缺省只回 problems 与计数' },
       maxShotSeconds: num(`aspect=density:单个镜头最长多少秒;缺省 ${DEFAULT_MAX_SHOT_SECONDS}`),
       minShotsPerMinute: num(`aspect=density:每分钟至少多少个镜头;缺省 ${DEFAULT_MIN_SHOTS_PER_MINUTE}`),
@@ -190,8 +237,9 @@ export const checkTools: ToolDefinition[] = [
       if (aspect === 'density') return checkDensity(args, ctx, detail)
       if (aspect === 'sync') return checkSync(ctx, detail)
       if (aspect === 'fonts') return checkFonts(ctx, detail)
+      if (aspect === 'materials') return checkMaterials(ctx, detail)
       if (aspect === 'determinism') return checkDeterminism(ctx)
-      return fail('aspect 只能是:density / sync / fonts / determinism')
+      return fail('aspect 只能是:density / sync / fonts / materials / determinism')
     },
   },
   {
@@ -255,8 +303,11 @@ export const checkTools: ToolDefinition[] = [
       const cuts = cutPoints(clips)
       const filmSeconds = clips.reduce((end, clip) => Math.max(end, clip.at + (clipLength(clip) ?? 0)), 0)
       const tolerance = typeof args.toleranceMs === 'number' && args.toleranceMs >= 0 ? args.toleranceMs : 80
+      // 拍点与速度缺省从 timeline.js 读:模型不用手抄,抄错一个结论就是错的
+      const timeline = readTimeline(ctx.workspace)
+      const free = typeof args.free === 'boolean' ? args.free : timeline?.free === true
       // 自由速度:没有拍点可对,如实标成 skipped,别让 passes:true 被读成"对上了拍"
-      if (args.free === true) {
+      if (free) {
         return done({
           skipped: true,
           passes: null,
@@ -266,9 +317,11 @@ export const checkTools: ToolDefinition[] = [
           note: '声明为自由速度:不比对拍点,切点只跟着画面与旁白走。',
         })
       }
-      const beats = Array.isArray(args.beats) ? (args.beats as unknown[]).map(Number).filter((beat) => Number.isFinite(beat) && beat >= 0).sort((a, b) => a - b) : []
-      if (beats.length === 0) return fail('beats 至少给一个拍点;自由速度的片子传 free=true')
-      const declaredBpm = typeof args.bpm === 'number' && Number.isFinite(args.bpm) && args.bpm > 0 ? args.bpm : null
+      const given = Array.isArray(args.beats) ? (args.beats as unknown[]).map(Number).filter((beat) => Number.isFinite(beat) && beat >= 0) : []
+      const fromTimeline = Array.isArray(timeline?.beats) ? (timeline.beats as unknown[]).map(Number).filter((beat) => Number.isFinite(beat) && beat >= 0) : []
+      const beats = [...(given.length > 0 ? given : fromTimeline)].sort((a, b) => a - b)
+      if (beats.length === 0) return fail('beats 至少给一个拍点(timeline.js 里也没有 window.TIMELINE.beats);自由速度的片子传 free=true 或在 timeline.js 里写 free: true', undefined, { code: 'invalid_args' })
+      const declaredBpm = typeof args.bpm === 'number' && Number.isFinite(args.bpm) && args.bpm > 0 ? args.bpm : typeof timeline?.bpm === 'number' && Number.isFinite(timeline.bpm) && timeline.bpm > 0 ? timeline.bpm : null
       const rows = cuts.map((at) => {
         // 最近的拍点:二分查找前后两个候选
         let low = 0
@@ -298,6 +351,7 @@ export const checkTools: ToolDefinition[] = [
         toleranceMs: tolerance,
         filmSeconds: round2(filmSeconds),
         beats: beats.length,
+        ...(given.length === 0 && fromTimeline.length > 0 ? { beatsFrom: 'timeline.js' } : {}),
         ...(tempo.audio ? { audio: tempo.audio } : {}),
         ...(notes.length > 0 ? { note: notes.join(' ') } : {}),
       })
@@ -410,8 +464,35 @@ async function checkDensity(args: Record<string, unknown>, ctx: { workspace: Fil
   return done({ ...rest, passes, ...(detail ? { shots } : {}) })
 }
 
-/** 页面自己写的本地脚本(相对路径):锚点取法常写在共享的 assets 库里,只看页面会漏。第三方库在 assets/lib 下,不查 */
-export function localScripts(workspace: FilmWorkspace, src: string, body: string, depth = 0): string[] {
+/** aspect=materials:用户附件的用途与入片情况。passes 是结论,ok 只表示调用成功 */
+async function checkMaterials(ctx: { workspace: FilmWorkspace }, detail: boolean): Promise<ToolRun> {
+  const report = materialsReport(ctx.workspace)
+  if (report.items.length === 0) return done({ skipped: true, passes: null, total: 0, note: '这部片子没有用户附件:没有可核对的。' })
+  const problems = [...report.errors, ...report.warnings].map((issue) => issue.message)
+  return done({
+    passes: report.errors.length === 0,
+    total: report.items.length,
+    errors: report.errors.length,
+    warnings: report.warnings.length,
+    problems,
+    ...(detail
+      ? {
+          items: report.items.map((item) => ({
+            file: item.file,
+            name: item.name,
+            usage: item.usage,
+            used: item.used,
+            ...(item.usedInClips.length > 0 ? { usedInClips: item.usedInClips } : {}),
+            ...(item.usedInPages.length > 0 ? { usedInPages: item.usedInPages } : {}),
+            ...(item.reason ? { reason: item.reason } : {}),
+          })),
+        }
+      : {}),
+    ...(problems.length > 0 ? { note: '参考附件被引用会让整片渲染失败;没定用途与声明要用却没进片的,定好用途或在交付说明里写清原因。' } : {}),
+  })
+}
+
+/** 页面自己写的本地脚本(相对路径):锚点取法常写在共享的 assets 库里,只看页面会漏。第三方库在 assets/lib 下,不查 */export function localScripts(workspace: FilmWorkspace, src: string, body: string, depth = 0): string[] {
   if (depth >= 2) return []
   const dir = posix.dirname(src)
   const found: string[] = []
@@ -478,9 +559,13 @@ async function checkSync(ctx: { workspace: FilmWorkspace }, detail: boolean): Pr
     if (!existsSync(file)) {
       problems.push(`还没有锚点表 ${VOICE_FILE}:跑 voice_cues 生成,页面按词时间取节点`)
     } else {
-      const saved = parseVoiceFile(readFileSync(file, 'utf8'))
-      if (!saved) problems.push(`${VOICE_FILE} 读不出来(被手改坏了?):重新跑 voice_cues`)
-      else if (saved.fingerprint !== anchors.fingerprint) {
+      const body = readFileSync(file, 'utf8')
+      const saved = parseVoiceFile(body)
+      if (!saved) {
+        // 建片时落的那份空表是「还没生成」,不是被手改坏了
+        if (/"shots"\s*:\s*\{\s*\}/.test(body)) problems.push(`锚点表 ${VOICE_FILE} 还是空的(建片时的占位):跑 voice_cues 生成,页面按词时间取节点`)
+        else problems.push(`${VOICE_FILE} 读不出来(被手改坏了?):重新跑 voice_cues`)
+      } else if (saved.fingerprint !== anchors.fingerprint) {
         driftMs = anchorDriftMs(saved, anchors)
         problems.push(`${VOICE_FILE} 过期了(剪辑单或旁白变过)${driftMs === null ? '' : `,和现在的词时间最多差 ${driftMs} 毫秒`}:重新跑 voice_cues,页面里的节点才会跟着新的词时间走`)
       }

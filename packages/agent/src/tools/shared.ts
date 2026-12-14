@@ -4,11 +4,11 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { join, resolve, sep } from 'node:path'
 import type { Capabilities } from '@motionshot/capabilities'
 import { listReferences, type Reference, type ReferenceOptions } from '@motionshot/guides'
-import { FILM_FILE, parseFilm, workspaceOf, readFilmMeta, readPage, readPlan, readProject, readWorkspaceInfo, serializeFilm, validName, type Clip, type FilmDoc, type Issue, type Override, type PlanOption, type StyleOption } from '@motionshot/protocol'
+import { FILM_FILE, parseFilm, workspaceOf, readFilmMeta, readPage, readPlan, readProject, readWorkspaceInfo, serializeFilm, validName, VOICE_FILE, type Clip, type FilmDoc, type Issue, type Override, type PlanOption, type StyleOption } from '@motionshot/protocol'
 import { probe } from '@motionshot/review'
 import { overrideEntry, overrideField } from '@motionshot/store'
 import { FilmWorkspace, type Stage } from '../film-workspace.js'
-import { isReferenceSrc } from '../reference.js'
+import { usageOf } from '../materials.js'
 import type { LLM } from '../llm.js'
 
 /** 提案里的方案与风格类型放在 protocol:studio 的界面也要读 */
@@ -66,6 +66,14 @@ export interface ToolRun {
  */
 export type WriteGuard = (rel: string) => string | null
 
+/** 长工具自己的进度:做完几段、共几段,其中几段是命中缓存直接复用的。
+ *  界面据此显示「渲染画面 12/71」;算剩余时间只能按真正渲出来的段算,复用是瞬间的事,算进速率会给出「快好了」的假象 */
+export interface ToolProgress {
+  done: number
+  total: number
+  reused: number
+}
+
 export interface ToolContext {
   workspace: FilmWorkspace
   /** 这一轮在讨论哪一层:工作区层(聊共同约束、开新片子)还是某部片子;缺省是片子 */
@@ -79,6 +87,8 @@ export interface ToolContext {
   llm?: LLM
   /** 写路径白名单:给了就只放行它允许的路径(并行写镜头的写手只写自己那几页) */
   writeGuard?: WriteGuard
+  /** 长工具报进度用的口子;没给就不报(后台任务、命令行不需要) */
+  progress?: (update: ToolProgress) => void
 }
 
 export interface ToolDefinition {
@@ -130,12 +140,23 @@ export const arr = (description: string, items: Record<string, unknown>): Record
   items,
 })
 
+/**
+ * 失败回执:{ ok:false, code, error, details? }。
+ * error 永远是一行,而且必须自带诊断(哪个对象 + 什么问题)——界面只显示这一行,模型也先读这一行;
+ * 多行的日志、清单、issues 放 details,不要把原因藏在第二行以后。
+ * code 是稳定分类:人和模型按它分流,不靠读文本猜;没给就沿用第一条 issue 的 code。
+ */
 export function fail(error: unknown, issues?: Issue[], extra: { code?: string; retry_hint?: string } = {}): ToolRun {
+  const text = error instanceof Error ? error.message : String(error)
+  const lines = text.split('\n')
+  const head = (lines[0] ?? '').trim()
+  const detail = lines.slice(1).join('\n').trim()
   return {
     result: {
       ok: false,
-      error: error instanceof Error ? error.message : String(error),
-      ...(extra.code ? { code: extra.code } : {}),
+      code: extra.code ?? issues?.[0]?.code ?? 'tool_error',
+      error: head.trim(),
+      ...(detail ? { details: detail } : {}),
       ...(extra.retry_hint ? { retry_hint: extra.retry_hint } : {}),
       ...(issues ? { issues } : {}),
     },
@@ -313,6 +334,7 @@ export async function mediaIssues(dir: string, film: FilmDoc): Promise<Issue[]> 
         if (clip.end > duration + 0.01) {
           issues.push({
             level: 'error',
+            code: 'media_range',
             clipId: clip.id,
             file: clip.src,
             message: `片段 ${clip.id} 的 #t= 用到 ${clip.end}s,超过素材长度 ${Math.round(duration * 1000) / 1000}s:${clip.src}`,
@@ -330,17 +352,23 @@ export function buildReferences(ctx: ToolContext, query = ''): Reference[] {
   return listReferences({ ...ctx.references, filmDir: ctx.workspace.home }, query)
 }
 
-/** 素材自己的时长(秒):页面读 duration 字面量,媒体量文件,图片没有时长概念 */
-async function sourceSeconds(dir: string, clip: Clip): Promise<number | null> {
+/**
+ * 素材自己的时长(秒)与量不出的原因:页面读 duration 字面量,媒体量文件,图片没有时长概念。
+ * 量不出要说清是哪一种:「文件不在」和「页面没写 duration」要模型做的事完全不同。
+ */
+async function sourceSeconds(dir: string, clip: Clip): Promise<{ seconds: number | null; reason: string | null }> {
   const path = join(dir, clip.src)
-  if (!existsSync(path)) return null
-  if (clip.kind === 'page') return readPage(path).duration
-  if (clip.kind === 'image') return null
+  if (!existsSync(path)) return { seconds: null, reason: '素材文件不存在' }
+  if (clip.kind === 'image') return { seconds: null, reason: '图片没有时长,起止要自己写明' }
+  if (clip.kind === 'page') {
+    const { duration } = readPage(path)
+    return duration === null ? { seconds: null, reason: '页面里读不到 window.film.duration(页面没写 duration,或顶层代码执行出错)' } : { seconds: duration, reason: null }
+  }
   try {
     const { duration } = await probe(path)
-    return duration > 0 ? duration : null
-  } catch {
-    return null
+    return duration > 0 ? { seconds: duration, reason: null } : { seconds: null, reason: '量出的时长是 0(文件是空的或已损坏)' }
+  } catch (error) {
+    return { seconds: null, reason: `量不出时长:${error instanceof Error ? error.message : String(error)}` }
   }
 }
 
@@ -362,9 +390,9 @@ export async function fillOpenClips(dir: string, doc: FilmDoc): Promise<OpenClip
   for (const track of doc.tracks) {
     for (const clip of track.clips) {
       if (clip.start !== null && clip.end !== null) continue
-      const total = await sourceSeconds(dir, clip)
+      const { seconds: total, reason } = await sourceSeconds(dir, clip)
       if (total === null) {
-        unfilled.push({ id: clip.id, src: clip.src, reason: clip.kind === 'image' ? '图片没有时长,起止要自己写明' : '素材不在或量不出时长' })
+        unfilled.push({ id: clip.id, src: clip.src, reason: reason ?? '量不出时长' })
         continue
       }
       const from = clip.start ?? 0
@@ -380,6 +408,68 @@ export async function fillOpenClips(dir: string, doc: FilmDoc): Promise<OpenClip
     }
   }
   return { filled, unfilled }
+}
+
+/** 片段里该是数字的字段:模型给了但既不是数字也不是数字字符串,要说清是哪个字段、收到的原值是什么 */
+const CLIP_NUMERIC_FIELDS = ['at', 'start', 'end', 'speed', 'volume'] as const
+
+function show(value: unknown): string {
+  const text = JSON.stringify(value)
+  if (text === undefined) return String(value)
+  return text.length > 60 ? `${text.slice(0, 60)}…` : text
+}
+
+/** 能不能当数字用:数字本身,或内容是数字的字符串("0"、"6.452") */
+export function numericish(value: unknown): boolean {
+  if (typeof value === 'number') return Number.isFinite(value)
+  return typeof value === 'string' && value.trim() !== '' && Number.isFinite(Number(value))
+}
+
+/**
+ * 模型给来的一条片段有哪些问题:不是对象、缺 id/src、数值字段不是数字。
+ * 形状不对要在这里说清:不让 normalizeClip 拿着字符串去取 .src,也不让后面抛一句没头没尾的 TypeError。
+ */
+export function clipProblems(raw: unknown, where: string): string[] {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return [`${where}要是一个对象,收到 ${show(raw)}`]
+  const clip = raw as Record<string, unknown>
+  const problems: string[] = []
+  if (typeof clip.id !== 'string' || clip.id.trim() === '') problems.push(`${where}缺 id(片段 id 是字符串)`)
+  if (typeof clip.src !== 'string' || clip.src.trim() === '') problems.push(`${where}缺 src(素材路径是字符串)`)
+  for (const field of CLIP_NUMERIC_FIELDS) {
+    const value = clip[field]
+    if (value === undefined || value === null || numericish(value)) continue
+    problems.push(`${where}的 ${field} 要数字(写成 "6.452" 这样的数字字符串也行),收到 ${show(value)}`)
+  }
+  return problems
+}
+
+/** 一条轨道有哪些问题:clips 必须是数组;空轨道写 [],写成空字符串或对象会让后面的 map 抛 TypeError */
+export function trackProblems(raw: unknown, index: number): string[] {
+  const where = `第 ${index + 1} 条轨道`
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return [`${where}要是一个对象,收到 ${show(raw)}`]
+  const clips = (raw as Record<string, unknown>).clips
+  if (clips === undefined || clips === null) return []
+  if (!Array.isArray(clips)) return [`${where}的 clips 要是数组,收到 ${show(clips)}(没有片段的空轨道写 "clips": [])`]
+  return clips.flatMap((clip, at) => clipProblems(clip, `${where}的第 ${at + 1} 个片段`))
+}
+
+/** 整份剪辑单的形状:舞台尺寸、轨道、片段逐层查一遍,返回问题清单(空数组表示没问题) */
+export function filmProblems(film: unknown): string[] {
+  if (!film || typeof film !== 'object' || Array.isArray(film)) return [`film 要是一个对象,收到 ${show(film)}`]
+  const doc = film as Record<string, unknown>
+  const problems: string[] = []
+  for (const field of ['width', 'height'] as const) {
+    const value = doc[field]
+    if (value === undefined || value === null || numericish(value)) continue
+    problems.push(`${field} 要数字,收到 ${show(value)}`)
+  }
+  for (const field of ['lang', 'css'] as const) {
+    const value = doc[field]
+    if (value === undefined || value === null || typeof value === 'string') continue
+    problems.push(`${field} 要字符串,收到 ${show(value)}`)
+  }
+  if (!Array.isArray(doc.tracks)) return [...problems, `tracks 要是数组,收到 ${show(doc.tracks)}`]
+  return [...problems, ...doc.tracks.flatMap((track, index) => trackProblems(track, index))]
 }
 
 /** 两个 JSON 值是不是同一个:键的顺序不算 */
@@ -433,22 +523,23 @@ function mergeHumanOverrides(workspace: FilmWorkspace, doc: FilmDoc, before: str
 
 /**
  * 写入剪辑单:人工手改按片段 id 合并回来(agent 覆盖不掉),写完校验,不合规就回退到写入前的样子。
- * 写剪辑单的工具(put_film、mix_audio)都走这里。
+ * 写剪辑单的工具(put_film、patch_film、mix_audio)都走这里。
+ * via 是发起写入的工具名:报错里的建议要指向调用方真正在用的那个工具,写死 put_film 会把 patch_film 的调用者引到别的工具上。
  */
-export async function commitFilm(workspace: FilmWorkspace, doc: FilmDoc): Promise<{ ok: true; warnings: Issue[]; filled: string[] } | { ok: false; issues: Issue[] }> {
+export async function commitFilm(workspace: FilmWorkspace, doc: FilmDoc, via = 'put_film'): Promise<{ ok: true; warnings: Issue[]; filled: string[] } | { ok: false; issues: Issue[] }> {
   const before = readText(workspace.path(FILM_FILE))
   mergeHumanOverrides(workspace, doc, before)
-  const stolen = doc.tracks.flatMap((track) => track.clips).find((clip) => isReferenceSrc(clip.src))
-  if (stolen) return { ok: false, issues: [{ level: 'error', file: stolen.src, message: `参考文件不能放进剪辑单：${stolen.src}。参考只用来学版式、节奏和气质` }] }
+  const stolen = doc.tracks.flatMap((track) => track.clips).find((clip) => usageOf(workspace, clip.src) === 'reference')
+  if (stolen) return { ok: false, issues: [{ level: 'error', code: 'reference_material', file: stolen.src, message: `参考附件不能放进剪辑单：${stolen.src}。要入片先用 set_material_usage 把它定成 material；不当素材就换一条素材。` }] }
   const ids = doc.tracks.flatMap((track) => track.clips.map((clip) => clip.id))
-  if (new Set(ids).size !== ids.length) return { ok: false, issues: [{ level: 'error', message: '片段 id 不能重复' }] }
-  if (ids.some((id) => !/^[a-z0-9][a-z0-9-]*$/.test(id))) return { ok: false, issues: [{ level: 'error', message: '片段 id 只能用小写字母、数字和连字符' }] }
+  if (new Set(ids).size !== ids.length) return { ok: false, issues: [{ level: 'error', code: 'duplicate_id', message: '片段 id 不能重复' }] }
+  if (ids.some((id) => !/^[a-z0-9][a-z0-9-]*$/.test(id))) return { ok: false, issues: [{ level: 'error', code: 'bad_id', message: '片段 id 只能用小写字母、数字和连字符' }] }
   // 写入前把没写起止的片段补全:落盘的剪辑单不留"时长未知"
   const { filled, unfilled } = await fillOpenClips(workspace.home, doc)
   if (unfilled.length > 0) {
     return {
       ok: false,
-      issues: unfilled.map((item) => ({ level: 'error', clipId: item.id, file: item.src, message: `片段 ${item.id} 的起止定不下来:${item.reason}(${item.src})——在 put_film 里给它写上 start 和 end` })),
+      issues: unfilled.map((item) => ({ level: 'error' as const, code: 'unfilled_clip', clipId: item.id, file: item.src, message: `片段 ${item.id} 的起止定不下来:${item.reason}(${item.src})——在 ${via} 里给它写上 start 和 end(要数字,例如 "start": 0, "end": 6.452)` })),
     }
   }
   workspace.write(FILM_FILE, serializeFilm(doc))
@@ -487,7 +578,6 @@ export function workspaceSummary(workspace: FilmWorkspace) {
       goals: info?.goals ?? [],
       audience: info?.audience ?? null,
       platform: info?.platform ?? null,
-      style: info?.style ?? null,
       /** 工作区层的整体规划:打算做哪些片子、每部表达什么。只是参考,不与片子绑定 */
       plan: readPlan(entry.dir),
       films: entry.films.map((film) => ({ name: film.name, dir: film.dir, ...(film.dir === workspace.home ? { self: true } : {}) })),
@@ -539,7 +629,6 @@ export function workspaceOverview(workspaceDir: string) {
     goals: info.goals ?? [],
     audience: info.audience ?? null,
     platform: info.platform ?? null,
-    style: info.style ?? null,
     /** 工作区层的整体规划:打算做哪些片子、每部表达什么 */
     plan: readPlan(workspaceDir),
     films,
@@ -557,8 +646,9 @@ export function guardedFile(workspace: FilmWorkspace, file: string): string | nu
   const rel = workspace.rel(workspace.path(file))
   const parts = rel.split('/')
   if (rel === FILM_FILE) return '剪辑单 film.html 只能用 put_film 写入(它会把人工手改合并回剪辑单)'
-  // voice.ts 的 VOICE_FILE 是同一个字面量;这里不能 import voice.js(它已经 import 了本文件,会成环)
-  if (rel === 'voice.js') return '锚点表 voice.js 只能由 voice_cues 生成(它把逐词时间换算成页面本地时间);手写的表页面读不到,音画会漂开'
+  if (rel === VOICE_FILE) return '锚点表 voice.js 只能由 voice_cues 生成(建片时已有一份空表,合成旁白后跑一次它就会写入逐词时间);手写的表页面读不到,音画会漂开'
+  if (rel === 'credits.md') return 'credits.md 由 write_credits 按登记生成(素材、许可与未入片的附件),不要手写'
+  if (usageOf(workspace, rel) !== null) return `${rel} 是用户附件:只能引用,不能改写或覆盖。要换内容就让用户重新附一份。`
   if (parts[0] === 'assets' && (parts[1] === 'lib' || parts[1] === 'fonts')) {
     return 'assets/lib 与 assets/fonts 由 use_lib / use_font 维护(版本与许可登记在它们那里),不要手写'
   }
@@ -574,7 +664,7 @@ export function guardedFile(workspace: FilmWorkspace, file: string): string | nu
 export function guardedOut(workspace: FilmWorkspace, out: string): string | null {
   const rel = workspace.rel(workspace.path(out))
   if (rel === FILM_FILE) return `不能把 ${FILM_FILE} 当输出:它是剪辑单,只能由 put_film / patch_film 写`
-  if (rel === 'voice.js') return '不能把 voice.js 当输出:它是旁白锚点表,只能由 voice_cues 生成'
+  if (rel === VOICE_FILE) return '不能把 voice.js 当输出:它是旁白锚点表,只能由 voice_cues 生成'
   return null
 }
 

@@ -30,6 +30,8 @@ describe('命令行边界', () => {
     expect(renderArgs()).toEqual(['film', 'render'])
     expect(renderArgs({ out: 'x.mp4', fps: 24, range: [1, 2.5] })).toEqual(['film', 'render', '1-2.5', '--out', 'x.mp4', '--fps', '24'])
     expect(renderArgs({ workers: 4 })).toEqual(['film', 'render', '--workers', '4'])
+    // 分段渲染只要画面:音轨单独混一次再接回去
+    expect(renderArgs({ out: 'x.mp4', silent: true })).toEqual(['film', 'render', '--out', 'x.mp4', '--silent'])
     process.env.MOTIONSHOT_RENDER_WORKERS = '6'
     try {
       expect(renderArgs()).toEqual(['film', 'render', '--workers', '6'])

@@ -16,7 +16,7 @@ const scoreOf = (request: AudioRequest): Score => {
   // 直接写乐谱:只校验,不再生成任何音符
   if (request.notes !== undefined) {
     const parsed = parseNotes(request.notes, seconds)
-    if (parsed.issues.length > 0) throw new Error(`乐谱不合规:\n${parsed.issues.join('\n')}`)
+    if (parsed.issues.length > 0) throw new Error(`乐谱不合规:${parsed.issues[0]}\n${parsed.issues.join('\n')}`)
     return scoreFromNotes({ notes: parsed.notes, seconds, bpm, mood: request.mood, ...(request.seed !== undefined ? { seed: request.seed } : {}) })
   }
   const parts = (request.parts ?? []).filter((part): part is Instrument => isInstrument(part))

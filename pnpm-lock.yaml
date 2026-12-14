@@ -6,7 +6,7 @@ settings:
 
 patchedDependencies:
   openfilm@0.5.5:
-    hash: 429a758b9a0d9f7717bb7f5ab4c29197446c1781ff2e3afe8d50409b2e1e0435
+    hash: 901f22830e696306dd32a821de9eabe6df3424cf723c65aee0044206b7226604
     path: patches/openfilm@0.5.5.patch
 
 importers:
@@ -128,7 +128,7 @@ importers:
         version: link:../review
       openfilm:
         specifier: 0.5.5
-        version: 0.5.5(patch_hash=429a758b9a0d9f7717bb7f5ab4c29197446c1781ff2e3afe8d50409b2e1e0435)
+        version: 0.5.5(patch_hash=901f22830e696306dd32a821de9eabe6df3424cf723c65aee0044206b7226604)
 
   packages/review: {}
 
@@ -1661,7 +1661,7 @@ snapshots:
       platform: 1.3.6
       protobufjs: 7.6.6
 
-  openfilm@0.5.5(patch_hash=429a758b9a0d9f7717bb7f5ab4c29197446c1781ff2e3afe8d50409b2e1e0435):
+  openfilm@0.5.5(patch_hash=901f22830e696306dd32a821de9eabe6df3424cf723c65aee0044206b7226604):
     dependencies:
       '@mediapipe/tasks-vision': 1.2.2
       onnxruntime-web: 1.31.1

@@ -7,6 +7,7 @@
 //   edge:       Microsoft Edge Read Aloud(免密钥,在线),带词级时间戳。
 // 缺密钥不算失败:能力摘要里明确写出 provider / 不可用原因,agent 继续出默片。
 import { MsEdgeTTS, OUTPUT_FORMAT } from 'msedge-tts'
+import { httpCapabilityError, providerCapabilityError } from './errors.js'
 import type { FetchLike, TtsCapability, TtsRequest, TtsResult, TtsVoice, TtsWord } from './types.js'
 
 const OPENAI_DEFAULT_BASE = 'https://api.openai.com/v1'
@@ -140,7 +141,7 @@ export function createOpenAITts(options: OpenAITtsOptions): TtsCapability {
       })
       if (!response.ok) {
         const body = (await response.text()).slice(0, 300)
-        throw new Error(`旁白合成失败(HTTP ${response.status}):${body}`)
+        throw httpCapabilityError('旁白合成失败', response.status, body)
       }
       const bytes = new Uint8Array(await response.arrayBuffer())
       if (bytes.byteLength === 0) throw new Error('旁白合成返回空音频')
@@ -241,7 +242,7 @@ export function createMiniMaxTts(options: MiniMaxTtsOptions): TtsCapability {
       })
       if (!response.ok) {
         const body = (await response.text()).slice(0, 300)
-        throw new Error(`音色列表失败(HTTP ${response.status}):${body}`)
+        throw httpCapabilityError('音色列表失败', response.status, body)
       }
       const body = (await response.json()) as {
         system_voice?: Array<{ voice_id?: unknown; voice_name?: unknown }>
@@ -252,7 +253,7 @@ export function createMiniMaxTts(options: MiniMaxTtsOptions): TtsCapability {
       const status = body.base_resp?.status_code
       if (status !== 0 && status !== '0') {
         const message = typeof body.base_resp?.status_msg === 'string' ? body.base_resp.status_msg : '未知错误'
-        throw new Error(`音色列表失败(MiniMax ${String(status ?? '无状态')}):${message}`)
+        throw providerCapabilityError('音色列表失败', 'MiniMax', status, message)
       }
       const voices: TtsVoice[] = []
       const groups: Array<[keyof typeof body, string]> = [
@@ -306,7 +307,7 @@ export function createMiniMaxTts(options: MiniMaxTtsOptions): TtsCapability {
       })
       if (!response.ok) {
         const body = (await response.text()).slice(0, 300)
-        throw new Error(`旁白合成失败(HTTP ${response.status}):${body}`)
+        throw httpCapabilityError('旁白合成失败', response.status, body)
       }
       const body = (await response.json()) as {
         data?: { audio?: unknown; status?: unknown; subtitle_file?: unknown }
@@ -315,7 +316,7 @@ export function createMiniMaxTts(options: MiniMaxTtsOptions): TtsCapability {
       const status = body.base_resp?.status_code
       if (status !== 0 && status !== '0') {
         const message = typeof body.base_resp?.status_msg === 'string' ? body.base_resp.status_msg : '未知错误'
-        throw new Error(`旁白合成失败(MiniMax ${String(status ?? '无状态')}):${message}`)
+        throw providerCapabilityError('旁白合成失败', 'MiniMax', status, message)
       }
       // status 2 = 合成完成;其它值说明只拿到一段不完整的音频
       if (body.data?.status !== 2) throw new Error('旁白合成失败(MiniMax):音频没有生成完整')
@@ -386,7 +387,7 @@ export function createMiMoTts(options: MiMoTtsOptions): TtsCapability {
       })
       if (!response.ok) {
         const body = (await response.text()).slice(0, 300)
-        throw new Error(`旁白合成失败(HTTP ${response.status}):${body}`)
+        throw httpCapabilityError('旁白合成失败', response.status, body)
       }
       const body = (await response.json()) as { choices?: Array<{ message?: { audio?: { data?: unknown } } }> }
       const audio = body.choices?.[0]?.message?.audio?.data
@@ -468,7 +469,7 @@ export function createElevenLabsTts(options: ElevenLabsTtsOptions): TtsCapabilit
       })
       if (!response.ok) {
         const body = (await response.text()).slice(0, 300)
-        throw new Error(`音色列表失败(HTTP ${response.status}):${body}`)
+        throw httpCapabilityError('音色列表失败', response.status, body)
       }
       const body = (await response.json()) as {
         voices?: Array<{ voice_id?: unknown; name?: unknown; preview_url?: unknown; labels?: Record<string, unknown> }>
@@ -518,7 +519,7 @@ export function createElevenLabsTts(options: ElevenLabsTtsOptions): TtsCapabilit
       })
       if (!response.ok) {
         const body = (await response.text()).slice(0, 300)
-        throw new Error(`旁白合成失败(HTTP ${response.status}):${body}`)
+        throw httpCapabilityError('旁白合成失败', response.status, body)
       }
       const body = (await response.json()) as {
         audio_base64?: unknown
@@ -584,7 +585,7 @@ export function createVolcengineTts(options: VolcengineTtsOptions): TtsCapabilit
       })
       if (!response.ok) {
         const body = (await response.text()).slice(0, 300)
-        throw new Error(`旁白合成失败(HTTP ${response.status}):${body}`)
+        throw httpCapabilityError('旁白合成失败', response.status, body)
       }
       // 响应是 JSONL:一个数据块可能包含半行,先收完整份再按行解析;每句旁白都很短,内存不是问题
       const lines = (await response.text()).split('\n')

@@ -6,12 +6,18 @@ import { clipLength, filmDuration, normalizeClip, STATE_DIR, type Clip, type Fil
 import { filmKey, pruneSegmentCache, renderFilmSmart, renderStills, withProjectLock } from '@motionshot/render'
 import { DEFAULT_REVIEW_LIMITS, MAX_SHEET_BYTES, contactSheet, grabFrame, probe, review, reviewTracks, stillShots, type Finding, type ReviewLimits } from '@motionshot/review'
 import { shortHash } from '../film-workspace.js'
+import { materialsReport } from '../materials.js'
 import { critiqueFilm, type Critique } from '../reviewer.js'
 import { LLMTimeoutError } from '../llm.js'
 import { partSpan } from './parts.js'
 import { densityOf, localScripts } from './checks.js'
-import { POSTER, commitFilm, done, fail, fileHash, fillOpenClips, guardedOut, mediaIssues, num, numbers, qualityProfile, schema, str, text, tryRead, type ToolDefinition } from './shared.js'
+import { POSTER, clipProblems, commitFilm, done, fail, fileHash, fillOpenClips, filmProblems, guardedOut, mediaIssues, num, numbers, qualityProfile, schema, str, text, tryRead, type ToolDefinition } from './shared.js'
 import type { FilmWorkspace } from '../film-workspace.js'
+
+/** 数值收成数字:filmProblems 已经保证它是数字或数字字符串;缺的字段原样留着,由序列化与解析按缺省处理 */
+function toNumber(value: unknown): number {
+  return typeof value === 'number' ? value : typeof value === 'string' ? Number(value) : (value as number)
+}
 
 /** 样片(range)的输出名:放在 .state/samples/,绝不占用交付文件名 */
 export function sampleOut(range: number[]): string {
@@ -20,7 +26,8 @@ export function sampleOut(range: number[]): string {
 }
 
 /** 字号下限:横屏不小于画面高度的 4.5%,竖屏不小于 5.5%(见 guides/subtitle.md) */
-const MIN_FONT_SHARE = { landscape: 0.045, portrait: 0.055 }
+/** 竖屏的字幕与正文要大一些:同样的手机,竖着看时字占的宽度更少 */
+const PORTRAIT_FONT_SHARE = 0.055
 
 /**
  * 写死的像素字号:font-size / font 简写 / 画布的 ctx.font 都算。
@@ -32,11 +39,13 @@ const LITERAL_FONT_PX = /font(?:-size)?\s*[:=]\s*[^;{}\n]{0,80}?(\d+(?:\.\d+)?)p
  * 字号量化:把页面与本地脚本里写死的像素字号按成片高度归一化,低于下限的报出来。
  * 只报告、不拦:小标注、角标本来就该小;运行时算出来的字号这里看不到,拿不准就渲原尺寸静帧看。
  */
-export function fontFindings(workspace: FilmWorkspace, film: FilmDoc): Finding[] {
-  const share = film.height > film.width ? MIN_FONT_SHARE.portrait : MIN_FONT_SHARE.landscape
+export function fontFindings(workspace: FilmWorkspace, film: FilmDoc, limits: { minFontShare?: number } = {}): Finding[] {
+  const share = limits.minFontShare ?? (film.height > film.width ? PORTRAIT_FONT_SHARE : DEFAULT_REVIEW_LIMITS.minFontShare)
   const limit = Math.round(film.height * share * 10) / 10
   const findings: Finding[] = []
   const seen = new Set<string>()
+  /** 全片汇总成一条:每镜一条会让同一部片子每轮报十几条,模型只能反复判断「这是不是有意的小标注」 */
+  const rows: Array<{ shot: string; count: number; smallest: number }> = []
   for (const clip of film.tracks.flatMap((track) => track.clips)) {
     if (clip.kind !== 'page' || seen.has(clip.src)) continue
     seen.add(clip.src)
@@ -61,12 +70,16 @@ export function fontFindings(workspace: FilmWorkspace, film: FilmDoc): Finding[]
     }
     const small = sizes.filter((size) => Number.isFinite(size) && size > 0 && size < limit)
     if (small.length === 0) continue
-    const smallest = Math.min(...small)
-    findings.push({
-      level: 'warning',
-      message: `镜头 ${clip.shot ?? clip.id}(${clip.src})有 ${small.length} 处写死的字号低于下限 ${limit}px(画面高度的 ${Math.round(share * 1000) / 10}%):最小 ${smallest}px。字幕与正文要调大;有意的小标注可以不管。运行时算出来的字号和图片里的字这里扫不到,拿不准就 render_stills 看原尺寸静帧`,
-    })
+    rows.push({ shot: clip.shot ?? clip.id, count: small.length, smallest: Math.min(...small) })
   }
+  if (rows.length === 0) return findings
+  const total = rows.reduce((sum, row) => sum + row.count, 0)
+  const smallest = Math.min(...rows.map((row) => row.smallest))
+  const where = rows.length > 6 ? `${rows.slice(0, 6).map((row) => row.shot).join('、')} 等 ${rows.length} 镜` : rows.map((row) => row.shot).join('、')
+  findings.push({
+    level: 'warning',
+    message: `字号:${total} 处写死的字号低于 ${limit}px(画高的 ${Math.round(share * 1000) / 10}%,字幕与正文的下限),最小 ${smallest}px,涉及镜头 ${where}。字幕与正文要调到 ${limit}px 以上;导航、角标这类有意的小标注可以不管,那就用 limits.minFontShare 把这条阈值调低。运行时算出来的字号和图片里的字这里扫不到,拿不准就 render_stills 看原尺寸静帧`,
+  })
   return findings
 }
 
@@ -99,12 +112,20 @@ export const filmTools: ToolDefinition[] = [
     ),
     async run(args, ctx) {
       const { workspace } = ctx
+      // 形状先查一遍:轨道不是数组、clips 写成空字符串、数值写成 "abc" 都在这里说清,
+      // 不让 normalizeClip 拿着字符串取 .src,也不让 track.clips.map 抛一句没头没尾的 TypeError
+      const problems = filmProblems(args.film)
+      if (problems.length > 0) {
+        return fail(`剪辑单参数不合法:${problems.join(';')}`, undefined, {
+          code: 'invalid_args',
+          retry_hint: 'film 写成 { width, height, lang, css, tracks: [{ id?, clips: [{ id, kind, src, at, start, end, shot? }] }] };数值写数字或数字字符串,没有片段的轨道写 "clips": []。',
+        })
+      }
       const film = args.film as FilmDoc
-      if (!film || !Array.isArray(film.tracks)) return fail('film 必须是 { width, height, lang, css, tracks[] }')
       workspace.ensureFilm()
       const doc: FilmDoc = {
-        width: film.width,
-        height: film.height,
+        width: toNumber(film.width),
+        height: toNumber(film.height),
         lang: film.lang ?? 'zh',
         css: film.css ?? '',
         tracks: film.tracks.map((track) => ({
@@ -112,8 +133,8 @@ export const filmTools: ToolDefinition[] = [
           clips: (track.clips ?? []).map((clip) => normalizeClip({ ...clip, extra: clip.extra ?? {}, overrides: Array.isArray(clip.overrides) ? clip.overrides : [] })),
         })),
       }
-      const written = await commitFilm(workspace, doc)
-      if (!written.ok) return fail('剪辑单不合规,已回退', written.issues)
+      const written = await commitFilm(workspace, doc, 'put_film')
+      if (!written.ok) return fail(`剪辑单不合规,已回退:${written.issues[0]?.message ?? '见 issues'}`, written.issues)
       // 哪些片段的起止是工具按素材时长补的,告诉 agent 一声
       // 不回整份剪辑单:180 镜的 doc 约 26k,必然撞回执上限,而改动前后模型手里都有自己写的那份;
       // 剪辑单的规模在状态索引里(镜数、时长、校验问题),要看某一页用 read_file
@@ -130,7 +151,7 @@ export const filmTools: ToolDefinition[] = [
       '局部改剪辑单:只给要动的那一批片段(upsert:按 id 新增或替换;remove:按 id 删掉),别的片段原样不动。' +
       '长片或只改几个镜头时用它,比 put_film 省得多——put_film 要把全片所有片段重写一遍,30 分钟 180 镜时每段都要付一次。' +
       '片段的字段与 put_film 相同(每个片段写 start 和 end,没写的由工具按素材时长补全)。' +
-      '仍然整体校验:片段 id 不重复、at 不重叠、不超出页面时长、声画成对;不合规就回退并返回 issues,自己修不了就退回 put_film 整份重写。' +
+      '仍然整体校验结构:片段 id 不重复、id 只用小写字母数字连字符、引用的文件存在、路径在项目内、起止与淡入淡出合法、旁白与画面标同一个 data-shot;不合规就回退并返回 issues,自己修不了就退回 put_film 整份重写。页面能不能画出画面不在这里判——那是渲染器加载过才算数的事。' +
       '用户的手改 overrides 自动保留,不要手写它们。',
     parameters: schema(
       {
@@ -153,6 +174,13 @@ export const filmTools: ToolDefinition[] = [
       const upsert = Array.isArray(args.upsert) ? (args.upsert as Array<Record<string, unknown>>) : []
       const remove = Array.isArray(args.remove) ? (args.remove as unknown[]).filter((id): id is string => typeof id === 'string' && id.trim() !== '') : []
       if (upsert.length === 0 && remove.length === 0) return fail('upsert 与 remove 不能都为空:要改什么就写什么')
+      const problems = upsert.flatMap((raw, index) => clipProblems(raw, `upsert 的第 ${index + 1} 项`))
+      if (problems.length > 0) {
+        return fail(`剪辑单参数不合法:${problems.join(';')}`, undefined, {
+          code: 'invalid_args',
+          retry_hint: 'upsert 的每一项写成 { id, kind, src, at, start, end, shot?, track? };数值写数字或数字字符串。',
+        })
+      }
       workspace.ensureFilm()
       const read = tryRead(workspace)
       if (!read) return fail('读不到现有剪辑单:先用 put_film 排一份完整的,之后才用 patch_film 局部改')
@@ -197,8 +225,8 @@ export const filmTools: ToolDefinition[] = [
         }
       }
       const doc: FilmDoc = { ...current, tracks }
-      const written = await commitFilm(workspace, doc)
-      if (!written.ok) return fail('改完剪辑单不合规,已回退(现有剪辑单没动)', written.issues)
+      const written = await commitFilm(workspace, doc, 'patch_film')
+      if (!written.ok) return fail(`改完剪辑单不合规,已回退(现有剪辑单没动):${written.issues[0]?.message ?? '见 issues'}`, written.issues)
       return done({
         // 不回整份剪辑单:局部改的卖点就是省,回整份 doc 等于每次小改都烧 20k 上下文
         clips: doc.tracks.reduce((sum, track) => sum + track.clips.length, 0),
@@ -251,7 +279,7 @@ export const filmTools: ToolDefinition[] = [
   {
     name: 'render_film',
     description:
-      '渲染成片。整片渲染要求 look(分镜与关键帧)已被用户批准;range 或 part 可以只渲一小段做样片(样片写在 .state/samples/,不占用交付文件名;range 盖住整片时按整片处理,门禁照常)。画面密度(单个镜头最长 10 秒、每分钟至少 8 个镜头)只是参考:不达标照样渲,数字放在 warnings 里;阈值可以用 maxShotSeconds / minShotsPerMinute 改。要不要先渲样片给用户看由你判断,长片建议先渲 10–15 秒。剪辑单与页面没变时命中缓存。成片写回 cache 后用 review_film 体检。',
+      '渲染成片。整片渲染要求 look(分镜与关键帧)已被用户批准;range 或 part 可以只渲一小段做样片(样片写在 .state/samples/,不占用交付文件名;range 盖住整片时按整片处理,门禁照常)。画面密度(单个镜头最长 10 秒、每分钟至少 8 个镜头)只是参考:不达标照样渲,数字放在 warnings 里;阈值可以用 maxShotSeconds / minShotsPerMinute 改。要不要先渲样片给用户看由你判断,长片建议先渲 10–15 秒。剪辑单与页面没变时命中缓存;声音是单独混的,只改音量、音效、配乐或让路曲线时画面一段都不重渲,重跑一次很快。成片写回 cache 后用 review_film 体检。',
     parameters: schema({
       out: str('输出文件名,缺省 <片子名>.mp4'),
       range: { type: 'array', items: { type: 'number' }, description: '[起, 止] 秒,只渲一段' },
@@ -269,6 +297,8 @@ export const filmTools: ToolDefinition[] = [
       }
       if (range && range.length !== 2) return fail('range 必须是 [起, 止]')
       let read = tryRead(workspace)
+      /** 附件用途上只报告不拦的问题(没定用途、声明要用却没进片) */
+      const materialWarnings: string[] = []
       // 存量或手改的剪辑单可能有片段没写起止:补全并落盘,成片时长才算得出来。
       // 不补的话分段会退化成整片重渲,长片门禁也会因为时长是 null 被绕过。
       if (read) {
@@ -277,7 +307,7 @@ export const filmTools: ToolDefinition[] = [
           return fail(`剪辑单里有片段的起止定不下来,先修再渲:\n${open.unfilled.map((item) => `- ${item.id}(${item.src}):${item.reason}`).join('\n')}\n在 put_film 里给它们写上 start 和 end`)
         }
         if (open.filled.length > 0) {
-          const written = await commitFilm(workspace, read.project.film)
+          const written = await commitFilm(workspace, read.project.film, 'render_film')
           if (!written.ok) return fail('补全片段起止后剪辑单不合规', written.issues)
           read = tryRead(workspace) ?? read
         }
@@ -288,6 +318,12 @@ export const filmTools: ToolDefinition[] = [
         if (media.length > 0) {
           return fail(`剪辑单里有片段的 #t= 超出素材长度,先修再渲:\n${media.map((issue) => `- ${issue.message}`).join('\n')}\n在 put_film 里把 end 改到素材长度之内`, media)
         }
+        // 附件用途:定成参考的附件进了剪辑单或页面就不渲(护栏),没定用途与声明要用却没进片的只报告
+        const materials = materialsReport(workspace)
+        if (materials.errors.length > 0) {
+          return fail(`附件用途有问题,先修再渲:\n${materials.errors.map((issue) => `- ${issue.message}`).join('\n')}`, materials.errors)
+        }
+        materialWarnings.push(...materials.warnings.map((issue) => issue.message))
       }
       const seconds = read ? filmDuration(read.project.film) : null
       // range 盖住整片时它就是整片:门禁、缓存与输出都按整片办,不能拿 range 绕门禁
@@ -300,7 +336,7 @@ export const filmTools: ToolDefinition[] = [
         if (seconds === null || !(seconds > 0)) return fail('读不到成片时长:剪辑单里没有片段。先 put_film 排好剪辑单再渲。')
       }
       // 画面密度只报告、不拦:阈值是默认建议,慢节奏的片子照样渲;不达标时留一条决策记录
-      const warnings: string[] = []
+      const warnings: string[] = [...materialWarnings]
       if (!range && read) {
         const density = densityOf(read.project.film, {
           ...(typeof args.maxShotSeconds === 'number' ? { maxShotSeconds: args.maxShotSeconds } : {}),
@@ -334,7 +370,13 @@ export const filmTools: ToolDefinition[] = [
       // 暂存文件名带一个随机后缀:并行时两个渲染不能共用一个暂存路径
       const staged = `${STATE_DIR}/cache/staged/render-${randomUUID().slice(0, 8)}${extname(out) || '.mp4'}`
       mkdirSync(dirname(workspace.path(staged)), { recursive: true })
-      const film = await renderFilmSmart(workspace.home, { out: staged, signal: ctx.signal, ...(range ? { range: [range[0]!, range[1]!] as [number, number] } : {}) })
+      const film = await renderFilmSmart(workspace.home, {
+        out: staged,
+        signal: ctx.signal,
+        ...(range ? { range: [range[0]!, range[1]!] as [number, number] } : {}),
+        // 整片重渲动辄一小时:段进度报给界面,让「正在渲染画面」有个数字,而不是只有一个在涨的秒数
+        ...(ctx.progress ? { progress: (update) => ctx.progress?.({ done: update.done, total: update.total, reused: update.reused }) } : {}),
+      })
       if (film.code !== 0) {
         rmSync(workspace.path(staged), { force: true })
         // 整片失败时旧成片还在,但它已经不代表这一版剪辑单:记下来,别再当已交付
@@ -368,8 +410,9 @@ export const filmTools: ToolDefinition[] = [
       '体检成片并回传联系表:黑帧、静止、静音、响度、真峰值、人声与配乐的电平差、音效压人声、镜头里长时间不动、时长与画幅。默认再让一个独立的审片上下文看一遍(策划 + 实测 + 联系表),把问题列回来;critique=false 可以只看数字。阈值都只是默认建议:这部片子有理由就用 limits 覆盖(覆盖会记进决策日志),不要为了过检查去改片子。默认每轮返修最多查两轮(maxRounds 可放宽),超过后把剩余问题写进交付说明。修完必须再渲一次再看。',
     parameters: schema({
       out: str('成片文件名;缺省用最近一次渲染的输出'),
-      critique: { type: 'boolean', description: '是否让独立审片看一遍;缺省 true' },
-      maxRounds: num('这一轮最多查几轮;缺省按质量档位(普通 2,MOTIONSHOT_QUALITY=premium 时 5)'),
+      critique: { type: 'boolean', description: '是否让独立审片看一遍;缺省 true。传 false 会记进决策日志,交付说明里要写明这一轮没有人看过画面' },
+      stills: { type: 'array', items: { type: 'string' }, description: '要抽原尺寸单帧的镜头 id(data-shot 或片段 id);缺省均匀抽最多 4 镜。审片说某镜看不清时用它定向补帧' },
+      maxRounds: num('这一轮最多查几轮;缺省按质量档位(普通 2,MOTIONSHOT_QUALITY=premium 时 5);调低会记进决策日志'),
       limits: { type: 'object', description: '覆盖体检阈值,只写要改的键;键名写错会报错并列出可用的键' },
       limitsReason: str('为什么覆盖阈值;会记进决策日志'),
     }),
@@ -403,6 +446,14 @@ export const filmTools: ToolDefinition[] = [
           ...(typeof args.limitsReason === 'string' && args.limitsReason.trim() ? { reason: args.limitsReason.trim() } : {}),
         })
       }
+      // 调低门禁要留痕:不是不许调,是调了要看得见——交付说明里得写明这一轮有没有人看过画面
+      const defaultRounds = qualityProfile().maxReviewRounds
+      if (args.critique === false) {
+        workspace.appendDecision({ category: 'agent', subject: '跳过独立审片', choice: 'critique=false', reason: '这一轮只有数字体检,没有人看过画面' })
+      }
+      if (typeof args.maxRounds === 'number' && args.maxRounds > 0 && args.maxRounds < defaultRounds) {
+        workspace.appendDecision({ category: 'agent', subject: '审片轮次下调', choice: `${defaultRounds} → ${args.maxRounds}` })
+      }
       const rounds = workspace.addReviewRound()
       const report = await review(target, limits)
       // 轨道之间的和谐:人声与配乐的电平差、音效压人声、镜头里长时间不动
@@ -413,7 +464,8 @@ export const filmTools: ToolDefinition[] = [
       const density = read ? densityOf(read.project.film) : null
       if (density) {
         report.findings.push({ level: 'info', message: `画面密度:${density.shotCount} 个镜头 / ${density.filmSeconds} 秒 · 平均 ${density.averageShotSeconds} 秒 · 最长 ${density.longestShotSeconds} 秒 · 每分钟 ${density.shotsPerMinute} 个` })
-        for (const problem of density.problems) report.findings.push({ level: 'warning', message: `画面密度:${problem}` })
+        // 密度只是「画面别长时间不动」的粗略代理,冻结检测才是真判据:这里只给 info,不让它挤掉真正要修的
+        for (const problem of density.problems) report.findings.push({ level: 'info', message: `画面密度:${problem}` })
       }
       const sheet = await contactSheet(target)
       // 联系表留在片子里,工作台的对话里要显示它
@@ -422,24 +474,37 @@ export const filmTools: ToolDefinition[] = [
       cpSync(sheet, workspace.path(kept))
       rmSync(sheet, { force: true })
       // 字号量化:联系表每格只有 320 像素宽,字在图里只剩几个像素,读不读得清只能靠猜;这里按画幅把字号算成数字
-      if (read) report.findings.push(...fontFindings(workspace, read.project.film))
+      if (read) report.findings.push(...fontFindings(workspace, read.project.film, limits))
+      // 附件:用途与入片情况进体检报告,交付说明里要写的东西这里就能看到
+      const materials = materialsReport(workspace)
+      for (const issue of [...materials.errors, ...materials.warnings]) {
+        report.findings.push({ level: issue.level === 'error' ? 'error' : 'warning', message: `附件:${issue.message}` })
+      }
       // 局部原尺寸:抽几镜各取一帧原始分辨率的画面给审片看,文字与细节才看得清
       const stills: string[] = []
+      /** 有原尺寸单帧的镜头 id:回执与审片提示词都要用它说明覆盖范围 */
+      const covered: string[] = []
       const llm = ctx.llm
       if (llm && args.critique !== false && read) {
         const pages = read.project.film.tracks
           .flatMap((track) => track.clips)
           .filter((clip) => clip.kind === 'page')
           .sort((a, b) => a.at - b.at)
-        // 均匀取最多 4 镜:每一镜的中点
-        const picked = pages.length <= 4 ? pages : [0, 1, 2, 3].map((slot) => pages[Math.floor(((slot + 0.5) * pages.length) / 4)]!)
+        const askedShots = Array.isArray(args.stills) ? (args.stills as unknown[]).map((item) => String(item).trim()).filter(Boolean) : []
+        const isAsked = (clip: Clip): boolean => askedShots.includes(clip.shot ?? '') || askedShots.includes(clip.id)
+        // 缺省均匀取最多 4 镜(每一镜的中点);给了 stills 就按点名的抽
+        const picked = askedShots.length > 0 ? pages.filter(isAsked) : pages.length <= 4 ? pages : [0, 1, 2, 3].map((slot) => pages[Math.floor(((slot + 0.5) * pages.length) / 4)]!)
+        const notFound = askedShots.filter((id) => !pages.some((clip) => clip.shot === id || clip.id === id))
+        if (notFound.length > 0) report.findings.push({ level: 'info', message: `原尺寸单帧:剪辑单里没有这些镜头,没抽到:${notFound.join('、')}` })
         for (const clip of picked) {
           const length = clipLength(clip) ?? 1
           const out = `${STATE_DIR}/stills/review-${rounds}-${clip.id}.jpg`
           try {
             await grabFrame(target, clip.at + length / 2, workspace.path(out))
-            if (statSync(workspace.path(out)).size <= MAX_SHEET_BYTES) stills.push(out)
-            else rmSync(workspace.path(out), { force: true })
+            if (statSync(workspace.path(out)).size <= MAX_SHEET_BYTES) {
+              stills.push(out)
+              covered.push(clip.shot ?? clip.id)
+            } else rmSync(workspace.path(out), { force: true })
           } catch {
             // 取不到这一帧不影响体检:联系表还在
           }
@@ -455,7 +520,7 @@ export const filmTools: ToolDefinition[] = [
       if (llm && args.critique !== false) {
         for (let attempt = 0; attempt < 2; attempt++) {
           try {
-            critique = await critiqueFilm({ llm, filmDir: workspace.home, report, sheet: workspace.path(kept), stills: stills.map((ref) => workspace.path(ref)), ...(ctx.signal ? { signal: ctx.signal } : {}) })
+            critique = await critiqueFilm({ llm, filmDir: workspace.home, report, sheet: workspace.path(kept), stills: stills.map((ref) => workspace.path(ref)), coverage: covered, allShots: read ? read.project.film.tracks.flatMap((track) => track.clips).filter((clip) => clip.kind === 'page').map((clip) => clip.shot ?? clip.id) : [], ...(ctx.signal ? { signal: ctx.signal } : {}) })
             critiqueError = null
             break
           } catch (error) {
@@ -469,6 +534,15 @@ export const filmTools: ToolDefinition[] = [
           }
         }
       }
+      // 审片留下的问题落盘:最终状态里要能列出来,交付说明才漏不掉
+      workspace.writeJson('review.json', {
+        at: new Date().toISOString(),
+        out,
+        rounds,
+        ...(critique ? { verdict: critique.verdict, issues: critique.issues } : {}),
+        ...(critiqueError ? { critiqueError } : {}),
+        ...(args.critique === false ? { critiqueSkipped: true } : {}),
+      })
       const notes: string[] = []
       // 联系表超限时,看图的两侧都会悄悄丢掉它:必须说清楚,否则「没人看过画面」会被当成通过
       const sheetBytes = statSync(workspace.path(kept)).size
@@ -476,6 +550,8 @@ export const filmTools: ToolDefinition[] = [
         notes.push(`联系表 ${(sheetBytes / 1_000_000).toFixed(1)}MB 超过 ${MAX_SHEET_BYTES / 1_000_000}MB 上限:你和独立审片都看不到这张图,这一轮只有数字体检;要画面意见就用 render_stills 分镜头自己看`)
       }
       if (critiqueError) notes.push(`独立审片没有跑成(${critiqueError}):这一轮只有数字体检,没有人看过画面。${timedOut ? '超时后没有重试(重发只会把这一轮再拖一遍);' : ''}修完再渲一次后重试 review_film,不要用 critique=false 绕过`)
+      if (args.critique === false) notes.push('这一轮你传了 critique=false:只有数字体检,没有人看过画面,交付说明里要写明')
+      if (llm && args.critique !== false && covered.length === 0) notes.push('没有抽到任何原尺寸单帧:审片只能看联系表,文字细节它读不出来')
       if (critique && critique.verdict === 'unsure') notes.push('审片对部分项目看不准(unsure):那不是问题,不要为它返工;看不清的地方自己用 render_stills 或渲一小段样片确认')
       if (rounds > maxRounds) notes.push(`已超过 ${maxRounds} 轮:把剩余问题列进交付说明,带警告交付`)
       return done(
@@ -487,6 +563,7 @@ export const filmTools: ToolDefinition[] = [
           ...(critiqueError ? { critiqueError } : {}),
           sheet: kept,
           ...(stills.length > 0 ? { stills } : {}),
+          ...(covered.length > 0 ? { stillShots: covered } : {}),
           rounds,
           maxRounds,
           ...(Object.keys(overrides).length > 0 ? { limits: overrides } : {}),

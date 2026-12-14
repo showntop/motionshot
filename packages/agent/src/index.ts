@@ -10,6 +10,23 @@ export * from './tools/index.js'
 export * from './film-workspace.js'
 export * from './conversation.js'
 export * from './retention.js'
-export { referenceNote, storeReferences, type StoredReference } from './reference.js'
+export {
+  MAX_ATTACHMENTS,
+  attachmentsSummary,
+  materialsReport,
+  readMaterials,
+  storeAttachments,
+  usageLabel,
+  usageOf,
+  writeMaterials,
+  type DecidedBy,
+  type MaterialItem,
+  type MaterialKind,
+  type MaterialReportRow,
+  type MaterialUsage,
+  type MaterialsManifest,
+  type MaterialsReport,
+  type StoredAttachment,
+} from './materials.js'
 export type { PromptContext } from './prompt.js'
 export { systemPrompt, workspaceSystemPrompt, shotWorkerPrompt } from './prompt.js'

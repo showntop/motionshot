@@ -57,7 +57,7 @@ window.film = { duration: 4, ready: loadAssets(), frame(t) { /* 画出 t 秒的�
 - `generate_voice` 合成一句旁白,返回真实时长与逐词时间(`words` 里每个词的起止秒,同名 `.vtt` 里是同一份)。全片一个音色:第一句给了 voice 之后不再给。先合成旁白再写画面:镜头时长与画面节点都从这些真实时间出发。
 - `voice_cues` 把每个词换算成成片时间与所属镜头页面本地时间,写进 `voice.js`;页面用 `<script src="../voice.js"></script>` 读 `window.VOICE.shots[<data-shot>].words`。词条是 `{ text, film:[起,止], page:[起,止] }`:页面本地起点取 `page[0]`、止点取 `page[1]`(这一镜没有配对的画面片段时 `page` 是 `null`)。词在 `.vtt` 里是音频文件里的秒,页面 `frame(t)` 的 `t` 是页面本地秒,两个坐标系只在这里换算,不要自己算。
 - `make_music` 渲染配乐:一份乐谱,后端可选(代码合成 / 采样音色库 / 外部服务),`sections` 给段落能量;长片按制作段落生成,超过 2 分钟自动压成 flac。
-- `make_sfx` 合成音效,同一参数结果相同,不依赖素材。
+- `make_sfx` 合成音效,同一参数结果相同,不依赖素材。每种 kind 的时长写在工具描述里:转场、章节切换用有起音和尾音的 riser / impact / thud / ding / whoosh,click 与 tick 只有 0.06 秒、适合界面细节点一下。详见 `audio.md`。
 - `mix_audio` 按旁白给配乐让路,把音量曲线写进剪辑单;同时报出旁白比画面长的镜头。
 - 字幕:旁白的 `.vtt` 就是字幕时间;要逐词高亮时把时间戳放进 WebVTT 的 cue 里;交付前用 `export_subtitles` 导出 `<片名>.srt`。
 

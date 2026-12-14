@@ -1,11 +1,12 @@
 // @motionshot/agent — 素材类工具:旁白、图片、配乐、音效。素材一律由工具写进 assets/。
 import { existsSync } from 'node:fs'
-import { selectTts, textSimilarity, type AudioRender, type AudioRequest } from '@motionshot/capabilities'
+import { isCapabilityError, selectTts, textSimilarity, type AudioRender, type AudioRequest } from '@motionshot/capabilities'
 import { FILM_META_FILE, readFilmMeta } from '@motionshot/protocol'
 import { MUSIC_MAX_SECONDS, MUSIC_MOODS, SFX_KINDS, SFX_SECONDS, INSTRUMENTS as MUSIC_INSTRUMENTS, isMusicMood, isSfxKind } from '@motionshot/render'
 import { probe } from '@motionshot/review'
 import { shortHash, type FilmWorkspace } from '../film-workspace.js'
 import { rememberVoice } from '../context.js'
+import { clearHealth, healthKey, healthOf, noteHealth } from '../health.js'
 import { done, fail, num, schema, stamp, str, text, tryRead, type ToolDefinition } from './shared.js'
 
 /** 配乐速度的合理范围:太慢一小节拖过整段,太快音符糊成一片 */
@@ -74,7 +75,16 @@ export const assetTools: ToolDefinition[] = [
       const askedProvider = typeof args.provider === 'string' ? args.provider.trim().toLowerCase() : ''
       const provider = askedProvider || meta.voiceProvider || registry.default
       const tts = selectTts(registry, provider)
-      if (!tts.available) return fail(`旁白不可用(${provider}):${tts.reason}(继续做默片)`)
+      if (!tts.available) return fail(`旁白不可用(${provider}):${tts.reason}(继续做默片)`, undefined, { code: 'provider_unavailable' })
+      // 健康表:这家上次已经确认用不了(额度耗尽、密钥失效),同批里后面的句子不必再发一次请求
+      const health = healthKey('tts', provider)
+      const sick = healthOf(ctx.workspace, health)
+      if (sick) {
+        return fail(`旁白供应商 ${provider} 已知不可用(${sick.code}):${sick.message}`, undefined, {
+          code: 'provider_unavailable',
+          retry_hint: '换一家:list_voices 看还有哪些入口可用。额度或配置恢复后这条记录会在第一次成功时自动清掉。',
+        })
+      }
       const speech = text(args, 'text')
       // 音色全片一致:换了供应商就不能沿用上一家的音色 ID
       const asked = typeof args.voice === 'string' ? args.voice.trim() : ''
@@ -83,7 +93,20 @@ export const assetTools: ToolDefinition[] = [
       const speed = typeof args.speed === 'number' ? args.speed : 1
       const askedLanguage = typeof args.language === 'string' ? args.language.trim().toLowerCase() : ''
       const language = askedLanguage || meta.voiceLanguage || sttLanguageOf(speech)
-      const out = await tts.synthesize({ text: speech, ...(voice ? { voice } : {}), speed })
+      let out: Awaited<ReturnType<typeof tts.synthesize>>
+      try {
+        out = await tts.synthesize({ text: speech, ...(voice ? { voice } : {}), speed })
+      } catch (error) {
+        const noted = noteHealth(ctx.workspace, health, error)
+        if (noted) {
+          return fail(`${noted.message}(已记进健康表:同批里后面的句子不必再试这家)`, undefined, {
+            code: noted.code,
+            retry_hint: '换一家供应商:list_voices 看还有哪些入口可用;继续做默片也可以。',
+          })
+        }
+        return fail(error, undefined, { code: isCapabilityError(error) ? error.code : 'tool_error', retry_hint: '偶发失败:可以原样重试一次。' })
+      }
+      clearHealth(ctx.workspace, health)
       // 供应商的默认音色也要落进片子:否则工作区默认音色一变,同一部片子的前后句就不是同一个声音了
       const spoken = out.voice ?? voice
       if (provider !== meta.voiceProvider || (spoken && spoken !== meta.voice) || (askedLanguage && askedLanguage !== meta.voiceLanguage)) {
@@ -273,7 +296,8 @@ export const assetTools: ToolDefinition[] = [
   },
   {
     name: 'make_sfx',
-    description: `做一个音效。kind:${SFX_KINDS.join(' / ')}(代码合成用);provider 不填默认代码合成,换外部来源时给 prompt(可用来源看 get_workspace 的 capabilities.audio.providers)。seed 换一个就是同一类的另一个声音。`,
+    description: `做一个音效。kind:${SFX_KINDS.map((kind) => `${kind} ${SFX_SECONDS[kind]}s`).join(' / ')}(代码合成用,后面是时长);provider 不填默认代码合成,换外部来源时给 prompt(可用来源看 get_workspace 的 capabilities.audio.providers)。seed 换一个就是同一类的另一个声音。
+选型:转场、章节切换、落版这类"要听见一声"的地方,用有起音和尾音的 riser / impact / thud / ding / whoosh;click / tick 只有几十毫秒,是个裸脉冲,适合界面细节点一下,拿它做转场听感就是突兀的"咔哒"。同一个音效不要原样复用三次以上:换 seed 做成两三种变体交替,或换别的 kind,否则听感机械。音效别和旁白起音放在同一刻,让路曲线会把配乐压到谷底,那一声会裸露出来(review_film 会报)。`,
     parameters: schema({
       kind: str('音效种类(代码合成用)', { enum: SFX_KINDS }),
       prompt: str('给外部来源的声音描述,如 "rain on a tin roof";代码合成忽略'),

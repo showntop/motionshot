@@ -1,16 +1,17 @@
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, dirname } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createAudioRegistry, createCapabilities, type AudioSource, type Capabilities } from '@motionshot/capabilities'
-import { FILM_FILE, addFilm, createWorkspace, libraryRoot, readFilmMeta, readPlan, readProject, readWorkspaceInfo, serializeFilm, writeFilm, writePlan, writeWorkspaceInfo, type FilmDoc } from '@motionshot/protocol'
+import { BRIEF_MAX, FILM_FILE, addFilm, createWorkspace, libraryRoot, readFilmMeta, readPlan, readProject, readWorkspaceInfo, serializeFilm, writeFilm, writePlan, writeWorkspaceInfo, type FilmDoc } from '@motionshot/protocol'
 import { defaultOut, filmKey } from '@motionshot/render'
 import { ffmpegPath } from '@motionshot/review'
 import { filmRecord, humanDecisions, libraryStore, openDatabase, openSqlite, workspaceRecord, type HumanDecisions } from '@motionshot/store'
 import { audioSources } from './audio.js'
 import { rememberVoice } from './context.js'
 import { FilmWorkspace } from './film-workspace.js'
+import { readMaterials, recordVideoRead, resetVideoReads, videoReadsUsed, writeMaterials, type MaterialItem, type MaterialKind } from './materials.js'
 import type { LLM } from './llm.js'
 import { LLMTimeoutError } from './llm.js'
 import { buildCommand, executeTool, qualityProfile, readOnlyToolNames, toolDefinitions, workspaceScopeTools } from './tools/index.js'
@@ -251,11 +252,138 @@ describe('约束可退化', () => {
   })
 })
 
+describe('局部改文件', () => {
+  const edit = (file: string, edits: unknown[], extra: Record<string, unknown> = {}) => run('edit_file', { file, edits, ...extra })
+
+  it('只换那几段:多段按顺序应用,回执给段数与替换次数', async () => {
+    await run('write_file', { file: 'shots/one.html', content: PAGE })
+    const result = await edit('shots/one.html', [
+      { old: 'duration: 4', new: 'duration: 6' },
+      { old: 'String(t)', new: 'String(t * 2)' },
+    ])
+    expect(result.result).toMatchObject({ ok: true, file: 'shots/one.html', edits: 2, replaced: 2 })
+    const text = readFileSync(join(dir, 'shots/one.html'), 'utf8')
+    expect(text).toContain('duration: 6')
+    expect(text).toContain('String(t * 2)')
+  })
+
+  it('old 找不到、出现多次、参数不合法:都说清原因,文件一个字节都不动', async () => {
+    await run('write_file', { file: 'shots/one.html', content: PAGE })
+    const missing = await edit('shots/one.html', [{ old: '文件里没有这句话', new: 'x' }])
+    expect(missing.result).toMatchObject({ ok: false, code: 'no_match' })
+    expect(String(missing.result.retry_hint)).toContain('一字不差')
+
+    await run('write_file', { file: 'notes.md', content: '镜头\n镜头\n' })
+    const twice = await edit('notes.md', [{ old: '镜头', new: '画面' }])
+    expect(twice.result).toMatchObject({ ok: false, code: 'ambiguous_match' })
+    expect(String(twice.result.error)).toContain('第 1、2 行')
+    expect(readFileSync(join(dir, 'notes.md'), 'utf8')).toBe('镜头\n镜头\n')
+
+    const all = await edit('notes.md', [{ old: '镜头', new: '画面', replaceAll: true }])
+    expect(all.result).toMatchObject({ ok: true, edits: 1, replaced: 2 })
+    expect(readFileSync(join(dir, 'notes.md'), 'utf8')).toBe('画面\n画面\n')
+
+    expect((await edit('notes.md', [])).result).toMatchObject({ ok: false, code: 'invalid_args' })
+    expect((await edit('notes.md', [{ old: '', new: 'x' }])).result).toMatchObject({ ok: false, code: 'invalid_args' })
+    expect((await edit('notes.md', [{ old: '画面' }])).result).toMatchObject({ ok: false, code: 'invalid_args' })
+    expect(readFileSync(join(dir, 'notes.md'), 'utf8')).toBe('画面\n画面\n')
+  })
+
+  it('任一段失败整体不写:文件停在改之前的样子', async () => {
+    await run('write_file', { file: 'shots/one.html', content: PAGE })
+    const failed = await edit('shots/one.html', [
+      { old: 'duration: 4', new: 'duration: 6' },
+      { old: '这句话文件里没有', new: 'x' },
+    ])
+    expect(failed.result).toMatchObject({ ok: false, code: 'no_match' })
+    expect(String(failed.result.error)).toContain('第 2 段')
+    expect(readFileSync(join(dir, 'shots/one.html'), 'utf8')).toBe(PAGE)
+  })
+
+  it('什么都不改不算成功:old 和 new 一样时说明白,文件没动', async () => {
+    await run('write_file', { file: 'notes.md', content: '镜头\n' })
+    const same = await edit('notes.md', [{ old: '镜头', new: '镜头' }])
+    expect(same.result).toMatchObject({ ok: false, code: 'no_change' })
+    expect(readFileSync(join(dir, 'notes.md'), 'utf8')).toBe('镜头\n')
+  })
+
+  it('只改已有的文件:没有的文件、剪辑单、隐藏路径、第三方库、写手白名单外一律拒绝', async () => {
+    const missing = await edit('shots/nope.html', [{ old: 'a', new: 'b' }])
+    expect(missing.result).toMatchObject({ ok: false, code: 'not_found' })
+    expect(String(missing.result.retry_hint)).toContain('write_file')
+
+    const cut = await edit(FILM_FILE, [{ old: 'a', new: 'b' }])
+    expect(cut.result.ok).toBe(false)
+    expect(String(cut.result.error)).toContain('put_film')
+
+    mkdirSync(join(dir, '.state'), { recursive: true })
+    writeFileSync(join(dir, '.state/checkpoints.json'), '{}')
+    const state = await edit('.state/checkpoints.json', [{ old: '{}', new: '{"x":1}' }])
+    expect(state.result.ok).toBe(false)
+    expect(String(state.result.error)).toContain('隐藏路径')
+
+    mkdirSync(join(dir, 'assets/lib/p5'), { recursive: true })
+    writeFileSync(join(dir, 'assets/lib/p5/p5.min.js'), 'x')
+    const lib = await edit('assets/lib/p5/p5.min.js', [{ old: 'x', new: 'y' }])
+    expect(lib.result.ok).toBe(false)
+    expect(String(lib.result.error)).toContain('use_lib')
+
+    await run('write_file', { file: 'shots/one.html', content: PAGE })
+    const denied = await executeTool('edit_file', { file: 'shots/one.html', edits: [{ old: 'duration: 4', new: 'duration: 6' }] }, { ...ctx(), writeGuard: () => '只能写自己分到的镜头页' })
+    expect(denied.result.ok).toBe(false)
+    expect(String(denied.result.error)).toContain('只能写自己分到的镜头页')
+    expect(readFileSync(join(dir, 'shots/one.html'), 'utf8')).toBe(PAGE)
+  })
+
+  it('改 assets/ 的文本素材:自制的可以改(要 credit),工具落的不能改', async () => {
+    await run('write_file', { file: 'assets/kit.js', content: 'window.K = 1;\n', credit: { source: '自制', license: '项目自有' } })
+    const noCredit = await edit('assets/kit.js', [{ old: 'window.K = 1', new: 'window.K = 2' }])
+    expect(noCredit.result.ok).toBe(false)
+    expect(String(noCredit.result.error)).toContain('credit')
+
+    const mine = await edit('assets/kit.js', [{ old: 'window.K = 1', new: 'window.K = 2' }], { credit: { source: '自制', license: '项目自有' } })
+    expect(mine.result).toMatchObject({ ok: true, replaced: 1 })
+    expect(readFileSync(join(dir, 'assets/kit.js'), 'utf8')).toContain('window.K = 2')
+    expect(workspace.credits()).toHaveLength(1)
+
+    mkdirSync(join(dir, 'assets'), { recursive: true })
+    writeFileSync(join(dir, 'assets/note.txt'), 'tool')
+    const tool = await edit('assets/note.txt', [{ old: 'tool', new: 'mine' }], { credit: { source: '自制', license: '项目自有' } })
+    expect(tool.result.ok).toBe(false)
+    expect(String(tool.result.error)).toContain('不能改')
+    expect(readFileSync(join(dir, 'assets/note.txt'), 'utf8')).toBe('tool')
+  })
+
+  it('改坏页面不回退:能不能画出画面由渲染器说了算,改完的内容留在文件里', async () => {
+    await run('write_file', { file: 'shots/one.html', content: PAGE })
+    await run('put_film', { film: film() })
+    const broken = await edit('shots/one.html', [{ old: 'window.film', new: 'window.nothing' }])
+    expect(broken.result.ok).toBe(true)
+    expect(readFileSync(join(dir, 'shots/one.html'), 'utf8')).toContain('window.nothing')
+  })
+
+  it('改完就把不可复现的写法报出来(不拦写入)', async () => {
+    await run('write_file', { file: 'shots/one.html', content: PAGE })
+    const risky = await edit('shots/one.html', [{ old: 'document.title = String(t)', new: 'document.title = String(t) + Math.random()' }])
+    expect(risky.result.ok).toBe(true)
+    expect(risky.result.frameIssues).toEqual([expect.objectContaining({ why: expect.stringContaining('Math.random') })])
+  })
+})
+
 describe('片子文件', () => {
-  it('写页面、读片子;大写路径被拒绝', async () => {
+  it('写页面、读片子;不能用的大小写与中文路径自动规范化并告知', async () => {
     expect((await run('write_file', { file: 'shots/one.html', content: PAGE })).result.ok).toBe(true)
     expect(existsSync(join(dir, 'shots/one.html'))).toBe(true)
-    expect((await run('write_file', { file: 'shots/One.HTML', content: PAGE })).result.ok).toBe(false)
+    // 大写与中文不硬拒:改成能用的名字落盘,回执里说清改成了什么
+    const upper = await run('write_file', { file: 'Shots/Two.HTML', content: PAGE })
+    expect(upper.result.ok).toBe(true)
+    expect(upper.result.renamedTo).toBe('shots/two.html')
+    expect(String(upper.result.note)).toContain('shots/two.html')
+    expect(existsSync(join(dir, 'shots/two.html'))).toBe(true)
+    const cjk = await run('write_file', { file: 'shots/镜头三.html', content: PAGE })
+    expect(cjk.result.ok).toBe(true)
+    expect(cjk.result.renamedTo).toMatch(/^shots\/[a-z0-9-]+\.html$/)
+    expect(existsSync(join(dir, cjk.result.renamedTo as string))).toBe(true)
     const state = await run('get_workspace')
     expect(state.result.files).toContain('shots/one.html')
     // 一键重建命令给出仓库与片子的绝对路径,build.sh 照抄即可(不依赖仓库目录叫什么)
@@ -272,12 +400,12 @@ describe('片子文件', () => {
     const base = mkdtempSync(join(tmpdir(), 'motionshot-agent-root-'))
     const root = libraryRoot(base)
     try {
-      createWorkspace(root, 'brand', { title: '品牌', description: '一个工作区', intent: '发布前预热', goals: ['拉新'], audience: '老用户', platform: '竖屏 9:16', style: '暗色科技' })
+      createWorkspace(root, 'brand', { title: '品牌', description: '一个工作区', intent: '发布前预热', goals: ['拉新'], audience: '老用户', platform: '竖屏 9:16' })
       const film = addFilm(root, 'brand', 'intro', { brief: '做一支 20 秒预告' })
       const inFilm = filmOf(film.dir).workspace
       const result = await executeTool('get_workspace', {}, { workspace: inFilm, capabilities, references: { lemoLib: null, filmDir: film.dir } })
       expect(result.result.workspace).toMatchObject({
-        name: 'brand', title: '品牌', intent: '发布前预热', goals: ['拉新'], audience: '老用户', platform: '竖屏 9:16', style: '暗色科技',
+        name: 'brand', title: '品牌', intent: '发布前预热', goals: ['拉新'], audience: '老用户', platform: '竖屏 9:16',
       })
       expect(result.result.self).toMatchObject({ name: 'intro', brief: '做一支 20 秒预告', voice: null, variantOf: null })
     } finally {
@@ -392,6 +520,37 @@ describe('片子文件', () => {
     expect((loud.result.ducked as Array<{ depth: number }>)[0]!.depth).toBe(0.02)
   })
 
+  it('mix_audio:片段上有静态 volume 时照常让路,静态值作为基准保留(渲染器把两者相乘)', async () => {
+    const tone = (name: string, seconds: number, db: number): void => {
+      execFileSync(ffmpegPath(), ['-v', 'error', '-y', '-f', 'lavfi', '-i', `sine=frequency=440:duration=${seconds}`, '-af', `volume=${db}dB`, join(dir, 'assets', name)])
+    }
+    await run('write_file', { file: 'shots/one.html', content: PAGE })
+    mkdirSync(join(dir, 'assets'), { recursive: true })
+    tone('vo.wav', 3, -20)
+    tone('music.wav', 10, -12)
+    const withStatic: FilmDoc = {
+      ...film(4),
+      tracks: [
+        film(4).tracks[0]!,
+        { id: 'voice', clips: [{ id: 'vo-one', kind: 'audio', src: 'assets/vo.wav', at: 0.5, start: 0, end: 3, shot: 'one', overrides: [], extra: {} }] },
+        { id: 'sound', clips: [{ id: 'music', kind: 'audio', src: 'assets/music.wav', at: 0, start: 0, end: 10, volume: 0.5, overrides: [], extra: {} }] },
+      ],
+    }
+    expect((await run('put_film', { film: withStatic })).result.ok).toBe(true)
+    const mixed = await run('mix_audio')
+    expect(mixed.result.ok, JSON.stringify(mixed.result)).toBe(true)
+    // 不再跳过:agent 不用先删掉自己加的 volume 再跑一轮
+    expect(mixed.result.skipped).toEqual([])
+    const ducked = mixed.result.ducked as Array<{ clip: string; depth: number; baseVolume?: number; voiceOverMusicDb: number }>
+    expect(ducked).toHaveLength(1)
+    expect(ducked[0]!.baseVolume).toBe(0.5)
+    // 压低量按「静态 volume 之上再压」算:量电平时已计入 0.5,所以 gap 比没有静态 volume 时大 6 dB
+    expect(ducked[0]!.voiceOverMusicDb).toBeCloseTo(-2, 0)
+    const clip = readProject(dir).project.film.tracks.flatMap((track) => track.clips).find((item) => item.id === 'music')!
+    expect(clip.volume).toBe(0.5)
+    expect(clip.overrides[0]!.volume!.some(([, gain]) => Math.abs(gain - ducked[0]!.depth) < 0.001)).toBe(true)
+  })
+
   it('check_plan:时长相加、旁白按语速够不够说、30 分钟上限与 5 分钟拆段提示', async () => {
     const plan = await run('check_plan', {
       target: 30,
@@ -465,6 +624,55 @@ describe('片子文件', () => {
     expect(String(onBeat.result.note)).toContain('没法核对速度')
     expect(onBeat.result.audio).toBeUndefined()
     expect((await run('check_cues', { beats: [] })).result.ok).toBe(false)
+  })
+
+  it('check_cues:拍点与速度缺省从 timeline.js 读,不用手抄', async () => {
+    await run('write_file', { file: 'shots/one.html', content: PAGE })
+    await run('write_file', { file: 'shots/two.html', content: PAGE })
+    const two: FilmDoc = {
+      ...film(4),
+      tracks: [
+        {
+          clips: [
+            { id: 'shot-one', kind: 'page', src: 'shots/one.html', at: 0, start: 0, end: 4, shot: 'one', overrides: [], extra: {} },
+            { id: 'shot-two', kind: 'page', src: 'shots/two.html', at: 4, start: 0, end: 4, shot: 'two', overrides: [], extra: {} },
+          ],
+        },
+        { id: 'sound', clips: [] },
+      ],
+    }
+    expect((await run('put_film', { film: two })).result.ok).toBe(true)
+    // 没有 timeline.js、也没给 beats:说清缺什么
+    expect((await run('check_cues', {})).result.ok).toBe(false)
+    await run('write_file', { file: 'timeline.js', content: 'window.TIMELINE = { bpm: 120, beats: [0, 4, 8] };' })
+    const cues = await run('check_cues', {})
+    expect(cues.result.ok).toBe(true)
+    expect(cues.result.beatsFrom).toBe('timeline.js')
+    expect(cues.result).toMatchObject({ offCues: 0, passes: true })
+    // 时间线声明散板:不用传 free 也跳过比对
+    await run('write_file', { file: 'timeline.js', content: 'window.TIMELINE = { free: true };' })
+    expect((await run('check_cues', {})).result).toMatchObject({ skipped: true, free: true })
+  })
+
+  it('画面密度:同一页面上首尾相接的时间窗算一个镜头(一镜到底)', async () => {
+    await run('write_file', { file: 'shots/one.html', content: PAGE.replace('duration: 4', 'duration: 40') })
+    const oneTake: FilmDoc = {
+      ...film(4),
+      tracks: [
+        {
+          clips: [
+            { id: 'w1', kind: 'page', src: 'shots/one.html', at: 0, start: 0, end: 10, shot: 'one', overrides: [], extra: {} },
+            { id: 'w2', kind: 'page', src: 'shots/one.html', at: 10, start: 10, end: 20, shot: 'two', overrides: [], extra: {} },
+            { id: 'w3', kind: 'page', src: 'shots/one.html', at: 20, start: 20, end: 30, shot: 'three', overrides: [], extra: {} },
+          ],
+        },
+        { id: 'sound', clips: [] },
+      ],
+    }
+    expect((await run('put_film', { film: oneTake })).result.ok).toBe(true)
+    const report = await run('check_film', { aspect: 'density', detail: true })
+    expect(report.result).toMatchObject({ shotCount: 1, filmSeconds: 30, longestShotSeconds: 30 })
+    expect((report.result.shots as Array<{ id: string }>).map((row) => row.id)).toEqual(['w1'])
   })
 
   it('check_cues:按配乐的生成记录核对速度,和声明的拍点对不上就报出来;自由速度声明后跳过', async () => {
@@ -678,10 +886,10 @@ describe('片子文件', () => {
       const picture = { id: 'shots', clips: [{ id: 'shot-one', kind: 'page' as const, src: 'shots/one.html', at: 0, start: 0, end: 4, shot: 'one', overrides: [], extra: {} }] }
       const voiceAt = (at: number) => ({ id: 'voice', clips: [{ id: 'vo-one', kind: 'audio' as const, src: 'assets/vo.mp3', at, start: 0, end: 2, shot: 'one', overrides: [], extra: {} }] })
       expect((await inFilm('put_film', { film: { ...film(4), tracks: [picture, voiceAt(0)] } })).result.ok).toBe(true)
-      // 还没有锚点表
+      // 锚点表还是建片时那份空表:没跑过 voice_cues
       const before = await inFilm('check_film', { aspect: 'sync' })
       expect(before.result.passes).toBe(false)
-      expect(before.result.problems).toEqual([expect.stringContaining('还没有锚点表')])
+      expect(before.result.problems).toEqual([expect.stringContaining('还是空的')])
       // 生成锚点表之后:对齐、页面也读了锚点表
       expect((await inFilm('voice_cues')).result.ok).toBe(true)
       const aligned = await inFilm('check_film', { aspect: 'sync' })
@@ -757,7 +965,9 @@ describe('片子文件', () => {
       const url = String(input)
       if (url.startsWith('https://fonts.googleapis.com/css2')) {
         expect(url).toContain('family=Noto+Sans+SC:wght@400;700')
-        expect(url).toContain(encodeURIComponent('片头片尾'))
+        // 查询串里去重:重复的字不再占长度
+        expect(url).toContain(encodeURIComponent('片头尾'))
+        expect(url).not.toContain(encodeURIComponent('片头片尾'))
         return new Response(css, { status: 200 })
       }
       return new Response(new Uint8Array([1, 2, 3, 4]), { status: 200 })
@@ -780,6 +990,67 @@ describe('片子文件', () => {
       // 子集落盘:check_film(aspect=fonts) 靠它核对(去重后的字)
       const recorded = JSON.parse(readFileSync(join(dir, '.state/fonts.json'), 'utf8')) as Record<string, { subset: string | null }>
       expect(recorded['Noto Sans SC']?.subset).toBe([...new Set('片头片尾')].join(''))
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('use_font:整段旁白贴进 text 也能装下——去重之后还超长就分片,每片带 unicode-range', async () => {
+    // 800 个不重复的汉字:去重后查询串约 7200 字节,超过单次上限,必须分片
+    const many = Array.from({ length: 800 }, (_, index) => String.fromCodePoint(0x4e00 + index)).join('')
+    const requests: string[] = []
+    vi.stubGlobal('fetch', vi.fn(async (input: string | URL) => {
+      const url = String(input)
+      if (url.startsWith('https://fonts.googleapis.com/css2')) {
+        requests.push(url)
+        const id = requests.length
+        return new Response(`@font-face{font-family:'Noto Sans SC';font-style:normal;font-weight:700;src:url(https://fonts.gstatic.com/part${id}.woff2) format('woff2')}`, { status: 200 })
+      }
+      return new Response(new Uint8Array([1, 2, 3]), { status: 200 })
+    }))
+    try {
+      const result = await run('use_font', { family: 'Noto Sans SC', weights: [700], text: `${many}${many}` })
+      expect(result.result.ok, JSON.stringify(result.result)).toBe(true)
+      // 重复的整段不占长度:800 个字而不是 1600 个
+      expect(result.result.subset).toBe(800)
+      expect(requests.length).toBeGreaterThan(1)
+      expect(result.result.parts).toBe(requests.length)
+      for (const request of requests) expect(request.length).toBeLessThanOrEqual(6_400)
+      // 每片一个 @font-face,各自管一段码点;少了 unicode-range 后面的片会盖掉前面的
+      const sheet = readFileSync(join(dir, 'assets/fonts/fonts.css'), 'utf8')
+      const faces = sheet.match(/@font-face/g) ?? []
+      expect(faces.length).toBe(requests.length)
+      expect(sheet.match(/unicode-range:U\+[0-9A-F]/g)?.length).toBe(requests.length)
+      expect(result.result.files).toHaveLength(requests.length)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('use_font:整套中文字体的 unicode-range 原样留着,不然同字重的几十个块互相覆盖', async () => {
+    const css = `@font-face{font-family:'Noto Sans SC';font-style:normal;font-weight:700;src:url(https://fonts.gstatic.com/a.woff2) format('woff2');unicode-range:U+4E00-4E5F}
+@font-face{font-family:'Noto Sans SC';font-style:normal;font-weight:700;src:url(https://fonts.gstatic.com/b.woff2) format('woff2');unicode-range:U+4E60-4E9F}`
+    vi.stubGlobal('fetch', vi.fn(async (input: string | URL) => (String(input).startsWith('https://fonts.googleapis.com') ? new Response(css, { status: 200 }) : new Response(new Uint8Array([1]), { status: 200 }))))
+    try {
+      expect((await run('use_font', { family: 'Noto Sans SC', weights: [700] })).result.ok).toBe(true)
+      const sheet = readFileSync(join(dir, 'assets/fonts/fonts.css'), 'utf8')
+      expect(sheet).toContain('unicode-range:U+4E00-4E5F')
+      expect(sheet).toContain('unicode-range:U+4E60-4E9F')
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('use_font:被 400 拒绝时说清是字重还是 text 太长,不再只说「没有这款字体」', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('bad', { status: 400 })))
+    try {
+      const rejected = await run('use_font', { family: 'Noto Sans SC', weights: [700], text: '片头片尾' })
+      expect(rejected.result.ok).toBe(false)
+      const error = String(rejected.result.error)
+      expect(error).not.toContain('没有这款字体')
+      expect(error).toContain('Noto Sans SC')
+      expect(error).toContain('700')
+      expect(error).toContain('text')
     } finally {
       vi.unstubAllGlobals()
     }
@@ -885,14 +1156,14 @@ describe('片子文件', () => {
     }
   })
 
-  it('事实台账:记事实卡、读台账、按 id 改条目,没来源的照实记成未核实', async () => {
+  it('事实台账:只追加;更正用 supersedes 新增一条,旧记录留着但默认不返回', async () => {
     // 空台账:如实说明
     const empty = await run('read_research')
     expect(empty.result).toMatchObject({ total: 0, entries: [] })
     expect(empty.result.note).toContain('台账是空的')
 
     const first = await run('add_research', { claim: '某模型把推理成本降到 1.2 美元一次', source: 'https://example.com/a', publishedAt: '2026-12-01' })
-    expect(first.result).toMatchObject({ id: 'r1', status: 'sourced', total: 1, updated: false })
+    expect(first.result).toMatchObject({ id: 'r1', status: 'sourced', total: 1 })
 
     // 没来源:照实记,不许编
     const second = await run('add_research', { claim: '上线三个月日活超过 2000 万' })
@@ -918,15 +1189,20 @@ describe('片子文件', () => {
     expect(missing.result).toMatchObject({ matched: 0 })
     expect(missing.result.note).toContain('没有匹配')
 
-    // 按 id 改:没给的字段保持原样,来源还在
-    const fixed = await run('add_research', { id: 'r2', claim: '上线三个月日活超过 3000 万', source: 'https://example.com/c', publishedAt: '2026-12-05' })
-    expect(fixed.result).toMatchObject({ id: 'r2', status: 'sourced', total: 3, updated: true })
+    // 更正:新增一条并指明更正哪一条;旧条目留着,读的时候默认不返回
+    const fixed = await run('add_research', { claim: '上线三个月日活超过 3000 万', source: 'https://example.com/c', publishedAt: '2026-12-05', supersedes: 'r2' })
+    expect(fixed.result).toMatchObject({ id: 'r4', status: 'sourced', total: 4, supersedes: 'r2' })
+    expect(fixed.result.note).toContain('r2')
     const after = await run('read_research', { query: '日活' })
+    expect(after.result).toMatchObject({ total: 3, matched: 1, unsourced: 0, superseded: 1 })
     expect((after.result.entries as Array<{ claim: string; source?: string }>)[0]).toMatchObject({ claim: '上线三个月日活超过 3000 万', source: 'https://example.com/c' })
-    expect(after.result.unsourced).toBe(0)
+    // 旧记录查得到
+    const withOld = await run('read_research', { query: '日活', includeSuperseded: true })
+    expect(withOld.result).toMatchObject({ total: 4, matched: 2 })
 
-    // 改不存在的 id:说清楚
-    expect((await run('add_research', { id: 'r9', claim: 'x' })).result.ok).toBe(false)
+    // 同一条不能被更正两次;不存在的 id 说清楚
+    expect((await run('add_research', { claim: '再改一次', supersedes: 'r2' })).result.ok).toBe(false)
+    expect((await run('add_research', { claim: 'x', supersedes: 'r9' })).result.ok).toBe(false)
   })
 
   it('check_facts:稿子里的数字与日期在台账里找不到时列出来,制作数字不算事实', async () => {
@@ -1035,14 +1311,24 @@ describe('片子文件', () => {
     }
   })
 
-  it('写坏片子的页面被回退', async () => {
+  it('写坏片子的页面不回退:内容留在文件里,渲染器会报出确切原因', async () => {
     await run('write_file', { file: 'shots/one.html', content: PAGE })
     expect((await run('put_film', { film: film() })).result.ok).toBe(true)
     const broken = await run('write_file', { file: 'shots/one.html', content: '<html><body>没有 window.film</body></html>' })
-    expect(broken.result.ok).toBe(false)
-    // 回退到写入前的合规版本
-    expect(readFileSync(join(dir, 'shots/one.html'), 'utf8')).toBe(PAGE)
-    expect(broken.result.issues).toEqual([expect.objectContaining({ message: expect.stringContaining('没有暴露 window.film') })])
+    expect(broken.result.ok).toBe(true)
+    expect(readFileSync(join(dir, 'shots/one.html'), 'utf8')).toContain('没有 window.film')
+  })
+
+  it('写页面时提醒引用的本地文件还不存在;锚点表永远在,不会被提醒', async () => {
+    const page = PAGE.replace('<body>', '<body><script src="../common.js"></script><script src="../voice.js"></script>')
+    const written = await run('write_file', { file: 'shots/one.html', content: page })
+    expect(written.result.ok).toBe(true)
+    expect(written.result.missingRefs).toEqual(['common.js'])
+    expect(String(written.result.note)).toContain('common.js')
+    // 共享脚本写出来之后就不再提醒
+    await run('write_file', { file: 'common.js', content: 'window.C = 1' })
+    const again = await run('write_file', { file: 'shots/one.html', content: page })
+    expect(again.result.missingRefs).toBeUndefined()
   })
 
   it('工具清单里的每个工具都能被找到', () => {
@@ -1051,80 +1337,238 @@ describe('片子文件', () => {
     expect(new Set(names).size).toBe(names.length)
   })
 
+  it('写与改各有一个入口:write_file 的说明指向 edit_file,改之前先读', () => {
+    const description = (name: string): string => String(toolDefinitions.find((tool) => tool.function.name === name)?.function.description)
+    // 模型按各自的说明挑工具:write_file 不提 edit_file,它就还是那个默认选项
+    expect(description('write_file')).toContain('edit_file')
+    expect(description('edit_file')).toContain('read_file')
+  })
+
   it('只读名单:读文件、查清单、算一算在里面;会写片子的一个都不在', () => {
     const readOnly = readOnlyToolNames()
     for (const name of ['get_workspace', 'read_file', 'list_files', 'list_references', 'read_reference', 'read_video', 'read_research', 'check_facts', 'read_memory', 'recall', 'check_plan', 'check_film', 'check_subtitles', 'check_cues', 'list_voices', 'find_audio']) {
       expect(readOnly.has(name), name).toBe(true)
     }
     // 落盘、生成、渲染、合成、申请门禁:重发同一个调用有副作用,必须按次数熔断
-    for (const name of ['write_file', 'delete_file', 'put_film', 'patch_film', 'generate_voice', 'voice_cues', 'get_media', 'make_music', 'make_sfx', 'use_audio', 'use_lib', 'use_font', 'mix_audio', 'render_stills', 'render_film', 'review_film', 'make_poster', 'export_subtitles', 'add_memory', 'add_research', 'log_decision', 'request_approval']) {
+    for (const name of ['write_file', 'edit_file', 'delete_file', 'put_film', 'patch_film', 'generate_voice', 'voice_cues', 'get_media', 'make_music', 'make_sfx', 'use_audio', 'use_lib', 'use_font', 'mix_audio', 'render_stills', 'render_film', 'review_film', 'make_poster', 'export_subtitles', 'add_memory', 'add_research', 'log_decision', 'request_approval']) {
       expect(readOnly.has(name), name).toBe(false)
     }
   })
 })
 
-describe('参考视频', () => {
-  it('按时刻把参考视频的帧贴回来，一轮超过 6 次就拒绝', async () => {
-    const folder = join(dir, '.state/reference')
-    mkdirSync(folder, { recursive: true })
-    const file = join(folder, 'source.mp4')
+describe('用户附件', () => {
+  /** 登记一个附件:文件落进 assets/(content 传 null 表示文件已经在那儿了),清单里记一条(用途缺省未定) */
+  function attach(file: string, kind: MaterialKind, extra: Partial<MaterialItem> = {}, content: string | null = 'x'): MaterialItem {
+    const abs = join(dir, file)
+    mkdirSync(dirname(abs), { recursive: true })
+    if (content !== null) writeFileSync(abs, content)
+    const item: MaterialItem = { file, sha256: `sha-${file}`, name: file.split('/').pop()!, kind, usage: 'undecided', decidedBy: null, reason: null, at: new Date().toISOString(), ...extra }
+    writeMaterials(workspace, { items: [...readMaterials(workspace).items, item] })
+    return item
+  }
+
+  it('按时刻把视频附件的帧贴回来，一轮超过 6 次就拒绝', async () => {
+    mkdirSync(join(dir, 'assets'), { recursive: true })
+    const file = join(dir, 'assets/spot.mp4')
     execFileSync(ffmpegPath(), ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'color=c=red:s=64x36:d=1', '-t', '1', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', file], { stdio: 'ignore' })
+    attach('assets/spot.mp4', 'video', { duration: 1 }, null)
+    resetVideoReads(workspace)
     const seen = await run('read_video', { ts: [0.2] })
     expect(seen.result.ok, JSON.stringify(seen.result)).toBe(true)
     expect(seen.images).toHaveLength(1)
     expect(existsSync(seen.images[0]!)).toBe(true)
-    writeFileSync(join(dir, '.state/reference/reads.json'), JSON.stringify({ count: 6 }))
+    expect(videoReadsUsed(workspace)).toBe(1)
+    // 指定 file 也认;清单里没有的路径说清楚
+    expect((await run('read_video', { ts: [0.2], file: 'assets/spot.mp4' })).result.ok).toBe(true)
+    expect((await run('read_video', { ts: [0.2], file: 'assets/nope.mp4' })).result.ok).toBe(false)
+    for (let i = videoReadsUsed(workspace); i < 6; i += 1) recordVideoRead(workspace)
     const blocked = await run('read_video', { ts: [0.2] })
     expect(blocked.result.ok).toBe(false)
     expect(String(blocked.result.error)).toContain('6')
   })
 
   it('视频损坏取帧失败时，不白扣 read_video 次数', async () => {
-    const folder = join(dir, '.state/reference')
-    mkdirSync(folder, { recursive: true })
-    writeFileSync(join(folder, 'source.mp4'), 'not-a-video')
+    attach('assets/broken.mp4', 'video')
+    resetVideoReads(workspace)
     const failed = await run('read_video', { ts: [0.2] })
     expect(failed.result.ok).toBe(false)
-    expect(existsSync(join(folder, 'reads.json'))).toBe(false)
+    expect(videoReadsUsed(workspace)).toBe(0)
   })
-})
 
-describe('参考视频说明', () => {
-  it('没有参考视频时让模型去看消息里的图片', async () => {
+  it('没有视频附件时让模型去看消息里的图片', async () => {
     const result = await run('read_video', { ts: [0.5] })
     expect(result.result.ok).toBe(false)
     expect(String(result.result.error)).toContain('图片')
   })
 
-  it('参考文件不能读成文本，也不能放进剪辑单', async () => {
-    mkdirSync(join(dir, '.state/reference'), { recursive: true })
-    writeFileSync(join(dir, '.state/reference/source.mp4'), 'not-a-video')
-    const read = await run('read_file', { file: '.state/reference/source.mp4' })
+  it('附件只能引用：读不成文本，也改写不了', async () => {
+    attach('assets/spot.mp4', 'video')
+    attach('assets/shot.png', 'image')
+    const read = await run('read_file', { file: 'assets/spot.mp4' })
     expect(read.result.ok).toBe(false)
     expect(String(read.result.error)).toContain('read_video')
-    await run('write_file', { file: 'shots/one.html', content: PAGE })
+    expect(String((await run('read_file', { file: 'assets/shot.png' })).result.error)).toContain('缩图')
+    const written = await run('write_file', { file: 'assets/shot.png', content: 'x', credit: { source: '自制', license: '自制' } })
+    expect(written.result.ok).toBe(false)
+    expect(String(written.result.error)).toContain('用户附件')
+    // 路径绕一下也不行
+    const around = await run('write_file', { file: 'shots/../assets/shot.png', content: 'x', credit: { source: '自制', license: '自制' } })
+    expect(around.result.ok).toBe(false)
+  })
+
+  it('定成参考的附件进不了剪辑单；改成素材后可以', async () => {
+    attach('assets/spot.mp4', 'video', { usage: 'reference', decidedBy: 'model', reason: '第三方成片，只学节奏' })
     const cut = await run('put_film', {
       film: {
         ...film(),
-        tracks: [{ clips: [{ id: 'stolen', kind: 'video', src: '.state/reference/source.mp4#t=0,1', at: 0, start: 0, end: 1, overrides: [], extra: {} }] }],
+        tracks: [{ clips: [{ id: 'stolen', kind: 'video', src: 'assets/spot.mp4#t=0,1', at: 0, start: 0, end: 1, overrides: [], extra: {} }] }],
       },
     })
     expect(cut.result.ok).toBe(false)
     expect(JSON.stringify(cut.result)).toContain('参考')
+    // 路径绕一下、写成 ../ 也照样拦
+    const around = await run('put_film', {
+      film: {
+        ...film(),
+        tracks: [{ clips: [{ id: 'stolen', kind: 'video', src: './assets/../assets/spot.mp4', at: 0, start: 0, end: 1, overrides: [], extra: {} }] }],
+      },
+    })
+    expect(around.result.ok).toBe(false)
+
+    const decided = await run('set_material_usage', { file: 'assets/spot.mp4', usage: 'material' })
+    expect(decided.result).toMatchObject({ ok: true, usage: 'material', decidedBy: 'model' })
+    const allowed = await run('put_film', {
+      film: {
+        ...film(),
+        tracks: [{ clips: [{ id: 'used', kind: 'video', src: 'assets/spot.mp4', at: 0, start: 0, end: 1, overrides: [], extra: {} }] }],
+      },
+    })
+    expect(allowed.result.ok, JSON.stringify(allowed.result)).toBe(true)
+  })
+
+  it('list_materials 报出每个附件的用途与入片情况；set_material_usage 定用途', async () => {
+    attach('assets/shot.png', 'image', { width: 800, height: 600 })
+    const listed = await run('list_materials')
+    expect(listed.result).toMatchObject({ total: 1 })
+    expect((listed.result.items as Array<Record<string, unknown>>)[0]).toMatchObject({ file: 'assets/shot.png', kind: 'image', width: 800, height: 600, usage: 'undecided', used: false })
+    expect(String(listed.result.note)).toContain('set_material_usage')
+
+    // 定成参考必须写原因;清单里没有的路径说清楚
+    expect((await run('set_material_usage', { file: 'assets/shot.png', usage: 'reference' })).result.ok).toBe(false)
+    expect((await run('set_material_usage', { file: 'assets/nope.png', usage: 'material' })).result.ok).toBe(false)
+    const reference = await run('set_material_usage', { file: 'assets/shot.png', usage: 'reference', reason: '只是配色参考', decidedBy: 'user' })
+    expect(reference.result).toMatchObject({ ok: true, usage: 'reference', decidedBy: 'user', reason: '只是配色参考' })
+    expect((await run('list_materials')).result.warnings).toBeUndefined()
+  })
+
+  it('check_film(aspect=materials) 报出用途与入片情况;write_credits 把没进片的附件单列一节', async () => {
+    // 没有附件:说清没有可核对的
+    expect((await run('check_film', { aspect: 'materials' })).result).toMatchObject({ skipped: true, passes: null })
+
+    attach('assets/shot.png', 'image')
+    const undecided = await run('check_film', { aspect: 'materials' })
+    expect(undecided.result).toMatchObject({ passes: true, total: 1, errors: 0, warnings: 1 })
+    expect((undecided.result.problems as string[])[0]).toContain('还没定用途')
+
+    // 定成参考又被页面引用:error,整片渲染会被拦
+    await run('set_material_usage', { file: 'assets/shot.png', usage: 'reference', reason: '只学配色' })
+    await run('write_file', { file: 'shots/one.html', content: `${PAGE}\n<img src="../assets/shot.png">` })
+    const blocked = await run('check_film', { aspect: 'materials' })
+    expect(blocked.result).toMatchObject({ passes: false, errors: 1 })
+
+    // credits.md 由登记生成:没进片的附件单列一节;手写被拒
+    const credits = await run('write_credits')
+    expect(credits.result).toMatchObject({ ok: true, file: 'credits.md', unused: 1 })
+    const text = readFileSync(join(dir, 'credits.md'), 'utf8')
+    expect(text).toContain('## 未入片的附件')
+    expect(text).toContain('assets/shot.png')
+    expect(text).toContain('只学配色')
+    expect((await run('write_file', { file: 'credits.md', content: 'x' })).result.ok).toBe(false)
   })
 })
 
 describe('剪辑单与门禁', () => {
-  it('合规剪辑单写入;不合规的回退并给出 issues', async () => {
+  it('合规剪辑单写入;结构不合规的回退并给出 issues,页面时长超出只提醒', async () => {
     await run('write_file', { file: 'shots/one.html', content: PAGE })
     const good = await run('put_film', { film: film() })
     expect(good.result.ok, JSON.stringify(good.result)).toBe(true)
+    // 片段用到 9 秒、页面声明 4 秒:只提醒,剪辑单照样落盘——页面时长是读字面量得来的,渲染器才是真值
+    const long = await run('put_film', { film: film(9) })
+    expect(long.result.ok).toBe(true)
+    expect(long.result.warnings).toEqual([expect.objectContaining({ message: expect.stringContaining('超过页面时长') })])
+    expect(readProject(dir).project.film.tracks[0]!.clips[0]!.end).toBe(9)
+    // 结构不对才回退:片段引用的文件不存在
+    const missing = await run('put_film', { film: { ...film(), tracks: [{ clips: [{ id: 'shot-one', kind: 'page', src: 'shots/nope.html', at: 0, start: 0, end: 4, shot: 'one' }] }] } })
+    expect(missing.result.ok).toBe(false)
+    expect(missing.result.issues).toEqual([expect.objectContaining({ message: expect.stringContaining('找不到文件') })])
+    expect(readProject(dir).project.film.tracks[0]!.clips[0]!.end).toBe(9)
+  })
+
+  it('数值写成字符串也认:模型写 "start":"0"、"end":"6.452" 时按数字收,不再报「给它写上 start 和 end」', async () => {
+    await run('write_file', { file: 'shots/one.html', content: PAGE })
+    const written = await run('put_film', {
+      film: {
+        ...film(),
+        width: '1280',
+        height: '720',
+        tracks: [{ clips: [{ id: 'shot-one', kind: 'page', src: 'shots/one.html', at: '0', start: '0', end: '4', shot: 'one' }] }],
+      },
+    })
+    expect(written.result.ok, JSON.stringify(written.result)).toBe(true)
+    // 起止是模型自己写的:工具不该再"补全"一遍
+    expect(written.result.filled).toBeUndefined()
+    const clip = readProject(dir).project.film.tracks[0]!.clips[0]!
+    expect(clip.at).toBe(0)
+    expect(clip.start).toBe(0)
+    expect(clip.end).toBe(4)
+  })
+
+  it('数值不是数字时说清收到的是什么:不静默丢掉,也不让它去写已经写过的字段', async () => {
+    await run('write_file', { file: 'shots/one.html', content: PAGE })
     const bad = await run('put_film', {
-      film: film(9),
+      film: { ...film(), tracks: [{ clips: [{ id: 'shot-one', kind: 'page', src: 'shots/one.html', at: 0, start: 0, end: '六秒', shot: 'one' }] }] },
     })
     expect(bad.result.ok).toBe(false)
-    expect(bad.result.issues).toEqual([expect.objectContaining({ message: expect.stringContaining('超过页面时长') })])
-    expect(readProject(dir).project.film.tracks[0]!.clips[0]!.end).toBe(4)
+    expect(bad.result.code).toBe('invalid_args')
+    expect(String(bad.result.error)).toContain('end')
+    expect(String(bad.result.error)).toContain('六秒')
+    expect(String(bad.result.retry_hint)).toBeTruthy()
+  })
+
+  it('轨道形状不对时给结构化参数错误,不是一句没头没尾的 TypeError', async () => {
+    await run('write_file', { file: 'shots/one.html', content: PAGE })
+    const clips = await run('put_film', { film: { ...film(), tracks: [{ id: 'sound', clips: '' }] } })
+    expect(clips.result.ok).toBe(false)
+    expect(clips.result.code).toBe('invalid_args')
+    expect(String(clips.result.error)).toContain('clips')
+    expect(String(clips.result.error)).not.toContain('is not a function')
+
+    const track = await run('put_film', { film: { ...film(), tracks: ['video'] } })
+    expect(track.result.code).toBe('invalid_args')
+
+    const clip = await run('put_film', { film: { ...film(), tracks: [{ clips: ['shot-one'] }] } })
+    expect(clip.result.code).toBe('invalid_args')
+    expect(String(clip.result.error)).toContain('要是一个对象')
+    expect(String(clip.result.error)).toContain('shot-one')
+  })
+
+  it('patch_film 同样按数字字符串收数值,报错指向 patch_film 自己', async () => {
+    await run('write_file', { file: 'shots/one.html', content: PAGE })
+    await run('write_file', { file: 'shots/two.html', content: PAGE })
+    await run('put_film', { film: film() })
+    const patched = await run('patch_film', {
+      upsert: [{ id: 'shot-two', kind: 'page', src: 'shots/two.html', at: '4', start: '0', end: '4', shot: 'two', track: 'video' }],
+    })
+    expect(patched.result.ok, JSON.stringify(patched.result)).toBe(true)
+    expect(patched.result.filled).toBeUndefined()
+
+    // 起止没写、素材也量不出时长时,建议要指向调用方在用的工具,而不是一律说 put_film
+    const missing = await run('patch_film', { upsert: [{ id: 'shot-three', kind: 'page', src: 'shots/nope.html', at: 8, shot: 'three' }] })
+    expect(missing.result.ok).toBe(false)
+    const issues = JSON.stringify(missing.result.issues)
+    expect(issues).toContain('patch_film')
+    expect(issues).toContain('素材文件不存在')
+    expect(issues).not.toContain('在 put_film 里')
   })
 
   it('patch_film:只动给的那一批,别的片段原样不动;新增、替换、删除都记在回执里', async () => {
@@ -1182,15 +1626,19 @@ describe('剪辑单与门禁', () => {
     expect((await run('patch_film', { upsert: [{ kind: 'page', src: 'shots/one.html', at: 0 }] })).result.ok).toBe(false)
   })
 
-  it('patch_film:改完不合规就回退,现有剪辑单一个字节都不动', async () => {
+  it('patch_film:结构不合规才回退,现有剪辑单一个字节都不动', async () => {
     await run('write_file', { file: 'shots/one.html', content: PAGE })
     await run('put_film', { film: film() })
     const before = readFileSync(join(dir, 'film.html'), 'utf8')
-    // 片段用到 9 秒,页面只有 4 秒
-    const bad = await run('patch_film', { upsert: [{ id: 'shot-one', kind: 'page', src: 'shots/one.html', at: 0, start: 0, end: 9, shot: 'one' }] })
+    // 片段引用的文件不存在:回退
+    const bad = await run('patch_film', { upsert: [{ id: 'shot-one', kind: 'page', src: 'shots/nope.html', at: 0, start: 0, end: 4, shot: 'one' }] })
     expect(bad.result.ok).toBe(false)
     expect(String(bad.result.error)).toContain('已回退')
     expect(readFileSync(join(dir, 'film.html'), 'utf8')).toBe(before)
+    // 片段用到 9 秒、页面只有 4 秒:只提醒,照样改
+    const long = await run('patch_film', { upsert: [{ id: 'shot-one', kind: 'page', src: 'shots/one.html', at: 0, start: 0, end: 9, shot: 'one' }] })
+    expect(long.result.ok).toBe(true)
+    expect(readProject(dir).project.film.tracks[0]!.clips[0]!.end).toBe(9)
   })
 
   it('patch_film:用户的手改 overrides 不被覆盖;track 只是放哪条轨道,不落进剪辑单', async () => {
@@ -1699,8 +2147,9 @@ describe('剪辑单与门禁', () => {
     expect(written.result.parts).toEqual(['lead', 'bell'])
     const bad = await run('make_music', { mood: 'calm', seconds: 4, notes: [{ t: 0, dur: 0.5, pitch: 60, instrument: 'piano' }, { t: 9, dur: 0.5, pitch: 60, instrument: 'lead' }] })
     expect(bad.result.ok).toBe(false)
+    // 首行自带第一条问题;全部问题在 details 里
     expect(String(bad.result.error)).toContain('instrument 只能是')
-    expect(String(bad.result.error)).toContain('超出片长')
+    expect(String(bad.result.details)).toContain('超出片长')
   })
 
   it('check_cues:配乐带摇摆时说明弱拍要往后挪多少毫秒,正拍不受影响', async () => {
@@ -1841,7 +2290,7 @@ describe('参考', () => {
     expect((await run('read_reference', { ref: 'guide:nope' })).result.ok).toBe(false)
   })
 
-  it('范例源码要先写策划才能读;读到了带契约说明,并留痕', async () => {
+  it('范例源码不设门禁:没写策划也读得到,只提一句;读到了带契约说明,并留痕', async () => {
     const lib = join(dir, 'lemo')
     mkdirSync(join(lib, 'styles', 'neon', 'demo'), { recursive: true })
     writeFileSync(join(lib, 'AGENTS.md'), '# agents')
@@ -1850,10 +2299,10 @@ describe('参考', () => {
     const refCtx = () => ({ workspace, capabilities, references: { lemoLib: lib, filmDir: dir } })
     const read = (args: unknown) => executeTool('read_reference', args, refCtx())
 
-    // 没写策划:范例是给你对照思路的,不是照抄的起点
-    const blocked = await read({ ref: 'example:lemo-neon' })
-    expect(blocked.result.ok).toBe(false)
-    expect(String(blocked.result.error)).toContain('策划')
+    // 没写策划也读得到:只提一句,读不读由模型自己判断
+    const early = await read({ ref: 'example:lemo-neon' })
+    expect(early.result.ok).toBe(true)
+    expect(String(early.result.note)).toContain('策划')
 
     writeFileSync(join(dir, 'treatment.md'), '# 策划')
     expect((await read({ ref: 'example:lemo-neon' })).result.files).toEqual(['main.js'])
@@ -1955,6 +2404,34 @@ describe('参考', () => {
     const noMotion = styles(2)
     noMotion[0] = { ...noMotion[0]!, motion: ' ' }
     expect((await run('propose_options', { question: '挑', kind: 'style', styles: noMotion })).result.ok).toBe(false)
+  })
+
+  it('propose_options:取自外部包就带上 from;包里没有的 id 丢掉并说明', async () => {
+    const lib = join(dir, 'lemo')
+    mkdirSync(join(lib, 'styles', 'ascii-crt', 'demo', 'stills'), { recursive: true })
+    writeFileSync(join(lib, 'styles', 'ascii-crt', 'STYLE.md'), '# ascii')
+    writeFileSync(join(lib, 'styles', 'ascii-crt', 'demo', 'stills', 'styleframe.jpg'), 'jpg')
+    const refs = { lemoLib: lib, filmDir: dir }
+    const pick = (from?: string) => ({
+      id: from ? 'style-pack' : 'style-own',
+      name: from ? 'CRT 终端' : '自拟',
+      palette: ['#0b0d0c', '#6fd08c', '#d7e0d4'],
+      type: { display: 'VT323', body: 'Noto Sans SC' },
+      motion: '只有光标在闪',
+      ...(from ? { from } : {}),
+    })
+    const propose = (body: Record<string, unknown>) => executeTool('propose_options', body, { ...ctx(), references: refs })
+
+    const packed = await propose({ question: '挑', kind: 'style', styles: [pick('guide:lemo-style-ascii-crt'), pick()] })
+    // 对得上的保留来源,界面就能换成包里的成片画面;自拟的没有 from
+    expect(packed.pause?.styles?.[0]).toMatchObject({ from: 'guide:lemo-style-ascii-crt' })
+    expect(packed.pause?.styles?.[1]?.from).toBeUndefined()
+
+    // 包里没有这个 id:提案照常能提,只是退回画出来的示意,并在回执里说清楚
+    const stale = await propose({ question: '挑', kind: 'style', styles: [pick('guide:lemo-style-nope'), pick()] })
+    expect(stale.result.ok).toBe(true)
+    expect(stale.pause?.styles?.[0]?.from).toBeUndefined()
+    expect(String(stale.result.note)).toContain('找不到')
   })
 })
 
@@ -2160,7 +2637,7 @@ describe('工作区层的对话', () => {
     expect(String(onlyBad.result.error)).toContain('片名')
   })
 
-  it('update_film:brief 存全文,超过 4000 字符才截断并说明截了多少', async () => {
+  it('update_film:brief 存全文,超过上限才截断并说明截了多少', async () => {
     await wsRun('create_film', { title: '长简报', brief: '一句话' })
     const film = filmOf(join(wsDir, 'film')).workspace
     const ctx = { workspace: film, scope: 'film' as const, capabilities, references: { lemoLib: null, filmDir: film.home } }
@@ -2170,11 +2647,11 @@ describe('工作区层的对话', () => {
     expect(kept.result.ok).toBe(true)
     expect(kept.result.note).toBeUndefined()
     expect(readFilmMeta(join(wsDir, 'film')).brief).toBe(mid)
-    // 超过上限:截断并明说截了多少,让模型把剩下的写进 topic / narrative
-    const long = '数字不要四舍五入。'.repeat(500)
+    // 超过上限(BRIEF_MAX):截断并明说截了多少,让模型把剩下的写进 topic / narrative
+    const long = '数字不要四舍五入。'.repeat(3000)
     const cut = await executeTool('update_film', { brief: long }, ctx)
-    expect(String(cut.result.note)).toContain('只存了前 4000 字符')
-    expect(readFilmMeta(join(wsDir, 'film')).brief).toHaveLength(4000)
+    expect(String(cut.result.note)).toContain(`只存了前 ${BRIEF_MAX} 字符`)
+    expect(readFilmMeta(join(wsDir, 'film')).brief).toHaveLength(BRIEF_MAX)
   })
 })
 
@@ -2242,6 +2719,40 @@ describe('旁白供应商与音色', () => {
     expect(third.result.ok).toBe(true)
     expect(readFilmMeta(dir)).toMatchObject({ voiceProvider: 'openai', voice: 'echo' })
     expect(bodies[2]!.voice).toBe('echo')
+  })
+
+  it('旁白额度耗尽:记进健康表,同一家后面的句子不再发请求', async () => {
+    let calls = 0
+    const voiceCaps = createCapabilities({
+      env: { MOTIONSHOT_TTS_PROVIDER: 'minimax', MOTIONSHOT_MINIMAX_KEY: 'k' },
+      fetchImpl: (async () => {
+        calls++
+        return new Response(JSON.stringify({ base_resp: { status_code: 2056, status_msg: '已达到 Token Plan 用量上限' } }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }) as typeof globalThis.fetch,
+    })
+    const voiceCtx = () => ({ workspace, capabilities: voiceCaps, references: { lemoLib: null, filmDir: dir } })
+
+    const first = await executeTool('generate_voice', { text: '第一句' }, voiceCtx())
+    expect(first.result.ok).toBe(false)
+    expect(first.result.code).toBe('quota')
+    expect(String(first.result.error)).toContain('Token Plan')
+    expect(calls).toBe(1)
+
+    // 同一家后面的句子:不再发请求,直接说这家已知不可用
+    const second = await executeTool('generate_voice', { text: '第二句' }, voiceCtx())
+    expect(second.result.ok).toBe(false)
+    expect(second.result.code).toBe('provider_unavailable')
+    expect(calls).toBe(1)
+
+    // 查音色也认这张表,并把记录回给模型
+    const listed = await executeTool('list_voices', {}, voiceCtx())
+    expect(listed.result.ok).toBe(false)
+    expect(listed.result.code).toBe('provider_unavailable')
+    expect(calls).toBe(1)
+    expect(existsSync(join(dir, '.state/health.json'))).toBe(true)
   })
 
   it('语音回查的语种:按文案判断,第一句指定后沿用', async () => {

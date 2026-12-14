@@ -37,6 +37,7 @@ export type {
   TtsVoice,
   TtsWord,
 } from './types.js'
+export { CapabilityError, httpCapabilityError, providerCapabilityError, isCapabilityError, type CapabilityErrorKind } from './errors.js'
 export { createOpenAIImage } from './image.js'
 export { createPexelsStock } from './pexels.js'
 export { createEdgeTts, createElevenLabsTts, createMiMoTts, createMiniMaxTts, createOpenAITts, createVolcengineTts } from './tts.js'

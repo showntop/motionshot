@@ -70,6 +70,12 @@ export type IssueLevel = 'error' | 'warning'
 export interface Issue {
   level: IssueLevel
   message: string
+  /**
+   * 稳定的分类:人和模型按它分流,不靠读文本猜。
+   * missing_file / outside_project / bad_time / bad_fade / shot_mismatch / file_name / page_duration /
+   * duplicate_id / bad_id / unfilled_clip / reference_material / media_range
+   */
+  code?: string
   /** 相对项目根的路径 */
   file?: string
   clipId?: string
@@ -84,7 +90,21 @@ function isClipElement(node: { nodeType: number; tagName?: string }): boolean {
   return node.nodeType === 1 && Boolean(node.tagName && CLIP_TAGS[node.tagName.toLowerCase()])
 }
 
-const finite = (value: unknown): number | null => (typeof value === 'number' && Number.isFinite(value) ? value : null)
+/**
+ * 数字或数字字符串 → 有限数,其余一律 null。
+ * 模型写剪辑单时经常把数值写成字符串("0"、"6.452"),这和 film.html 里属性本来就是字符串一致;
+ * 只认 number 会把这些值悄悄丢掉,后面报「起止定不下来」而它明明写过——工具不能替模型把写错变成没写。
+ */
+const finite = (value: unknown): number | null => {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null
+  if (typeof value === 'string') {
+    const trimmed = value.trim()
+    if (trimmed === '') return null
+    const parsed = Number(trimmed)
+    return Number.isFinite(parsed) ? parsed : null
+  }
+  return null
+}
 
 function parseFragment(src: string): { path: string; start: number | null; end: number | null; malformed: boolean } {
   const index = src.indexOf('#t=')
@@ -111,7 +131,8 @@ const TAG_TO_KIND: Record<string, ClipKind> = { iframe: 'page', img: 'image' }
 
 /**
  * 把外面给来的片段收成规范形:模型 JSON 里漏了 start/end 时它们是 undefined,
- * 不能让 undefined 拼进 #t=、也不能让校验拿它去比大小。不是数字的一律按 null(= 不限)。
+ * 不能让 undefined 拼进 #t=、也不能让校验拿它去比大小。数值写成字符串的按数字收;
+ * 其余(不是数字、也不是数字字符串)一律按 null(= 不限),由工具层报出收到的原值。
  */
 export function normalizeClip(clip: Clip): Clip {
   const own = parseFragment(clip.src)

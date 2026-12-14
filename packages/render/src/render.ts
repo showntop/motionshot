@@ -14,6 +14,11 @@ export interface RenderOptions {
   range?: [number, number]
   /** 渲染器同时开几个浏览器画帧;缺省取环境变量 MOTIONSHOT_RENDER_WORKERS,再缺省交给渲染器自己定 */
   workers?: number
+  /**
+   * 只画画面,不混声音。分段渲染时用:音轨单独混一次(renderSound),改音量就不必重画画面。
+   * 渲染器把它当「静音」:出来的文件没有音轨。
+   */
+  silent?: boolean
   timeoutMs?: number
   /** 用户中止一轮时传入:在途的渲染子进程被杀掉 */
   signal?: AbortSignal
@@ -45,6 +50,7 @@ export function renderArgs(options: RenderOptions = {}): string[] {
   if (options.range) args.push(`${options.range[0]}-${options.range[1]}`)
   if (options.out) args.push('--out', options.out)
   if (options.fps !== undefined) args.push('--fps', String(options.fps))
+  if (options.silent) args.push('--silent')
   const asked = Number(process.env.MOTIONSHOT_RENDER_WORKERS)
   const workers = options.workers ?? (Number.isFinite(asked) && asked >= 1 ? Math.floor(asked) : undefined)
   if (workers !== undefined) args.push('--workers', String(workers))
@@ -65,6 +71,28 @@ export async function renderFilm(filmDir: string, options: RenderOptions = {}): 
   return { out: resolve(dir, out), log: `${result.out}${result.err ? `\n${result.err}` : ''}`.trim(), code: result.code }
 }
 
+export interface SoundResult {
+  /** 混好的音轨(绝对路径);片子没有声音时为 null */
+  out: string | null
+  log: string
+  code: number
+}
+
+/**
+ * 只混整片的音轨,不画画面。分段渲染出的是无声画面:声音按剪辑单一次混出来再拼回成片,
+ * 所以改音量、换音效、调配乐只重做这一条音轨,不必重画几百段画面。
+ */
+export async function renderSound(filmDir: string, options: { out: string; timeoutMs?: number; signal?: AbortSignal }): Promise<SoundResult> {
+  const dir = resolve(filmDir)
+  const out = resolve(dir, options.out)
+  const result = await runOpenfilm(['film', 'render', '--soundOnly', '--out', out], { cwd: dir, timeoutMs: options.timeoutMs, signal: options.signal })
+  const log = `${result.out}${result.err ? `\n${result.err}` : ''}`.trim()
+  if (result.code !== 0) return { out: null, log, code: result.code }
+  // 没有声音的片子:渲染器说没有可混的,不写文件
+  const made = existsSync(out) && statSync(out).size > 0
+  return { out: made ? out : null, log, code: 0 }
+}
+
 /** 出静帧:一个页面一次调用,多个时刻排在一张图里 */
 export async function renderStills(filmDir: string, request: StillRequest, timeoutMs?: number, signal?: AbortSignal): Promise<StillsResult> {
   const dir = resolve(filmDir)
@@ -72,8 +100,22 @@ export async function renderStills(filmDir: string, request: StillRequest, timeo
   // 每个时刻是一个独立的位置参数(顺序任意,和路径混排)
   const result = await runOpenfilm(['film', 'look', request.src, ...times], { cwd: dir, timeoutMs, signal })
   const image = artifactFromLog(result.out) ?? artifactFromLog(result.err)
-  if (result.code !== 0 || !image) throw new Error(`静帧渲染失败(${request.src} @ ${times}):\n${result.out}\n${result.err}`)
+  if (result.code !== 0 || !image) {
+    const log = `${result.out}\n${result.err}`.trim()
+    // 首行自带诊断:界面只显示这一行,原因不能藏在第二行以后
+    throw new Error(`静帧渲染失败(${request.src} @ ${times}):${firstProblem(log)}\n${log}`)
+  }
   return { image, log: result.out.trim() }
+}
+
+/** 渲染器日志里第一条像问题的行(✗ 开头、页面抛错、请求失败) */
+function firstProblem(log: string): string {
+  for (const line of log.split('\n')) {
+    const text = line.trim()
+    if (!text) continue
+    if (/^[✗!]/.test(text) || /threw|did not appear|\b404\b|ERR_[A-Z_]+/.test(text)) return text.replace(/^[✗!]\s*/, '').slice(0, 240)
+  }
+  return '渲染器没有给出原因(全文在 details 里)'
 }
 
 export interface LookResult {
