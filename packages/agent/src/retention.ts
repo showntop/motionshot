@@ -17,6 +17,27 @@ const DEFAULT_KEEP_ROUNDS = 20
 const DEFAULT_SPAN_KEEP_DAYS = 14
 /** 刚写下的改前内容先留着:另一个进程可能刚存完内容、还没来得及记进变更集(存内容与记一行只隔几行代码) */
 const DEFAULT_GRACE_MS = 60 * 1000
+/**
+ * 大对象:超过这个体积的改前内容按「最近 N 份」留。
+ * 成片动辄几百 MB,每轮返修都存一份改前副本,实测一支 7 分钟的片子存了 2 × 427 MB。
+ * 更早的删掉之后,撤销那一轮时那个文件找不回改前内容,会降级成「保留现在这一版」(film-workspace 的 rollback 已经这样处理)。
+ */
+const DEFAULT_LARGE_OBJECT_BYTES = 32 * 1024 * 1024
+const DEFAULT_KEEP_LARGE = 2
+
+/** 多大算大对象,每次调用时读环境变量;0 是不按体积裁 */
+export function largeObjectBytesFromEnv(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = env.MOTIONSHOT_OBJECT_LARGE_MB?.trim()
+  const asked = raw ? Number(raw) : Number.NaN
+  return Number.isFinite(asked) && asked >= 0 ? Math.floor(asked) * 1024 * 1024 : DEFAULT_LARGE_OBJECT_BYTES
+}
+
+/** 大对象最多留最近几份,每次调用时读环境变量 */
+export function keepLargeFromEnv(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = env.MOTIONSHOT_OBJECT_KEEP_LARGE?.trim()
+  const asked = raw ? Number(raw) : Number.NaN
+  return Number.isInteger(asked) && asked >= 0 ? asked : DEFAULT_KEEP_LARGE
+}
 
 /** 分片保留多少轮:每次调用时读环境变量;没配或配错按缺省的 20 轮 */
 export function keepRoundsFromEnv(env: NodeJS.ProcessEnv = process.env): number {
@@ -65,25 +86,47 @@ export function compactShards(home: string, alive: number[], options: { keepRoun
 }
 
 /**
- * objects/ 保留策略:删掉没有任何变更集行引用的改前内容,返回删掉的文件名。
+ * objects/ 保留策略:删掉没有任何变更集行引用的改前内容,再把大对象压到最近 N 份,返回删掉的文件名。
  * 刚写下的先留着(graceMs):另一个进程可能刚存完内容、还没记进变更集,删了那一轮的撤销就只能降级。
  */
-export function pruneObjects(home: string, referenced: Iterable<string>, options: { graceMs?: number; now?: number } = {}): string[] {
+export function pruneObjects(
+  home: string,
+  referenced: Iterable<string>,
+  options: { graceMs?: number; now?: number; largeBytes?: number; keepLarge?: number } = {},
+): string[] {
   const dir = join(home, OBJECTS_DIR)
   if (!existsSync(dir)) return []
   const live = new Set(referenced)
   const cutoff = (options.now ?? Date.now()) - (options.graceMs ?? DEFAULT_GRACE_MS)
   const removed: string[] = []
+  const kept: Array<{ name: string; file: string; used: number; size: number }> = []
   for (const name of readdirSync(dir)) {
-    if (live.has(name)) continue
     const file = join(dir, name)
+    let used: number
+    let size: number
     try {
-      if (statSync(file).mtimeMs >= cutoff) continue
+      const stat = statSync(file)
+      used = stat.mtimeMs
+      size = stat.size
     } catch {
       continue // 列出来之后被删掉的
     }
-    rmSync(file, { force: true })
-    removed.push(name)
+    if (!live.has(name) && used < cutoff) {
+      rmSync(file, { force: true })
+      removed.push(name)
+      continue
+    }
+    kept.push({ name, file, used, size })
+  }
+  const largeBytes = options.largeBytes ?? largeObjectBytesFromEnv()
+  const keepLarge = options.keepLarge ?? keepLargeFromEnv()
+  if (largeBytes > 0) {
+    // 最近写下的排前面:越新的一轮越可能还在被撤销
+    const large = kept.filter((item) => item.size >= largeBytes).sort((a, b) => b.used - a.used)
+    for (const item of large.slice(keepLarge)) {
+      rmSync(item.file, { force: true })
+      removed.push(item.name)
+    }
   }
   return removed
 }

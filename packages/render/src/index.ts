@@ -2,4 +2,5 @@
 export * from './openfilm.js'
 export * from './render.js'
 export * from './partial.js'
+export * from './deps.js'
 export * from './audio/index.js'

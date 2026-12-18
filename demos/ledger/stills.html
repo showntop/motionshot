@@ -1,0 +1,310 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>契约 · 四张关键画面</title>
+<style>
+  @font-face {
+    font-family: "Ledger Sans";
+    src: url("fonts/DroidSansFallback.ttf") format("truetype");
+    font-weight: 400;
+    font-display: block;
+  }
+  @font-face {
+    font-family: "Ledger Num";
+    src: url("fonts/DroidSans-Bold.ttf") format("truetype");
+    font-weight: 700;
+    font-display: block;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { background: #000; }
+  .frame {
+    width: 1600px;
+    height: 900px;
+    background: #07080c;
+    position: relative;
+    overflow: hidden;
+  }
+  canvas { display: block; width: 1600px; height: 900px; }
+  .date {
+    position: absolute;
+    top: 36px;
+    left: 40px;
+    color: #9a958c;
+    font: 22px "Ledger Sans", sans-serif;
+    letter-spacing: 0.14em;
+    z-index: 2;
+  }
+  .room {
+    width: 1600px;
+    height: 900px;
+    background:
+      radial-gradient(900px 520px at 50% 42%, rgba(255,236,210,0.16), transparent 70%),
+      #07080c;
+    perspective: 1400px;
+  }
+  .sheet {
+    position: absolute;
+    background: #efe8dc;
+    color: #1a1612;
+    font-family: "Ledger Sans", sans-serif;
+    box-shadow: 0 40px 80px rgba(0,0,0,0.55), 0 0 0 1px rgba(0,0,0,0.4);
+  }
+  .sheet::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(105deg, rgba(255,255,255,0.45), transparent 42%, rgba(0,0,0,0.08) 80%);
+    pointer-events: none;
+  }
+  #f3 .sheet {
+    width: 980px;
+    height: 640px;
+    left: 360px;
+    top: 130px;
+    padding: 72px 80px;
+    transform: rotate(-7deg);
+  }
+  #f3 .who { font-size: 28px; letter-spacing: 0.18em; color: #6d675f; }
+  #f3 .age { margin-top: 18px; font-size: 42px; }
+  #f3 .shock { margin-top: 36px; font-size: 92px; line-height: 1.15; letter-spacing: 0.02em; }
+  #f3 .fine { margin-top: 28px; font-size: 28px; color: #3a342c; }
+  #f4 .sheet {
+    width: 620px;
+    height: 720px;
+    top: 90px;
+    padding: 64px 56px;
+  }
+  #f4 .left { left: 120px; transform: rotate(-8deg); }
+  #f4 .right { right: 120px; transform: rotate(7deg); }
+  #f4 .who { font-size: 26px; letter-spacing: 0.16em; color: #6d675f; }
+  #f4 .said { margin-top: 36px; font-size: 32px; line-height: 1.45; color: #3a342c; }
+  #f4 .result { position: absolute; left: 56px; right: 56px; bottom: 72px; font-size: 72px; line-height: 1.15; }
+</style>
+</head>
+<body>
+  <section class="frame" id="f1">
+    <canvas id="c1" width="1600" height="900"></canvas>
+    <div class="date">2016年6月17日</div>
+  </section>
+  <section class="frame" id="f2">
+    <canvas id="c2" width="1600" height="900"></canvas>
+    <div class="date">2016年7月20日</div>
+  </section>
+  <section class="frame" id="f3">
+    <div class="room">
+      <div class="date">1880年8月13日</div>
+      <div class="sheet">
+        <div class="who">弗朗西斯·帕尔默的遗嘱</div>
+        <div class="age">埃尔默，十六岁</div>
+        <div class="shock">他投了毒。</div>
+        <div class="shock">遗嘱有效。</div>
+        <div class="fine">按字面，遗产是他的。</div>
+      </div>
+    </div>
+  </section>
+  <section class="frame" id="f4">
+    <div class="room">
+      <div class="date">1889年10月8日</div>
+      <div class="sheet left">
+        <div class="who">厄尔 · 多数意见</div>
+        <div class="said">按字面读，法律把财产给凶手。</div>
+        <div class="result">遗产不给他</div>
+      </div>
+      <div class="sheet right">
+        <div class="who">格雷 · 反对意见</div>
+        <div class="said">合乎良心。<br>这件事不在良心里面。<br>撤销的方式，法律写过。</div>
+        <div class="result">遗嘱维持原样</div>
+      </div>
+    </div>
+  </section>
+<script>
+const SANS = '"Ledger Sans", sans-serif'
+const NUM = '"Ledger Num", "Ledger Sans", sans-serif'
+
+function roundRect(ctx, x, y, w, h, r) {
+  ctx.beginPath()
+  ctx.roundRect(x, y, w, h, r)
+}
+
+function drawCard(ctx, x, y, w, h, rot, fill, title, sub, ink = '#f4f0e8', subInk = '#9a958c') {
+  ctx.save()
+  ctx.translate(x, y)
+  ctx.rotate(rot)
+  ctx.fillStyle = 'rgba(0,0,0,0.35)'
+  roundRect(ctx, 10, 16, w, h, 10)
+  ctx.fill()
+  ctx.fillStyle = fill
+  roundRect(ctx, 0, 0, w, h, 10)
+  ctx.fill()
+  ctx.fillStyle = ink
+  ctx.font = `64px ${SANS}`
+  ctx.textAlign = 'left'
+  ctx.textBaseline = 'middle'
+  ctx.fillText(title, 32, sub ? h * 0.4 : h * 0.5)
+  if (sub) {
+    ctx.fillStyle = subInk
+    ctx.font = `22px ${SANS}`
+    ctx.fillText(sub, 32, h * 0.74)
+  }
+  ctx.restore()
+}
+
+function frameDrain(ctx) {
+  ctx.fillStyle = '#07080c'
+  ctx.fillRect(0, 0, 1600, 900)
+  const g = ctx.createRadialGradient(980, 420, 40, 980, 420, 640)
+  g.addColorStop(0, 'rgba(255,220,170,0.16)')
+  g.addColorStop(1, 'rgba(0,0,0,0)')
+  ctx.fillStyle = g
+  ctx.fillRect(0, 0, 1600, 900)
+
+  const cards = [
+    { x: 90, y: 610, rot: -0.1, fill: '#2a2724', title: 'split()', sub: '第 1 次调用' },
+    { x: 150, y: 450, rot: -0.03, fill: '#3a342c', title: 'split()', sub: '第 2 次调用' },
+    { x: 200, y: 290, rot: 0.05, fill: '#4a433b', title: 'split()', sub: '第 3 次调用' },
+  ]
+  for (const card of cards) drawCard(ctx, card.x, card.y, 640, 168, card.rot, card.fill, card.title, card.sub)
+
+  ctx.save()
+  ctx.translate(280, 70)
+  ctx.rotate(0.14)
+  for (let i = 4; i >= 1; i--) {
+    ctx.globalAlpha = 0.08
+    drawCard(ctx, 0, -i * 36, 640, 168, 0, '#6a6258', 'split()', '')
+  }
+  ctx.globalAlpha = 1
+  drawCard(ctx, 0, 0, 640, 168, 0, '#efe8dc', 'split()', '第 4 次调用', '#1a1612', '#6d675f')
+  ctx.restore()
+
+  ctx.textAlign = 'right'
+  ctx.fillStyle = '#f4f0e8'
+  ctx.font = `128px ${NUM}`
+  ctx.fillText('3,600,000', 1520, 390)
+  ctx.fillStyle = '#9a958c'
+  ctx.font = `28px ${SANS}`
+  ctx.fillText('枚已经转出', 1520, 450)
+  ctx.fillStyle = '#c8c2b8'
+  ctx.font = `26px ${SANS}`
+  ctx.fillText('进入子合约', 1520, 510)
+  ctx.fillStyle = '#8f8b84'
+  ctx.font = `22px ${NUM}`
+  ctx.fillText('0x304a554a…d83490', 1520, 552)
+
+  ctx.fillStyle = '#100e0c'
+  ctx.fillRect(0, 760, 1600, 140)
+  ctx.fillStyle = '#e6c27a'
+  ctx.fillRect(0, 760, 1600, 5)
+  ctx.fillStyle = '#f4f0e8'
+  ctx.textAlign = 'right'
+  ctx.font = `72px ${SANS}`
+  ctx.fillText('27天', 1536, 848)
+  ctx.fillStyle = '#c8c2b8'
+  ctx.font = `28px ${SANS}`
+  ctx.fillText('之内不能取走', 1320, 842)
+}
+
+function block(ctx, x, y, w, h, d, face, top, side) {
+  ctx.fillStyle = face
+  ctx.fillRect(x, y, w, h)
+  ctx.beginPath()
+  ctx.moveTo(x, y)
+  ctx.lineTo(x + d, y - d * 0.62)
+  ctx.lineTo(x + w + d, y - d * 0.62)
+  ctx.lineTo(x + w, y)
+  ctx.closePath()
+  ctx.fillStyle = top
+  ctx.fill()
+  ctx.beginPath()
+  ctx.moveTo(x + w, y)
+  ctx.lineTo(x + w + d, y - d * 0.62)
+  ctx.lineTo(x + w + d, y + h - d * 0.62)
+  ctx.lineTo(x + w, y + h)
+  ctx.closePath()
+  ctx.fillStyle = side
+  ctx.fill()
+}
+
+function chain(ctx, from, to, n, w0, w1, palette, labels) {
+  for (let i = 0; i < n; i++) {
+    const t = i / (n - 1)
+    const x = from.x + (to.x - from.x) * t
+    const y = from.y + (to.y - from.y) * t
+    const w = w0 + (w1 - w0) * t
+    const h = w * 0.62
+    const d = w * 0.28
+    block(ctx, x - w / 2, y - h / 2, w, h, d, palette.face, palette.top, palette.side)
+    if (labels[i]) {
+      ctx.fillStyle = i === n - 1 ? '#f4f0e8' : 'rgba(244,240,232,0.55)'
+      ctx.font = `${Math.max(16, w * 0.2)}px ${NUM}`
+      ctx.textAlign = 'center'
+      ctx.textBaseline = 'middle'
+      ctx.fillText(labels[i], x + d * 0.15, y + 2)
+    }
+  }
+}
+
+function frameFork(ctx) {
+  ctx.fillStyle = '#07080c'
+  ctx.fillRect(0, 0, 1600, 900)
+  const glow = ctx.createRadialGradient(800, 360, 20, 800, 420, 700)
+  glow.addColorStop(0, 'rgba(255,214,160,0.14)')
+  glow.addColorStop(1, 'rgba(0,0,0,0)')
+  ctx.fillStyle = glow
+  ctx.fillRect(0, 0, 1600, 900)
+
+  const warm = { face: '#d9d3c8', top: '#f4f0e8', side: '#8a8176' }
+  const cold = { face: '#8e99a6', top: '#c5d0dc', side: '#59616b' }
+  const joint = { face: '#e6c27a', top: '#f3ddaa', side: '#8a6a32' }
+
+  chain(ctx, { x: 760, y: 300 }, { x: 80, y: 1020 }, 6, 70, 320, warm, ['', '', '192002', '192003', '', ''])
+  chain(ctx, { x: 900, y: 300 }, { x: 1360, y: 760 }, 5, 42, 130, cold, ['', '192002', '192003', '192004', '192005'])
+
+  block(ctx, 690, 210, 200, 120, 54, joint.face, joint.top, joint.side)
+  ctx.fillStyle = '#1a140c'
+  ctx.font = `28px ${NUM}`
+  ctx.textAlign = 'center'
+  ctx.textBaseline = 'middle'
+  ctx.fillText('1,920,000', 790, 268)
+
+  ctx.fillStyle = '#f4f0e8'
+  ctx.font = `72px ${NUM}`
+  ctx.textAlign = 'left'
+  ctx.fillText('12,000,000', 80, 150)
+  ctx.font = `26px ${SANS}`
+  ctx.fillStyle = '#c8c2b8'
+  ctx.fillText('枚改记到取回合约', 80, 196)
+  ctx.fillStyle = '#9a958c'
+  ctx.font = `22px ${SANS}`
+  ctx.fillText('操作码没改', 80, 232)
+
+  ctx.textAlign = 'right'
+  ctx.fillStyle = '#f4f0e8'
+  ctx.font = `32px ${SANS}`
+  ctx.fillText('改过的账', 1520, 78)
+  ctx.font = `22px ${SANS}`
+  ctx.fillStyle = '#e6c27a'
+  ctx.fillText('算力 85%  ·  账改了', 1520, 116)
+
+  ctx.fillStyle = '#d5dee8'
+  ctx.font = `32px ${SANS}`
+  ctx.fillText('原来的账', 1520, 176)
+  ctx.font = `22px ${SANS}`
+  ctx.fillStyle = '#9eb0c2'
+  ctx.fillText('算力 15%  ·  账没改', 1520, 214)
+}
+
+async function main() {
+  await Promise.all([
+    document.fonts.load('56px "Ledger Sans"'),
+    document.fonts.load('128px "Ledger Num"'),
+  ])
+  await document.fonts.ready
+  frameDrain(document.getElementById('c1').getContext('2d'))
+  frameFork(document.getElementById('c2').getContext('2d'))
+  document.body.dataset.ready = '1'
+}
+main()
+</script>
+</body>
+</html>

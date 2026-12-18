@@ -93,8 +93,17 @@ export interface LLMUsage {
   cacheReadTokens?: number
 }
 
-/** 推理强度:推理模型按它决定思考深度;不填就不发,由网关定缺省 */
-export type ReasoningEffort = 'low' | 'medium' | 'high' | 'xhigh' | 'max'
+/** 推理强度可取的档位;不填就不发,由网关定缺省 */
+export const REASONING_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
+
+/** 思考强度(推理模型按它决定思考深度) */
+export type ReasoningEffort = (typeof REASONING_EFFORTS)[number]
+
+/** 把外部输入规范成合法档位;写错/留空返回 undefined,调用方不发这个字段 */
+export function normalizeReasoningEffort(value: string | undefined): ReasoningEffort | undefined {
+  const normalized = value?.trim().toLowerCase()
+  return normalized && (REASONING_EFFORTS as readonly string[]).includes(normalized) ? (normalized as ReasoningEffort) : undefined
+}
 
 export interface OpenAIOptions {
   apiKey: string

@@ -1134,3 +1134,154 @@ describe('在途进度', () => {
     expect(shardLines().some((line) => line.type === 'model_progress')).toBe(false)
   })
 })
+
+describe('一步里的并行与付费闸门', () => {
+  /** 这两组测试都依赖环境变量:跑之前先存后改,跑完原样放回去 */
+  function withEnv(vars: Record<string, string | undefined>, run: () => Promise<void>): Promise<void> {
+    const saved = new Map(Object.keys(vars).map((key) => [key, process.env[key]]))
+    for (const [key, value] of Object.entries(vars)) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+    return run().finally(() => {
+      for (const [key, value] of saved) {
+        if (value === undefined) delete process.env[key]
+        else process.env[key] = value
+      }
+    })
+  }
+
+  it('一步里的只读调用并行执行,回执仍按调用顺序结算', async () => {
+    await withEnv({ MOTIONSHOT_PAID_TOOL_THRESHOLD: undefined, MOTIONSHOT_TOOL_COSTS: undefined }, async () => {
+      const order: string[] = []
+      const slow = (name: string, ms: number): ToolDefinition => ({
+        name,
+        description: '假只读工具',
+        parameters: { type: 'object', properties: {} },
+        readOnly: true,
+        async run() {
+          order.push(`${name}:start`)
+          await new Promise((resolve) => setTimeout(resolve, ms))
+          order.push(`${name}:end`)
+          return { result: { ok: true, name }, images: [] }
+        },
+      })
+      const loop = new Agent({
+        llm: new ScriptedLLM([
+          { role: 'assistant', content: null, tool_calls: [toolCall('a', 'slow_a', {}), toolCall('b', 'slow_b', {})] },
+          final('完成'),
+        ]),
+        capabilities: createCapabilities({ env: {}, fetchImpl }),
+        workspace,
+        human,
+        tools: [slow('slow_a', 60), slow('slow_b', 5)],
+      })
+      await loop.send('做一个短片')
+      // 两个调用都开工之后才收工:慢的那个没有把快的那个堵在后面
+      expect(order).toEqual(['slow_a:start', 'slow_b:start', 'slow_b:end', 'slow_a:end'])
+      // 回执顺序跟着调用顺序走:模型看到的仍是「先 a 后 b」
+      const toolMessages = loop.history.filter((message) => message.role === 'tool')
+      expect(toolMessages.map((message) => message.tool_call_id)).toEqual(['a', 'b'])
+      expect(JSON.parse(String(toolMessages[0]!.content))).toMatchObject({ ok: true, name: 'slow_a' })
+    })
+  })
+
+  it('会写片子的调用不并行:同一步里先写再读,读到的是写完之后的', async () => {
+    const order: string[] = []
+    const writer: ToolDefinition = {
+      name: 'fake_write',
+      description: '假写工具',
+      parameters: { type: 'object', properties: {} },
+      async run() {
+        order.push('write:start')
+        await new Promise((resolve) => setTimeout(resolve, 20))
+        order.push('write:end')
+        return { result: { ok: true }, images: [] }
+      },
+    }
+    const reader: ToolDefinition = {
+      name: 'fake_read',
+      description: '假读工具',
+      parameters: { type: 'object', properties: {} },
+      readOnly: true,
+      async run() {
+        order.push('read:start')
+        order.push('read:end')
+        return { result: { ok: true }, images: [] }
+      },
+    }
+    const loop = new Agent({
+      llm: new ScriptedLLM([
+        { role: 'assistant', content: null, tool_calls: [toolCall('w', 'fake_write', {}), toolCall('r', 'fake_read', {})] },
+        final('完成'),
+      ]),
+      capabilities: createCapabilities({ env: {}, fetchImpl }),
+      workspace,
+      human,
+      tools: [writer, reader],
+    })
+    await loop.send('做一个短片')
+    // 写完才读:一步里会写片子的调用保持串行,它们的先后就是语义
+    expect(order).toEqual(['write:start', 'write:end', 'read:start', 'read:end'])
+  })
+
+  it('单次付费操作超过阈值先问:问之前不执行,问过一次之后同一个工具不再问', async () => {
+    await withEnv(
+      { MOTIONSHOT_TOOL_COSTS: '{"expensive":0.5}', MOTIONSHOT_PAID_TOOL_THRESHOLD: '0.1', MOTIONSHOT_BUDGET_MODE: 'warn' },
+      async () => {
+        let runs = 0
+        const expensive: ToolDefinition = {
+          name: 'expensive',
+          description: '假付费工具',
+          parameters: { type: 'object', properties: {} },
+          async run() {
+            runs++
+            return { result: { ok: true }, images: [] }
+          },
+        }
+        const call = (id: string): LLMMessage => ({ role: 'assistant', content: null, tool_calls: [toolCall(id, 'expensive', {})] })
+        const loop = new Agent({
+          llm: new ScriptedLLM([call('p1'), call('p2'), final('完成')]),
+          capabilities: createCapabilities({ env: {}, fetchImpl }),
+          workspace,
+          human,
+          tools: [expensive],
+        })
+        const first = await loop.send('做一个短片')
+        expect(first.status).toBe('paused')
+        expect(first.text).toContain('expensive')
+        expect(first.text).toContain('超过单次阈值')
+        // 闸门在执行之前问:这次调用没有真的跑
+        expect(runs).toBe(0)
+        const second = await loop.answer('用')
+        expect(second).toEqual({ status: 'done', text: '完成' })
+        // 答完接着用:同一个工具这一轮不再问,这次真的执行
+        expect(runs).toBe(1)
+      },
+    )
+  })
+
+  it('没配价目或预算是 observe 时不拦:付费工具照常执行', async () => {
+    await withEnv({ MOTIONSHOT_TOOL_COSTS: '{"expensive":0.5}', MOTIONSHOT_PAID_TOOL_THRESHOLD: '0.1', MOTIONSHOT_BUDGET_MODE: 'observe' }, async () => {
+      let runs = 0
+      const expensive: ToolDefinition = {
+        name: 'expensive',
+        description: '假付费工具',
+        parameters: { type: 'object', properties: {} },
+        async run() {
+          runs++
+          return { result: { ok: true }, images: [] }
+        },
+      }
+      const loop = new Agent({
+        llm: new ScriptedLLM([{ role: 'assistant', content: null, tool_calls: [toolCall('p1', 'expensive', {})] }, final('完成')]),
+        capabilities: createCapabilities({ env: {}, fetchImpl }),
+        workspace,
+        human,
+        tools: [expensive],
+      })
+      expect(await loop.send('做一个短片')).toEqual({ status: 'done', text: '完成' })
+      expect(runs).toBe(1)
+    })
+  })
+})

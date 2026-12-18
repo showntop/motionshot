@@ -1,0 +1,436 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<style>
+  html, body { margin: 0; height: 100%; background: #071416; overflow: hidden; }
+  canvas { display: block; width: 100%; height: 100%; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+const canvas = document.getElementById('c')
+const ctx = canvas.getContext('2d')
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v))
+const lerp = (a, b, u) => a + (b - a) * u
+const { sin, cos, PI, sqrt, abs, exp } = Math
+const smooth = u => u <= 0 ? 0 : u >= 1 ? 1 : u * u * (3 - 2 * u)
+const sq = x => x * x
+const bell = x => exp(-x * x)
+const hash = n => {
+  n = Math.imul(n ^ (n >>> 16), 0x7feb352d)
+  n = Math.imul(n ^ (n >>> 15), 0x846ca68b)
+  return ((n ^ (n >>> 16)) >>> 0) / 4294967296
+}
+
+function noise(x, y) {
+  const i = Math.floor(x), j = Math.floor(y)
+  const u = smooth(x - i), v = smooth(y - j), k = i + 7919 * j
+  return lerp(lerp(hash(k), hash(k + 1), u), lerp(hash(k + 7919), hash(k + 7920), u), v) - .5
+}
+
+// Both procedural surfaces are local to this frame. Work in their own sampling
+// spaces so resizing the viewport never changes the light or the fish's markings.
+function surface(w, h) {
+  const layer = document.createElement('canvas')
+  layer.width = w
+  layer.height = h
+  const pen = layer.getContext('2d')
+  const pixels = pen.createImageData(w, h)
+  return { data: pixels.data, paint(x, y, width, height) {
+    pen.putImageData(pixels, 0, 0)
+    ctx.drawImage(layer, x, y, width, height)
+  } }
+}
+
+function glow(x, y, w, h, color, angle = 0) {
+  ctx.save()
+  ctx.translate(x, y)
+  ctx.rotate(angle)
+  ctx.scale(w, h)
+  const g = ctx.createRadialGradient(0, 0, 0, 0, 0, 1)
+  g.addColorStop(0, color)
+  g.addColorStop(1, 'transparent')
+  ctx.fillStyle = g
+  ctx.fillRect(-1, -1, 2, 2)
+  ctx.restore()
+}
+
+function water(t) {
+  const w = 320, h = 180, pool = surface(w, h)
+  const drift = t * .085
+  const ax = -.20 + .04 * sin(drift * 3), ay = .19 - .03 * cos(drift * 4)
+  const bx = .18 + .06 * sin(drift * 2), by = .103 + .035 * sin(drift * 4)
+  const cx = -.026 - .077 * cos(drift * 2), cy = .365 - .03 * sin(drift * 3)
+  // Light refracts at the surface. Sample it along diverging rays, with
+  // progressively less contrast and almost no red light in the depths.
+  for (let j = 0; j < h; ++j) {
+    const y = j / h, falloff = exp(-3.1 * y), surfaceLight = exp(-11 * y)
+    for (let i = 0; i < w; ++i) {
+      const x = i / w - .49
+      const mist = noise(x * 5 + drift, 4 * y - drift) + .45 * noise(x * 14, 13 * y + drift)
+      const ray = (x + y * .23) / (.7 + 1.2 * y)
+      const bend = ray + .034 * mist
+      const shaft = noise(bend * 11, drift) + .38 * noise(bend * 43 - drift, .6 * drift + .4 * y)
+      const haze = bell((ray + .02 * mist) / .46) * falloff * (1.1 + .47 * mist + .75 * shaft)
+      let gold = 0
+      if (y < .65) {
+        const swell = noise(x * 9 + drift, 24 * y + .6 * mist - drift)
+        const ripples = noise(x * 24 - drift, 56 * y + swell + drift) + .35 * noise(63 * x, 144 * y - drift)
+        const sun = bell((x + .05 * mist) / .29) * surfaceLight * (.68 + .82 * swell + .59 * ripples)
+        const a = x + .043 * mist + .021 * swell
+        const b = y + .047 * mist + .012 * ripples
+        const caustic = exp(-sq((a - ax) / .14) - sq((b - ay) / .056))
+          + .8 * exp(-sq((a - bx) / .17) - sq((b - by) / .045))
+          + .43 * exp(-sq((a - cx) / .18) - sq((b - cy) / .085))
+        gold = sun + caustic * (.46 + .23 * swell)
+      }
+      const depth = (1 - y) * (1 - x * x * 2) * (1 + .48 * mist)
+      const grain = (hash(j * w + i) - .5) * (2 + 4 * haze)
+      const k = (j * w + i) * 4
+      pool.data[k]     = 2 + 3 * depth + 43 * haze + 108 * gold + grain
+      pool.data[k + 1] = 6 + 20 * depth + 79 * haze + 96 * gold + grain
+      pool.data[k + 2] = 9 + 23 * depth + 66 * haze + 55 * gold + grain
+      pool.data[k + 3] = 255
+    }
+  }
+  pool.paint(0, 0, 1920, 1080)
+
+  // A few folded leaves just inside the penumbra at the bottom.
+  for (const [x, y, length, angle] of [[76, 1045, 284, -.48], [80, 1058, 387, -.12],
+    [255, 1101, 235, -.53], [1950, 1003, 340, 3.55], [1840, 1080, 314, 3.36]]) {
+    ctx.save()
+    ctx.translate(x, y)
+    ctx.rotate(angle + .028 * sin(t * .56 + x))
+    ctx.scale(length / 300, (x > 960 ? -1 : 1) * length / 300)
+    ctx.globalAlpha = .69
+    const g = ctx.createLinearGradient(0, -48, 0, 28)
+    g.addColorStop(0, '#193127')
+    g.addColorStop(.35, '#0a1e19')
+    g.addColorStop(.64, '#041110')
+    g.addColorStop(1, '#020607')
+    ctx.fillStyle = g
+    ctx.beginPath()
+    ctx.moveTo(0, 0)
+    ctx.bezierCurveTo(98, -80, 205, -12, 300, -24)
+    ctx.bezierCurveTo(201, 18, 96, 53, 0, 0)
+    ctx.fill()
+    ctx.restore()
+  }
+  glow(975, 1140, 1440, 410, '#010405c0')
+}
+
+function plankton(t, near) {
+  const count = near ? 39 : 385
+  for (let i = 0; i < count; ++i) {
+    const key = 21900 + i * 7 + (near ? 7300 : 0)
+    const z = hash(key), phase = hash(key + 1) * 2 * PI
+    const x = hash(key + 2) * 2080 - 80 + (near ? 52 : 23) * sin(phase + t * (.13 + z * .11))
+    const y = (hash(key + 3) * 1200 + 2400 - t * (1 + 5 * z) + 8 * sin(.3 * t + phase)) % 1200 - 60
+    const opacity = (.05 + .58 * z ** 4) * (1 - smooth((y - 280) / 700))
+    if (near) {
+      glow(x, y, 3 + z * 6, 3 + z * 6, `rgba(232,234,186,${opacity * .32})`)
+    } else {
+      ctx.fillStyle = `rgba(225,242,200,${opacity})`
+      ctx.beginPath()
+      ctx.arc(x, y, .45 + 1.1 * z ** 3, 0, 2 * PI)
+      ctx.fill()
+    }
+  }
+}
+
+// Sweep elliptical sections down a bent spine. The nose keeps its original
+// trajectory; the turn travels aft, arriving at the tail on the swish.
+const bodyLength = 450
+function pose(t) {
+  const out = t < 13.2, trip = out ? t / 13.2 : (t - 13.2) / 12.8
+  const x = out ? lerp(-180, 1680, smooth(trip)) : lerp(1680, 280, smooth(trip))
+  const phase = t * 2.4, bob = 28.8 * sin(phase)
+  const y = 560 + bob - (out ? 0 : sin(trip * PI) * 40)
+  const kick = bell((t - 13.4) / .29)
+  function center(u) {
+    const s = u / bodyLength
+    return -17 * sin(PI * s) - 26 * s * sq(1 - s) * cos(phase)
+      + s * s * (55 * sin(phase - s * 5.6) - bob - 51 * kick)
+  }
+  const heading = s => PI * smooth(.5 + (t - 13.2 - .37 * s * s) / 1.03)
+  function section(u) {
+    const s = u / bodyLength
+    const yaw = heading(s)
+    const r = 75 * sqrt(1 - (1 - s) ** 7) * (1 - .78 * smooth((s - .29) / .69))
+    const dir = cos(yaw), turn = sin(yaw), cy = center(u)
+    const tilt = Math.atan((center(u + 1) - center(u - 1)) * .5)
+    // Integrate the local heading instead of rotating each point around
+    // the nose. This keeps the length of the bent spine during the turn.
+    let cx = 0, cz = 0
+    for (let i = 0; i < 8; ++i) {
+      const angle = heading(s * (i + .5) / 8)
+      cx -= cos(angle) * u / 8
+      cz -= sin(angle) * u / 8
+    }
+    function point(v, side) {
+      const d = r * .77 * side, offset = r * v * sin(tilt)
+      return { x: cx + offset * dir - d * turn, y: cy + v * r * cos(tilt),
+        z: cz + offset * turn + d * dir, u, v }
+    }
+    return { x: cx, y: cy, r, dir, turn, tilt, point }
+  }
+  return { x, y, section, t, kick }
+}
+
+// Pigment and scale relief live in skin coordinates (distance down the
+// spine, latitude), not screen coordinates. They travel with the muscle.
+function skin(data, k, u, latitude, t) {
+  // Blend the two flanks around the rounded snout.
+  const v = latitude * smooth(u / 18)
+  const lat = Math.asin(clamp(v, -1, 1))
+  const grain = noise(u * .44, lat * 33)
+  const mottle = noise(u * .054, lat * 4) + .44 * noise(u * .15, lat * 11) + .24 * grain
+  const gill = u - 104 + 47 * sq(v + .05)
+  const mark = Math.max(
+    1 - sq((u - 54) / 48) - sq((v + .67) / .84),
+    1 - sq((u - 167 + v * 22) / 77) - sq((v + .32) / .92),
+    1 - sq((u - 281 - v * 36) / 66) - sq((v + .72) / .89),
+    1 - sq((u - 364 + v * 18) / 51) - sq((v + .18) / .75),
+    1 - sq((u - 265) / 24) - sq((v - .29) / .24))
+  const red = smooth(.5 + 5 * (mark + .9 * mottle))
+  let relief = 0, sparkle = 0
+  if (gill > 0) {
+    // Stagger adjacent rows; each convex trailing rim occludes the scale
+    // behind it. A second, shorter highlight sits high on the bevel.
+    const row = Math.round(lat * 6.9)
+    const dy = lat * 6.9 - row
+    const along = (u + 45 * (u / bodyLength) ** 5) / 15 - .5 * (row & 1)
+    const arc = .55 * sqrt(1 - 3.4 * dy * dy)
+    const col = Math.round(along - arc)
+    const edge = along - arc - col
+    const fleck = hash(923 + row * 953 + col)
+    const strength = smooth(gill / 12) * (1 - .68 * abs(v) ** 3)
+    relief = strength * ((fleck - .5) * 22 - 46 * bell((edge - .038) / .062)
+      - 15 * bell((edge - .13) / .19) + 19 * bell((edge + .135) / .14))
+    sparkle = strength * (19 * bell((edge + .045) / .048)
+      + (55 + 130 * fleck ** 4) * bell((edge + .067) / .065) * bell((dy + .23) / .15))
+  } else {
+    const cheek = bell((u - 76) / 22) * bell((v - .1) / .41)
+    const socket = bell((u - 44) / 16) * bell((v + .15) / .29)
+    relief = 31 * cheek - 85 * socket
+    if (u < 24) {
+      const lip = latitude * sqrt(1 - (1 - u / bodyLength) ** 7) * 75 - 3 - 3 * sin(.16 * u + .18 * sin(t * 4))
+      relief += (51 * bell((lip - 2) / 1.7) - 145 * bell(lip / 1.25)) * (1 - smooth((u - 14) / 10))
+    }
+    relief -= 103 * bell((u - 17) / 3) * bell((v + .26) / .055)
+  }
+  const cover = 1 - smooth((abs(v) - .43) / .37)
+  relief += cover * (41 * bell((gill + 4) / 4.6) - 93 * bell(gill / 1.8) - 37 * bell((gill - 3) / 5))
+  const gloss = v + .69 - .074 * sin(t * 1.3 - u * .027) + .05 * mottle
+  const flash = bell((u - 222 - 147 * sin(.92 * t)) / 96)
+  const rim = smooth((-v - .91) / .09)
+  const light = 1 - .49 * sq(v + .49) + .33 * smooth((v - .21) / .79)
+  const sheen = (sparkle + (27 + 54 * flash) * bell(gloss / .13)) * (1 - .52 * v)
+    + 72 * rim + 32 * bell((v - .67) / .22)
+  const texture = relief + mottle * 32 + grain * 13 - 38 * bell((u - 131) / 31) * bell((v - .47) / .17)
+  data[k]     = lerp(243, 255, red) * light + texture + sheen
+  data[k + 1] = lerp(220, 61 - 36 * v, red) * light + texture * .72 + sheen + 19 * v
+  data[k + 2] = lerp(184, 12, red) * light + texture * .53 + .85 * sheen + 38 * v
+  data[k + 3] = 255 * (1 - smooth((u - bodyLength + 18 - 6 * v * v) / 18))
+}
+
+// Rasterize only the fish's bounding box. Depth resolves the two flanks
+// and the receding tail when the koi briefly looks straight at the viewer.
+function body(p) {
+  const scale = clamp(canvas.width / 1440, 1, 2)
+  const rings = []
+  let left = Infinity, right = -Infinity, top = Infinity, bottom = -Infinity
+  for (let i = 0; i <= 76; ++i) {
+    const u = bodyLength * (i / 76) ** 1.48, section = p.section(u), ring = []
+    for (let j = 0; j <= 40; ++j) {
+      const angle = (j / 20 - .5) * PI
+      const point = section.point(sin(angle), cos(angle))
+      point.x *= scale
+      point.y *= scale
+      left = Math.min(left, point.x)
+      right = Math.max(right, point.x)
+      top = Math.min(top, point.y)
+      bottom = Math.max(bottom, point.y)
+      ring.push(point)
+    }
+    rings.push(ring)
+  }
+  left = Math.floor(left) - 1
+  top = Math.floor(top) - 1
+  const w = Math.ceil(right) - left + 2, h = Math.ceil(bottom) - top + 2
+  const layer = surface(w, h), depth = new Float32Array(w * h).fill(-Infinity)
+  function triangle(a, b, c) {
+    const bx = b.x - a.x, by = b.y - a.y, cx = c.x - a.x, cy = c.y - a.y
+    const det = bx * cy - by * cx
+    if (det >= 0) return
+    const x0 = Math.ceil(Math.min(a.x, b.x, c.x)), x1 = Math.max(a.x, b.x, c.x)
+    const y0 = Math.ceil(Math.min(a.y, b.y, c.y)), y1 = Math.max(a.y, b.y, c.y)
+    for (let y = y0; y <= y1; ++y) {
+      for (let x = x0; x <= x1; ++x) {
+        const s = ((x - a.x) * cy - (y - a.y) * cx) / det
+        const q = ((y - a.y) * bx - (x - a.x) * by) / det
+        const r = 1 - s - q
+        if (s < -1e-6 || q < -1e-6 || r < -1e-6) continue
+        const k = (y - top) * w + x - left
+        const z = a.z * r + b.z * s + c.z * q
+        if (z <= depth[k]) continue
+        depth[k] = z
+        skin(layer.data, k * 4, a.u * r + b.u * s + c.u * q, a.v * r + b.v * s + c.v * q, p.t)
+      }
+    }
+  }
+  for (let i = 1; i < rings.length; ++i) {
+    const a = rings[i - 1], b = rings[i]
+    for (let j = 0; j < a.length - 1; ++j) {
+      triangle(a[j], b[j], b[j + 1])
+      triangle(a[j], b[j + 1], a[j + 1])
+    }
+  }
+  layer.paint((left - .5) / scale, (top - .5) / scale, w / scale, h / scale)
+}
+
+// Each membrane is a fan of bowed rays. The web thins from copper to
+// translucent pearl, leaving the individual rays visible through the tips.
+function membrane(count, ray, alpha) {
+  ctx.save()
+  ctx.lineCap = 'round'
+  for (let i = 0; i <= count; ++i) {
+    const s = i / count
+    const [x, y, cx, cy, tx, ty] = ray(s)
+    const g = ctx.createLinearGradient(x, y, tx, ty)
+    g.addColorStop(0, '#a72c12fa')
+    g.addColorStop(.26, '#ff682cda')
+    g.addColorStop(.64, '#ffc18999')
+    g.addColorStop(.9, '#ffe7bd66')
+    g.addColorStop(1, '#fffbdb1a')
+    ctx.globalAlpha = alpha * (.65 + .35 * sin(s * PI))
+    ctx.beginPath()
+    ctx.moveTo(x, y)
+    ctx.quadraticCurveTo(cx, cy, tx, ty)
+    ctx.lineWidth = 5.2
+    ctx.strokeStyle = g
+    ctx.stroke()
+    if (i % 2 === 0) {
+      ctx.globalAlpha *= .53 + .46 * hash(i + 55)
+      ctx.lineWidth = i === 0 ? 1.9 : .85
+      ctx.strokeStyle = '#fff8c9a1'
+      ctx.stroke()
+    }
+  }
+  ctx.restore()
+}
+
+function fins(p) {
+  const tail = p.section(bodyLength)
+  const flick = 35 * sin(2.4 * p.t - 7.25) + 45 * p.kick
+  ctx.save()
+  ctx.translate(tail.x, tail.y)
+  ctx.scale(-tail.dir, 1)
+  ctx.rotate(tail.tilt * .67)
+  membrane(49, s => {
+    const v = s * 2 - 1
+    const lobe = 81 + 48 * bell((abs(v) - .76) / .32) - 8 * v + 3 * sin(29 * PI * s)
+    const ripple = 6 * sin(3.6 * p.t - 7 * v)
+    return [-27, 12 * v, 40, 42 * v + flick * .07, lobe, 78 * v + flick * lobe / 136 + ripple]
+  }, .73)
+  ctx.restore()
+  membrane(54, s => {
+    const root = p.section(114 + 199 * s), a = root.point(-.91, 0)
+    const tip = p.section(174 + 192 * s), b = tip.point(-1, 0)
+    const lift = 48 * (1 - s) ** 1.5 + 7 * sin(s * PI) + 2 * sin(31 * s)
+    return [a.x, a.y, lerp(a.x, b.x, .35), a.y - lift * .93, b.x, b.y - lift]
+  }, .51)
+  for (const u of [218, 321]) {
+    const root = p.section(u), a = root.point(.78, 0)
+    ctx.save()
+    ctx.translate(a.x, a.y)
+    ctx.scale(-root.dir, u === 218 ? 1 : .74)
+    membrane(18, s => [s * 21, 0, 35, 48 - 36 * s, 64 + 12 * sin(s * PI), 51 - 47 * s], .52)
+    ctx.restore()
+  }
+}
+
+function pectoral(p, side) {
+  const root = p.section(111), a = root.point(.34, side * .94)
+  const flap = sin(3.5 * p.t + side * .6)
+  const far = smooth(-side * root.dir)
+  const pitch = (1 + .18 * flap) * (1 - .26 * far)
+  ctx.save()
+  ctx.translate(a.x, a.y)
+  ctx.scale(-root.dir - side * root.turn * .84, pitch)
+  membrane(30, s => {
+    const tip = 71 + 32 * sin(s * 2.72) + 11 * flap
+    return [13 * s, -4 * s, 38, 64 - 57 * s, tip, 80 - 64 * s + 4 * sin(3 * PI * s)]
+  }, .61 - .28 * far)
+  ctx.restore()
+}
+
+function face(p, side) {
+  const head = p.section(44), eye = head.point(-.15, side * .99)
+  const facing = side * head.dir + .36 * head.turn
+  if (facing < -.15) return
+  ctx.save()
+  ctx.translate(eye.x, eye.y)
+  ctx.scale(Math.max(.24, facing), 1)
+  glow(0, 0, 17, 15, '#421405e3')
+  const iris = ctx.createRadialGradient(-1, -2, 1, 0, 0, 10.2)
+  for (const [r, color] of [[0, '#071215'], [.47, '#0d1010'], [.59, '#3b1a0a'], [.73, '#efa236'],
+    [.81, '#ffe4a2'], [.87, '#28130b'], [1, '#7c3012']]) iris.addColorStop(r, color)
+  ctx.fillStyle = iris
+  ctx.beginPath()
+  ctx.arc(0, 0, 10.2, 0, PI * 2)
+  ctx.fill()
+  glow(0, -4, 7, 3.7, '#9fd8d3b3')
+  ctx.fillStyle = '#fffef5'
+  ctx.beginPath()
+  ctx.arc(-2.3, -3.3, 2, 0, PI * 2)
+  ctx.arc(2.2, -4.1, .77, 0, PI * 2)
+  ctx.fill()
+  ctx.restore()
+  const mouth = p.section(11), lip = mouth.point(.23, side * .97)
+  const back = -mouth.dir - mouth.turn * side
+  ctx.beginPath()
+  ctx.moveTo(lip.x, lip.y)
+  ctx.quadraticCurveTo(lip.x - 6 * back, lip.y + 18, lip.x + back * 23, lip.y + 26 + 4 * sin(p.t * 2.7))
+  ctx.lineWidth = 1.75
+  ctx.strokeStyle = '#ffdcacbd'
+  ctx.stroke()
+}
+
+function fish(t) {
+  const p = pose(t)
+  if (p.x < -30) return
+  ctx.save()
+  ctx.translate(p.x, p.y)
+  const trunk = p.section(184), tail = p.section(383)
+  glow(trunk.x, trunk.y + 91, 121 + 187 * abs(trunk.dir), 83, '#00030be0', -trunk.dir * trunk.tilt)
+  glow(tail.x, tail.y + 67, 168, 60, '#01020998', -tail.dir * tail.tilt)
+  const side = trunk.dir >= 0 ? 1 : -1
+  fins(p)
+  pectoral(p, -side)
+  body(p)
+  pectoral(p, side)
+  face(p, -side)
+  face(p, side)
+  ctx.restore()
+}
+
+function frame(t) {
+  const w = window.innerWidth, h = window.innerHeight
+  if (canvas.width !== w || canvas.height !== h) {
+    canvas.width = w
+    canvas.height = h
+  }
+  ctx.setTransform(w / 1920, 0, 0, h / 1080, 0, 0)
+  water(t)
+  plankton(t, false)
+  fish(t)
+  plankton(t, true)
+}
+
+window.film = { duration: 26, ready: Promise.resolve(), frame }
+</script>
+</body>
+</html>

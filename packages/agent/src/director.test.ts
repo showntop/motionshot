@@ -3,7 +3,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { createCapabilities } from '@motionshot/capabilities'
+import { writeFilm, type FilmDoc } from '@motionshot/protocol'
 import { filmRecord, humanDecisions, libraryStore, openDatabase, openSqlite, type HumanDecisions, type LibraryRecord } from '@motionshot/store'
+import { addMemory } from './context.js'
 import { budgetFromEnv, runParts } from './director.js'
 import { ScriptedLLM, toolCall } from './llm.js'
 import { FilmWorkspace } from './film-workspace.js'
@@ -35,6 +37,35 @@ function filmWithParts(count: number): { dir: string; workspace: FilmWorkspace; 
 
 const askApproval = (stage: string) => ({ role: 'assistant' as const, content: null, tool_calls: [toolCall('a', 'request_approval', { stage, summary: '请确认' })] })
 const final = (text: string) => ({ role: 'assistant' as const, content: text })
+
+/** 排一份每镜 2 秒的剪辑单:count 个镜头首尾相接,页面文件也建出来 */
+function filmWithShots(dir: string, count: number): void {
+  mkdirSync(join(dir, 'shots'), { recursive: true })
+  writeFileSync(join(dir, 'shots/one.html'), '<script>window.film = { duration: 2, ready: Promise.resolve(), frame(t) {} };</script>')
+  const doc: FilmDoc = {
+    width: 1280,
+    height: 720,
+    lang: 'zh',
+    css: '',
+    tracks: [
+      {
+        clips: Array.from({ length: count }, (_, index) => ({
+          id: `c-${index + 1}`,
+          kind: 'page' as const,
+          src: 'shots/one.html',
+          at: index * 2,
+          start: 0,
+          end: 2,
+          shot: `s${index + 1}`,
+          overrides: [],
+          extra: {},
+        })),
+      },
+      { id: 'sound', clips: [] },
+    ],
+  }
+  writeFilm(dir, doc)
+}
 
 describe('长片内部拆段', () => {
   it('每段一个干净上下文;不再逐段等用户确认,一段做完接着下一段', async () => {
@@ -112,5 +143,59 @@ describe('长片内部拆段', () => {
     new FilmWorkspace(dir, record).ensureFilm()
     const result = await runParts({ filmDir: dir, record, llm: new ScriptedLLM([]), capabilities: createCapabilities({ env: {} }) })
     expect(result).toMatchObject({ parts: [], used: 0 })
+  })
+
+  it('开工消息带上这一段现有的镜头数:超过 40 镜先拆段', async () => {
+    const { dir, record } = filmWithParts(2)
+    // 45 镜都落在第 1 段(120 秒)里
+    filmWithShots(dir, 45)
+    const llm = new ScriptedLLM([final('一'), final('二')])
+    await runParts({ filmDir: dir, record, llm, capabilities: createCapabilities({ env: {} }) })
+    const first = llm.requests[0]!.messages.find((message) => message.role === 'user')!.content as string
+    expect(first).toContain('45 镜')
+    expect(first).toContain('plan_parts')
+    // 第 2 段没有镜头:照实说,别让它以为已经排好了
+    const second = llm.requests.at(-1)!.messages.find((message) => message.role === 'user')!.content as string
+    expect(second).toContain('0 镜')
+  })
+
+  it('每段开工注入连续性台账;这一段没记新东西就留一条决策记录(只提醒,不拦)', async () => {
+    const { dir, workspace, record } = filmWithParts(2)
+    const capabilities = createCapabilities({ env: {} })
+    addMemory(workspace, { kind: 'term', text: '把「模型」叫「引擎」,全片不改口' })
+    addMemory(workspace, { kind: 'technique', text: '字符落位成地平线(第 1 段用过,别再用)' })
+    const llm = new ScriptedLLM([final('一'), final('二')])
+    const result = await runParts({ filmDir: dir, record, llm, capabilities })
+    expect(result.stopped).toBeUndefined()
+    const first = llm.requests[0]!.messages.find((message) => message.role === 'user')!.content as string
+    expect(first).toContain('[term] 把「模型」叫「引擎」')
+    expect(first).toContain('[technique] 字符落位成地平线')
+    // 两段都没往台账里记东西:各留一条决策记录,下一段照样开工
+    const notes = workspace.decisions().filter((decision) => decision.subject === '连续性台账')
+    expect(notes).toHaveLength(2)
+    expect(notes[0]!.choice).toContain('没有新增记忆')
+  })
+
+  it('段里重新拆了段:后面的段按新的段落表接着做', async () => {
+    const { dir, record } = filmWithParts(2)
+    const replan = {
+      role: 'assistant' as const,
+      content: null,
+      tool_calls: [
+        toolCall('p', 'plan_parts', {
+          parts: [
+            { id: 'p-01', title: '第 1 段', seconds: 120 },
+            { id: 'p-02a', title: '二上', seconds: 60 },
+            { id: 'p-02b', title: '二下', seconds: 60 },
+          ],
+        }),
+      ],
+    }
+    const llm = new ScriptedLLM([replan, final('拆好了'), final('二上做完'), final('二下做完')])
+    const result = await runParts({ filmDir: dir, record, llm, capabilities: createCapabilities({ env: {} }) })
+    expect(result.stopped).toBeUndefined()
+    expect(result.parts.map((run) => run.id)).toEqual(['p-01', 'p-02a', 'p-02b'])
+    // 每段只做一次:第 1 段没有记 rendered 也不会被回头重做
+    expect(new FilmWorkspace(dir, record).parts().map((part) => part.status)).toEqual(['making', 'making', 'making'])
   })
 })

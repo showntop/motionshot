@@ -1,0 +1,462 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<style>
+  html, body { margin: 0; height: 100%; background: #050c17; overflow: hidden; }
+  canvas { display: block; width: 100%; height: 100%; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+const W = 1920, H = 1080, curb = 656, ground = 726, neon = 1496
+const canvas = document.getElementById('c')
+const ctx = canvas.getContext('2d')
+const { sin, cos, PI, floor, abs, exp } = Math
+const clamp = x => Math.max(0, Math.min(1, x))
+const mix = (a, b, f) => a + (b - a) * f
+const smooth = x => x * x * (3 - 2 * x)
+function hash(i) {
+  let h = Math.imul(i ^ 0x31f2d, 0x45d9f3b)
+  h = Math.imul(h ^ h >>> 16, 0x45d9f3b)
+  return ((h ^ h >>> 16) >>> 0) / 4294967296
+}
+function noise(x, y) {
+  const i = floor(x) + 65537 * floor(y)
+  const u = smooth(x - floor(x)), v = smooth(y - floor(y))
+  return mix(mix(hash(i), hash(i + 1), u), mix(hash(i + 65537), hash(i + 65538), u), v)
+}
+
+// These layers are painted once. Seeking a frame never samples a previous frame.
+function layer(w, h, paint) {
+  const c = document.createElement('canvas')
+  c.width = w
+  c.height = h
+  paint(c.getContext('2d'))
+  return c
+}
+function gradient(g, x, y, dx, dy, ...colors) {
+  const fill = g.createLinearGradient(x, y, x + dx, y + dy)
+  colors.forEach((c, i) => fill.addColorStop(i / (colors.length - 1), c))
+  return fill
+}
+function glow(g, x, y, rx, ry, color) {
+  g.save()
+  g.translate(x, y)
+  g.scale(rx, ry)
+  const fill = g.createRadialGradient(0, 0, 0, 0, 0, 1)
+  fill.addColorStop(0, color)
+  fill.addColorStop(1, color.slice(0, 7) + '00')
+  g.fillStyle = fill
+  g.fillRect(-1, -1, 2, 2)
+  g.restore()
+}
+function line(g, x, y, x2, y2, color, width = 1) {
+  g.strokeStyle = color
+  g.lineWidth = width
+  g.beginPath()
+  g.moveTo(x, y)
+  g.lineTo(x2, y2)
+  g.stroke()
+}
+
+function tower(g, x, roof, w, color, step) {
+  const side = x < W / 2 ? x + w : x
+  g.fillStyle = color
+  g.fillRect(x, roof, w, curb - roof)
+  const vent = step * (.14 + .76 * hash(x + 7))
+  g.fillRect(x + w * .17, roof - vent, w * (.12 + .42 * hash(x + 2)), vent + 1)
+  g.fillRect(x + w * .72, roof - step * .25, w * .15, step)
+  if (hash(x) > .56) {
+    const mast = x + w * (.26 + hash(x + 4) * .53), top = roof - step * (1 + hash(x + 5) * 2.7)
+    line(g, mast, roof, mast, top, color, step / 18)
+    for (let j = 0; j < 3; j++) {
+      line(g, mast - 4 - j, top + 5 * j, mast + 8 - j, top + 5 * j, color, .85)
+    }
+  }
+  g.fillStyle = '#85bfd910'
+  g.fillRect(side, roof, (x < W / 2 ? -1 : 1) * .21 * w, curb - roof)
+  g.fillStyle = '#8cd0ee32'
+  g.fillRect(side, roof, 1, curb - roof)
+  for (let y = roof + step * .48; y < curb - step; y += step) {
+    g.fillStyle = '#0106182b'
+    g.fillRect(x, y + .61 * step, w, step * .08)
+    for (let a = x + .24 * step; a < x + w - step * .52; a += .68 * step) {
+      const r = hash(floor(a) + floor(y) * W)
+      const width = step * (.22 + .2 * hash(floor(a)))
+      const h = step * (.22 + .24 * hash(floor(y)))
+      g.fillStyle = r < .68 ? '#02081948' : '#688db020'
+      g.fillRect(a, y, width, h)
+      if (r < .979) continue
+      glow(g, a + width / 2, y + h / 2, width * 3, h * 3, '#ffaa5133')
+      g.fillStyle = gradient(g, a, y, 0, h, '#f39749c0', '#ffda90e0')
+      g.fillRect(a, y, width, h)
+      g.fillStyle = '#0c1323a8'
+      g.fillRect(a + .62 * width, y, 1, h)
+      g.fillRect(a, y + h * .24, width, 1)
+    }
+  }
+}
+
+const night = layer(W, curb, g => {
+  g.fillStyle = gradient(g, 0, 0, 0, curb, '#040b1b', '#0b203c', '#204263', '#456889', '#84b7c9')
+  g.fillRect(0, 0, W, curb)
+  glow(g, 765, 468, 830, 475, '#599ec94a')
+  for (let i = 0; i < 30; i++) {
+    const x = i * 69 - 53
+    const roof = floor(410 + 118 * hash(i) - abs(x - 920) * .18)
+    tower(g, x, roof, 71 + floor(34 * hash(i + 60)), i % 3 ? '#1a3651' : '#25445e', 15)
+  }
+  glow(g, 893, 563, 1140, 315, '#7fb6cf9e')
+  for (const [x, y, w] of [
+    [54, 270, 250], [405, 310, 110], [510, 429, 122], [655, 504, 135],
+    [1140, 458, 98], [1258, 345, 141], [1370, 275, 126], [1600, 185, 280],
+  ]) tower(g, x, y, w, '#11283e', 26)
+  glow(g, 845, 610, 1020, 242, '#83cae3aa')
+  for (const [x, y, w] of [
+    [223, 238, 182], [367, 403, 95], [1310, 420, 216], [1516, 156, 192],
+  ]) tower(g, x, y, w, '#09192b', 39)
+  tower(g, -99, 101, 336, '#040e1f', 57)
+  tower(g, 1694, 58, 287, '#040c19', 62)
+
+  // Slack service wires at the two edges of the street.
+  for (const [x, y, end, rise] of [[0, 22, 389, 221], [0, 54, 389, 221], [1920, 6, 1578, 137]]) {
+    g.strokeStyle = '#020913be'
+    g.lineWidth = 2
+    g.beginPath()
+    g.moveTo(x, y)
+    g.quadraticCurveTo((x + end) / 2, rise + y * .55, end, rise)
+    g.stroke()
+    line(g, end, rise - 15, end, rise + 60, '#091528', 4)
+  }
+  glow(g, 990, 642, 1280, 136, '#5194bd55')
+  glow(g, 854, 659, 744, 101, '#9bd5e78c')
+  for (let x = 0; x < W; x += 38) {
+    g.fillStyle = '#040e1f46'
+    g.fillRect(x, 626 - 27 * hash(x + 116), 38, 58)
+  }
+  for (let i = 0; i < 65; i++) {
+    const x = W * hash(i + 44), y = 615 + 30 * hash(i + 100)
+    const a = 1 + 2.7 * hash(i + 240)
+    const color = i % 5 ? '#9edaf9' : '#ffb46b'
+    glow(g, x, y, a * 6, a * 5, color + '44')
+    glow(g, x, y, a * 1.8, a, color + 'c0')
+  }
+  for (const y of [269, 402]) line(g, neon, y, neon + 24, y, '#071123', 6)
+  g.fillStyle = '#100b1b'
+  g.fillRect(neon - 7, 246, 14, 178)
+  glow(g, neon, 335, 192, 264, '#f91a9544')
+  glow(g, neon, 335, 49, 142, '#ff1192b0')
+  for (const [width, color] of [[17, '#ff269252'], [9, '#ff2888'], [4, '#ffd2ec']]) {
+    line(g, neon, 250, neon, 419, color, width)
+  }
+  line(g, 1516, 195, 1516, 467, '#ff57ac63', 2)
+  glow(g, neon, 610, 243, 202, '#ec218521')
+
+  const air = g.getImageData(0, 0, W, curb)
+  for (let y = 0; y < curb; y++) {
+    for (let x = 0; x < W; x++) {
+      const i = 4 * (x + y * W)
+      const mist = 16 * (noise(x / 220, y / 76) - .5) + 7 * (noise(x / 73, y / 32) - .5)
+      const grain = (hash(i) - .5) * 7
+      for (let c = 0; c < 3; c++) {
+        const value = air.data[i + c]
+        air.data[i + c] = value + grain + mist * clamp(value / 49)
+      }
+    }
+  }
+  g.putImageData(air, 0, 0)
+})
+
+// Project stone courses toward the curb. The second pass lays the exposed
+// stone and grout back over the moving reflection, leaving pools translucent.
+const stoneSkin = document.createElement('canvas')
+stoneSkin.width = W
+stoneSkin.height = H - curb
+const street = layer(W, H - curb, g => {
+  const base = g.createImageData(W, H - curb)
+  const skin = g.createImageData(W, H - curb)
+  for (let y = 0; y < H - curb; y++) {
+    const z = y / (H - curb), scale = .21 + z, depth = 150 * Math.log(scale)
+    const course = 8 / scale, row = floor(course)
+    const ripple = 24 * sin(depth * 1.3) + 15 * sin(depth * 2.51)
+    for (let x = 0; x < W; x++) {
+      const i = 4 * (x + y * W)
+      const grit = hash(i + 8) - .5
+      const chop = .6 * noise(x / 75, depth) + .4 * noise(x / 17, depth * 2.4)
+      const pools = noise(x / 168, depth / 12) + .45 * noise(x / 42, depth / 3)
+      const wet = clamp((pools - .42 + .21 * (chop - .5)) * 3.1)
+      const joint = (x - 960) / (355 * scale) + hash(row) + .012 * (chop - .5)
+      const seam = Math.min(abs(course - Math.round(course) + .022 * grit) * 90,
+        abs(joint - Math.round(joint)) * 355)
+      const tile = .63 + .5 * hash(row * 59 + floor(joint))
+      const cut = clamp((seam - .4) / 1.4)
+      const edge = (1 - clamp(abs(seam - 2) / .9)) * chop * .48
+      const shine = tile * (wet * .83 + .17) * (chop * 1.65 + grit * .27) * cut + edge
+      const dx = (x - neon) + (ripple + 87 * (chop - .5)) * scale
+      const pink = (exp(-abs(dx) / (11 + 19 * scale)) + .19 * exp(-abs(dx) / 125))
+        * (1 - .7 * abs(.56 - z)) * shine
+      const amber = (exp(-abs(x - 308 + ripple * scale) / 31)
+        + .67 * exp(-abs(x - 1739 + ripple * scale) / 19)) * shine * (1 - z)
+      const blue = (.25 + .75 * exp(-(((x - 880 + 160 * chop) / 534) ** 2)))
+        * (1.1 - .81 * z) * shine
+      const rock = (4 + 7 * (1 - z) + grit * 5) * (.36 + .64 * cut)
+      base.data[i] = rock + blue * 55 + pink * 214 + amber * 150
+      base.data[i + 1] = rock * 1.7 + blue * 108 + pink * 23 + amber * 74
+      base.data[i + 2] = rock * 2.7 + blue * 141 + pink * 109 + amber * 26
+      base.data[i + 3] = 255
+      skin.data[i] = base.data[i]
+      skin.data[i + 1] = base.data[i + 1]
+      skin.data[i + 2] = base.data[i + 2]
+      skin.data[i + 3] = 255 * (1 - clamp((.28 + .74 * wet) * (.34 + chop * 1.35) * cut))
+    }
+  }
+  g.putImageData(base, 0, 0)
+  stoneSkin.getContext('2d').putImageData(skin, 0, 0)
+})
+
+// Ribs project at unequal intervals around the elliptical lip of the canopy.
+const ribs = Array.from({ length: 21 }, (_, i) => {
+  const a = PI * i / 20
+  return { x: -232 * cos(a), y: -22 * sin(a) + (hash(i + 450) - .5) * 4 }
+})
+function rib(g, p, reverse) {
+  if (reverse) g.bezierCurveTo(.87 * p.x, p.y - 47, .32 * p.x, -126, 0, -143)
+  else g.bezierCurveTo(.32 * p.x, -126, .87 * p.x, p.y - 47, p.x, p.y)
+}
+function hem(g, p, q, i) {
+  g.quadraticCurveTo(mix(p.x, q.x, .52), (p.y + q.y) / 2 - (3 + hash(i) * 6), q.x, q.y)
+}
+const umbrella = layer(1024, 832, g => {
+  g.setTransform(2, 0, 0, 2, 512, 384)
+  const bamboo = gradient(g, -5, 0, 10, 0, '#43231a', '#e4ad62', '#a05b27', '#572e1a', '#241417')
+  g.fillStyle = bamboo
+  g.fillRect(-5, -18, 10, 215)
+  for (const y of [40, 106, 172]) {
+    g.fillRect(-6, y - 2, 12, 6)
+    line(g, -6, y, 5, y, '#efbf72', 1.5)
+    line(g, -6, y + 3, 6, y + 3, '#331a16', 2)
+  }
+  for (let y = 175; y < 197; y += 2) line(g, -5, y, 5, y + 1, '#371812bf', 1.6)
+  // Dark back rim and bamboo stretchers glimpsed under the paper.
+  g.fillStyle = gradient(g, -227, 0, 454, 0, '#b1341c', '#5d0d13', '#280610', '#540b16', '#821122')
+  g.beginPath()
+  g.ellipse(0, 0, 232, 23, 0, 0, PI)
+  g.quadraticCurveTo(-218, -41, 0, -41)
+  g.quadraticCurveTo(218, -41, 232, 0)
+  g.fill()
+  for (const p of ribs) {
+    line(g, 0, -47, p.x, -p.y, '#ff8a4638', 1.3)
+    line(g, 0, 41, .56 * p.x, -26, '#48201a', 2)
+    line(g, 0, 40, .56 * p.x, -27, '#d9914caa', .8)
+  }
+  g.fillStyle = bamboo
+  g.fillRect(-8, 34, 16, 15)
+  line(g, -8, 36, 8, 36, '#e6a154', 2)
+  line(g, -8, 47, 8, 47, '#371612', 3)
+
+  g.save()
+  g.beginPath()
+  g.moveTo(0, -143)
+  rib(g, ribs[0], false)
+  for (let i = 1; i < ribs.length; i++) hem(g, ribs[i - 1], ribs[i], i)
+  rib(g, ribs.at(-1), true)
+  g.closePath()
+  g.fillStyle = gradient(g, -72, -146, 73, 160, '#ff8846', '#ff4020', '#f20c18', '#b10217', '#540615')
+  g.fill()
+  g.clip()
+  glow(g, -94, -85, 137, 77, '#ffac4e78')
+  for (let i = 1; i < ribs.length; i++) {
+    const p = ribs[i - 1], q = ribs[i]
+    g.beginPath()
+    g.moveTo(0, -143)
+    rib(g, p, false)
+    hem(g, p, q, i)
+    rib(g, q, true)
+    g.fillStyle = gradient(g, p.x * .75, -60, (q.x - p.x) * .75, (q.x - p.x) * -(p.x + q.x) / 340,
+      '#59000c42', '#ffb06322', '#ff7d3308', '#5d000f23')
+    g.fill()
+    g.beginPath()
+    g.moveTo(0, -143)
+    rib(g, p, false)
+    g.strokeStyle = '#6504138c'
+    g.lineWidth = 1.6
+    g.stroke()
+    g.save()
+    g.translate(1.3, 0)
+    g.strokeStyle = '#ffc36977'
+    g.lineWidth = .88
+    g.stroke()
+    g.restore()
+    g.beginPath()
+    g.moveTo(p.x, p.y)
+    hem(g, p, q, i)
+    g.lineWidth = 6
+    g.strokeStyle = '#530416ad'
+    g.stroke()
+    g.lineWidth = 2
+    g.strokeStyle = '#ff884b'
+    g.stroke()
+  }
+  g.save()
+  g.rotate(-.48)
+  glow(g, -65, -117, 110, 11, '#ffe3ac9c')
+  glow(g, -62, -112, 110, 20, '#ffc2854d')
+  g.restore()
+  // Long paper fibres, beads and broken highlights along the wet folds.
+  for (let i = 0; i < 6400; i++) {
+    const x = hash(3 * i) * 470 - 235, y = -145 * hash(3 * i + 1)
+    const r = hash(3 * i + 2)
+    if (r < .06) {
+      g.fillStyle = '#73031b73'
+      g.fillRect(x, y, 1.7, 2.7)
+      g.fillStyle = '#fffbd5ce'
+      g.fillRect(x, y, 1.2, 1)
+    } else {
+      line(g, x, y, x + .019 * x, y + 3 + 4 * r, r < .5 ? '#ffffdc15' : '#5d05161e', .75)
+    }
+  }
+  g.restore()
+  for (const p of ribs) line(g, p.x, p.y, p.x * 1.008, p.y + 2, '#f8b577', 1.8)
+  g.fillStyle = bamboo
+  g.fillRect(-5, -161, 10, 20)
+  for (let i = 0; i < 5; i++) {
+    const r = 7 + i * 2
+    line(g, -r, -150 + 2 * i, r, -150 + 2 * i, i % 2 ? '#5b1016' : '#ac361c', 2.3)
+  }
+  line(g, -5, -161, 4, -161, '#eab574', 2)
+})
+
+// Let the wet patches stay fixed on the street as the reflection passes over them.
+const lean = .051
+const smear = layer(512, 384, g => {
+  g.translate(256, 192)
+  g.scale(1, -.84)
+  g.rotate(lean)
+  g.globalCompositeOperation = 'lighter'
+  for (let i = -12; i <= 12; i++) {
+    g.globalAlpha = (13 - abs(i)) / 169
+    g.drawImage(umbrella, -256 + 4 * sin(i * 3.6), -192 + i * 2, 512, 416)
+  }
+})
+function reflection(t, x, y, tilt) {
+  const center = ground + .84 * (ground - y)
+  glow(ctx, x, center + 63, 312, 126, '#eb242123')
+  ctx.save()
+  for (let i = ground; i < H; i += 2) {
+    const wave = 10 * sin(.13 * i + 4 * t) + 6 * sin(.51 * i - 6 * t) + 14 * sin(.038 * i - t * 2)
+    const dx = wave + 21 * (hash(i) - .5)
+    ctx.globalAlpha = .29 + .48 * hash(i + 721)
+    ctx.drawImage(smear, 0, 192 + i - center, 512, 2, x - 256 + dx, i, 512, 2.3)
+  }
+  ctx.restore()
+  ctx.drawImage(stoneSkin, 0, curb)
+  glow(ctx, x + 14, ground + 1, 237, 32, '#00040be6')
+  glow(ctx, x - 196 * tilt, ground, 48, 10, '#01040bea')
+}
+
+function impacts(t) {
+  for (let i = 0; i < 72; i++) {
+    const time = t * (.93 + .68 * hash(i)) + hash(i + 731)
+    const seed = floor(time) * 349 + i
+    const life = time - floor(time)
+    const x = W * hash(seed), z = hash(seed + 160)
+    const y = curb + z * (H - curb)
+    const size = (.27 + z) * (i < 5 ? 65 : 22)
+    const radius = size * (1 - (1 - life) ** 2)
+    const tint = abs(x - neon) < 90 ? '#ff86c5' : '#bce7fa'
+    ctx.save()
+    ctx.translate(x, y)
+    ctx.scale(1, .095 + .135 * z)
+    ctx.globalAlpha = .82 * (1 - life) ** 1.75
+    for (const [scale, color, width] of [[1, tint + '44', 6], [.75, '#020917c0', 3], [1, tint, 2]]) {
+      ctx.beginPath()
+      ctx.ellipse(0, 0, radius * scale, radius * scale, 0, 0, PI * 2)
+      ctx.strokeStyle = color
+      ctx.lineWidth = width
+      ctx.stroke()
+    }
+    ctx.restore()
+    if (life < .22) {
+      const height = size * 6 * life * (.22 - life)
+      line(ctx, x - 4, y - height, x, y, tint + '88', 1.2)
+      line(ctx, x + 3, y - 2 * height, x, y, tint + '66')
+    }
+  }
+}
+
+const streak = layer(12, 96, g => {
+  g.fillStyle = gradient(g, 0, 0, 0, 96, '#b7def800', '#bddfff55', '#d3edffb0', '#e7f7ffff')
+  g.beginPath()
+  g.moveTo(6, 0)
+  g.lineTo(10, 89)
+  g.quadraticCurveTo(6, 103, 2, 89)
+  g.fill()
+})
+function shower(n, speed, width, opacity, end) {
+  return Array.from({ length: n }, (_, i) => {
+    const k = 8 * i + n
+    const velocity = speed * (.66 + hash(k) * .7)
+    return {
+      seed: k + 1, y: hash(k + 2) * end,
+      length: velocity * (.012 + .029 * hash(k + 3)), speed: velocity,
+      width: width * (.56 + .85 * hash(k + 4)), alpha: opacity * (.26 + .74 * hash(k + 5)),
+      period: end + 120 + hash(k + 7) * 85,
+    }
+  })
+}
+const far = shower(2450, 705, 1.4, .21, 616)
+const middle = shower(705, 1210, 2.25, .4, 668)
+const near = shower(222, 2010, 4.1, .54, H)
+function rain(t, drops, slope) {
+  ctx.save()
+  ctx.transform(1, 0, -slope, 1, 0, 0)
+  for (const d of drops) {
+    const elapsed = d.y + t * d.speed
+    const y = elapsed % d.period - 115
+    const x = hash(d.seed + floor(elapsed / d.period) * 8039) * (W + 360)
+    if (x - slope * y > W + 32 || x - slope * y < -6) continue
+    ctx.globalAlpha = d.alpha
+    ctx.drawImage(streak, x, y, d.width, d.length)
+  }
+  ctx.restore()
+}
+
+function frame(t) {
+  const w = window.innerWidth, h = window.innerHeight
+  if (canvas.width !== w || canvas.height !== h) {
+    canvas.width = w
+    canvas.height = h
+  }
+  ctx.setTransform(w / W, 0, 0, h / H, 0, 0)
+  ctx.clearRect(0, 0, W, H)
+  const x = mix(266, 1654, clamp(t / 22))
+  const y = 505 + 6 * sin(3.5 * t) + 2 * sin(7 * t)
+  const tilt = lean + .018 * sin(1.75 * t)
+  ctx.drawImage(night, 0, 0)
+  ctx.drawImage(street, 0, curb)
+  rain(t, far, .24)
+  reflection(t, x, y, tilt)
+  impacts(t)
+  rain(t, middle, .21)
+  ctx.save()
+  ctx.translate(x, y)
+  ctx.rotate(tilt)
+  ctx.drawImage(umbrella, -256, -192, 512, 416)
+  for (let i = 1; i < 20; i++) {
+    const p = ribs[i]
+    const phase = (t * (1.5 + hash(i)) + hash(i + 400)) % 1
+    if (phase > .55) continue
+    const dy = 195 * phase * phase
+    line(ctx, p.x - phase * 8, p.y + 2 + dy, p.x - phase * 8 - 1, p.y + 4 + dy + phase * 8,
+      `rgba(255,226,183,${.92 - phase * 1.64})`, 1.6)
+  }
+  ctx.restore()
+  rain(t, near, .17)
+}
+
+window.film = { duration: 22, ready: Promise.resolve(), frame }
+</script>
+</body>
+</html>

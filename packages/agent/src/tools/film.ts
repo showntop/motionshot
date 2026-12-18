@@ -1,13 +1,18 @@
 // @motionshot/agent — 剪辑单与出片类工具:排剪辑单、出静帧、渲成片、体检、出海报。
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, statSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
-import { dirname, extname } from 'node:path'
+import { spawn } from 'node:child_process'
+import { tmpdir } from 'node:os'
+import { dirname, extname, join } from 'node:path'
 import { clipLength, filmDuration, normalizeClip, STATE_DIR, type Clip, type FilmDoc } from '@motionshot/protocol'
 import { filmKey, pruneSegmentCache, renderFilmSmart, renderStills, withProjectLock } from '@motionshot/render'
-import { DEFAULT_REVIEW_LIMITS, MAX_SHEET_BYTES, contactSheet, grabFrame, probe, review, reviewTracks, stillShots, type Finding, type ReviewLimits } from '@motionshot/review'
+import { DEFAULT_REVIEW_LIMITS, MAX_SHEET_BYTES, consistencySheet, contactSheet, ffmpegPath, grabFrame, motionFindings, motionProfile, motionStrip, probe, review, reviewTracks, shotMotion, stillShots, type Finding, type ReviewLimits, type ReviewSpan, type ShotMotion } from '@motionshot/review'
+import { textSimilarity, type SttCapability } from '@motionshot/capabilities'
 import { shortHash } from '../film-workspace.js'
+import { readVoiceIndex } from '../context.js'
 import { materialsReport } from '../materials.js'
 import { critiqueFilm, type Critique } from '../reviewer.js'
+import { reviewLlmFromEnv } from '../providers.js'
 import { LLMTimeoutError } from '../llm.js'
 import { partSpan } from './parts.js'
 import { densityOf, localScripts } from './checks.js'
@@ -25,8 +30,52 @@ export function sampleOut(range: number[]): string {
   return `${STATE_DIR}/samples/sample-${at(range[0]!)}-${at(range[1]!)}.mp4`
 }
 
-/** 字号下限:横屏不小于画面高度的 4.5%,竖屏不小于 5.5%(见 guides/subtitle.md) */
-/** 竖屏的字幕与正文要大一些:同样的手机,竖着看时字占的宽度更少 */
+/** 一轮审片最多给几张图:联系表 1 + 开头 3 + 运动条 4 + 原尺寸 4;再多只是多烧钱,读不完 */
+const MAX_REVIEW_IMAGES = 12
+/** 一次调用最多出几页静帧:一页一张图,再多只是多烧钱与多占上下文 */
+export const MAX_BATCH_STILLS = 6
+/** 运动条最多几行、开头最多几帧 */
+const MAX_REVIEW_STRIPS = 4
+const HOOK_FRAMES = [0.5, 1.5, 2.5]
+
+/**
+ * 本轮改动过的镜头:变更集里最近一轮动过的 shots/<id>.html。
+ * 读不到(没有轮次、没有变更集、这一轮没改镜头页)就返回 null:按全片审,和以前一样。
+ */export function changedShotsOf(workspace: FilmWorkspace): string[] | null {
+  try {
+    const rounds = workspace.record.rounds().filter((row) => row.status !== 'voided')
+    const last = rounds.at(-1)
+    if (!last) return null
+    const ids = new Set<string>()
+    for (const change of workspace.record.changesOf(last.id)) {
+      const matched = /^shots\/(.+)\.html$/i.exec(change.path)
+      if (matched) ids.add(matched[1]!)
+    }
+    return ids.size > 0 ? [...ids] : null
+  } catch {
+    return null
+  }
+}
+
+/** 把成片的音轨抽成 mp3 再转写:量的是整片混音,不是单句旁白 */
+async function transcribeFilm(file: string, stt: SttCapability, language?: string): Promise<string> {
+  const dir = mkdtempSync(join(tmpdir(), 'motionshot-stt-'))
+  const audio = join(dir, 'mix.mp3')
+  try {
+    const code = await new Promise<number>((resolvePromise) => {
+      const child = spawn(ffmpegPath(), ['-v', 'error', '-y', '-i', file, '-vn', '-ac', '1', '-ar', '16000', '-b:a', '64k', audio], { stdio: ['ignore', 'ignore', 'ignore'] })
+      child.once('error', () => resolvePromise(-1))
+      child.once('close', (value) => resolvePromise(value ?? -1))
+    })
+    if (code !== 0 || !existsSync(audio)) throw new Error('抽音轨失败')
+    const heard = await stt.transcribe({ bytes: new Uint8Array(readFileSync(audio)), mime: 'audio/mpeg' }, language)
+    return heard.text
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+/** 字号下限:横屏不小于画面高度的 4.5%,竖屏不小于 5.5%(见 guides/subtitle.md) *//** 竖屏的字幕与正文要大一些:同样的手机,竖着看时字占的宽度更少 */
 const PORTRAIT_FONT_SHARE = 0.055
 
 /**
@@ -241,36 +290,104 @@ export const filmTools: ToolDefinition[] = [
   },
   {
     name: 'render_stills',
-    description: '出页面在几个时刻的静帧,排成一张图并回传给你看。写完页面先自己看:风格、文字、构图。页面内容与时刻都没变时直接用缓存。src 用 shots/<镜头 id>.html:分镜墙按这个 id 把关键帧挂到镜头上。',
-    parameters: schema({ src: str('页面相对路径,如 shots/01.html'), ts: { type: 'array', items: { type: 'number' }, description: '时刻(秒)列表' } }, ['src', 'ts']),
+    description:
+      '出页面在几个时刻的静帧,排成一张图并回传给你看。写完页面先自己看:风格、文字、构图。页面内容与时刻都没变时直接用缓存。src 用 shots/<镜头 id>.html:分镜墙按这个 id 把关键帧挂到镜头上。' +
+      `一次要看几页就用 batch(每项 { src, ts },最多 ${MAX_BATCH_STILLS} 页):一次调用、一次回执,比一页一次省掉几次往返——每次往返都要把已有上下文重发一遍。`,
+    parameters: schema(
+      {
+        src: str('页面相对路径,如 shots/01.html;与 batch 二选一'),
+        ts: { type: 'array', items: { type: 'number' }, description: '时刻(秒)列表;与 batch 二选一' },
+        batch: {
+          type: 'array',
+          items: { type: 'object' },
+          description: `一次出多页:每项 { src, ts };最多 ${MAX_BATCH_STILLS} 页,顺序渲染,回执里 images 按顺序给`,
+        },
+      },
+      [],
+    ),
     async run(args, ctx) {
       const { workspace } = ctx
       try {
-        const src = text(args, 'src')
-        const ts = numbers(args, 'ts')
-        if (ts.length === 0) return fail('ts 至少给一个时刻')
-        if (!existsSync(workspace.path(src))) return fail(`页面不存在:${src}`)
+        const requests: Array<{ src: string; ts: number[] }> = []
+        const rawBatch = Array.isArray(args.batch) ? (args.batch as unknown[]) : null
+        if (rawBatch) {
+          if (args.src !== undefined || args.ts !== undefined) return fail('src / ts 与 batch 二选一:要么给一页,要么给一批', undefined, { code: 'invalid_args', retry_hint: '只给一页就写 src + ts;一次多页就只写 batch。' })
+          for (const [index, item] of rawBatch.entries()) {
+            const row = (item ?? {}) as { src?: unknown; ts?: unknown }
+            const src = typeof row.src === 'string' ? row.src.trim() : ''
+            const ts = Array.isArray(row.ts) ? row.ts.map(Number).filter((value) => Number.isFinite(value)) : []
+            if (!src) return fail(`batch 的第 ${index + 1} 项缺 src`)
+            if (ts.length === 0) return fail(`batch 的第 ${index + 1} 项(${src})的 ts 至少给一个时刻`)
+            requests.push({ src, ts })
+          }
+          if (requests.length === 0) return fail('batch 至少给一页:{ src, ts }')
+          if (requests.length > MAX_BATCH_STILLS) {
+            return fail(`一次最多出 ${MAX_BATCH_STILLS} 页的静帧,这次给了 ${requests.length} 页:分几批`, undefined, {
+              code: 'invalid_args',
+              retry_hint: `把 batch 拆成每批不超过 ${MAX_BATCH_STILLS} 页。`,
+            })
+          }
+        } else {
+          if (typeof args.src !== 'string' || !Array.isArray(args.ts)) {
+            return fail('给一页就写 src + ts;一次多页就写 batch', undefined, { code: 'invalid_args', retry_hint: 'render_stills({ src: "shots/01.html", ts: [1, 2] }) 或 render_stills({ batch: [{ src, ts }] })' })
+          }
+          const src = text(args, 'src')
+          const ts = numbers(args, 'ts')
+          if (ts.length === 0) return fail('ts 至少给一个时刻')
+          requests.push({ src, ts })
+        }
+        for (const request of requests) {
+          if (!existsSync(workspace.path(request.src))) return fail(`页面不存在:${request.src}`)
+        }
         // OpenFilm 只认已有 film.html 的片子;静帧排在写剪辑单之前,所以先给一份空的
         workspace.ensureFilm()
         // 镜头 id 与 shots/<id>.html 对齐:分镜墙靠它把关键帧挂到镜头上
-        const shot = src.split('/').pop()?.replace(/\.html$/i, '') ?? ''
-        const key = shortHash('still', src, fileHash(workspace.path(src)), ...ts.map(String))
-        const cached = workspace.cached(key)
-        if (cached) {
-          if (shot) workspace.attachStill(shot, cached)
-          return done({ image: cached, cached: true, shot }, [workspace.path(cached)])
+        const shots = requests.map((request) => request.src.split('/').pop()?.replace(/\.html$/i, '') ?? '')
+        const keys = requests.map((request) => shortHash('still', request.src, fileHash(workspace.path(request.src)), ...request.ts.map(String)))
+        const cached = keys.map((key) => workspace.cached(key))
+        const pending = requests.flatMap((request, index) => (cached[index] ? [] : [{ ...request, key: keys[index]! }]))
+        const rendered = new Map<string, string>()
+        const failed: Array<{ src: string; error: string }> = []
+        // 渲染与收产物在同一个项目锁里:OpenFilm 按时刻命名静帧,下一个调用一启动就会盖掉这一张;
+        // 一批也在同一个锁里顺序渲——并发会互相覆盖,排队也省不掉
+        if (pending.length > 0) {
+          await withProjectLock(workspace.home, async () => {
+            for (const item of pending) {
+              try {
+                const { image } = await renderStills(workspace.home, { src: item.src, ts: item.ts }, undefined, ctx.signal)
+                const copy = `${STATE_DIR}/stills/${item.key}${extname(image) || '.png'}`
+                mkdirSync(dirname(workspace.path(copy)), { recursive: true })
+                cpSync(workspace.path(image), workspace.path(copy))
+                rendered.set(item.key, copy)
+              } catch (error) {
+                // 一页失败不影响别的页:出成的照常回传,没出成的点名
+                failed.push({ src: item.src, error: error instanceof Error ? error.message : String(error) })
+              }
+            }
+          })
         }
-        // 渲染与收产物在同一个项目锁里:OpenFilm 按时刻命名静帧,下一个调用一启动就会盖掉这一张
-        const kept = await withProjectLock(workspace.home, async () => {
-          const { image } = await renderStills(workspace.home, { src, ts }, undefined, ctx.signal)
-          const copy = `${STATE_DIR}/stills/${key}${extname(image) || '.png'}`
-          mkdirSync(dirname(workspace.path(copy)), { recursive: true })
-          cpSync(workspace.path(image), workspace.path(copy))
-          return copy
-        })
-        workspace.remember(key, kept)
-        if (shot) workspace.attachStill(shot, kept)
-        return done({ image: kept, cached: false, shot }, [workspace.path(kept)])
+        const images: Array<{ src: string; shot: string; image: string; cached: boolean }> = []
+        for (const [index, request] of requests.entries()) {
+          const image = cached[index] ?? rendered.get(keys[index]!)
+          if (!image) continue
+          if (!cached[index]) workspace.remember(keys[index]!, image)
+          const shot = shots[index]!
+          if (shot) workspace.attachStill(shot, image)
+          images.push({ src: request.src, shot, image, cached: Boolean(cached[index]) })
+        }
+        if (images.length === 0) return fail(failed.map((item) => `${item.src}:${item.error}`).join('\n') || '没有出任何静帧')
+        // 单页保持原来的回执形状
+        if (!rawBatch) {
+          const only = images[0]!
+          return done({ image: only.image, cached: only.cached, shot: only.shot }, [workspace.path(only.image)])
+        }
+        return done(
+          {
+            images,
+            ...(failed.length > 0 ? { failed, note: `有 ${failed.length} 页没出成:修好再单独出这几页` } : {}),
+          },
+          images.map((item) => workspace.path(item.image)),
+        )
       } catch (error) {
         return fail(error)
       }
@@ -407,9 +524,11 @@ export const filmTools: ToolDefinition[] = [
   {
     name: 'review_film',
     description:
-      '体检成片并回传联系表:黑帧、静止、静音、响度、真峰值、人声与配乐的电平差、音效压人声、镜头里长时间不动、时长与画幅。默认再让一个独立的审片上下文看一遍(策划 + 实测 + 联系表),把问题列回来;critique=false 可以只看数字。阈值都只是默认建议:这部片子有理由就用 limits 覆盖(覆盖会记进决策日志),不要为了过检查去改片子。默认每轮返修最多查两轮(maxRounds 可放宽),超过后把剩余问题写进交付说明。修完必须再渲一次再看。',
+      '体检成片并回传联系表:黑帧、静止、静音、响度、真峰值、人声与配乐的电平差、音效压人声、镜头里长时间不动、每一镜的运动能量、时长与画幅。默认再让一个独立的审片上下文看一遍(策划 + 实测 + 联系表 + 本轮改动镜头的原尺寸帧与运动条 + 开头三秒),把问题列回来;critique=false 可以只看数字。审片默认只审本轮改动过的镜头(长片不必每轮把整片重看一遍),配了 MOTIONSHOT_LLM_REVIEW_MODEL 就换一个模型审。' +
+      '长片整片(拆过段)只跑数字体检 + 跨段一致性抽查:每段抽几帧拼成一张小图,专看配色、字号、字体有没有跨段漂移,不再拼整片联系表;单镜的钩子、节奏与文字细节由各段自审负责(渲某一段的样片后审它,或传 scope="part")。阈值都只是默认建议:这部片子有理由就用 limits 覆盖(覆盖会记进决策日志),不要为了过检查去改片子。默认每轮返修最多查两轮(maxRounds 可放宽),超过后把剩余问题写进交付说明。修完必须再渲一次再看。',
     parameters: schema({
       out: str('成片文件名;缺省用最近一次渲染的输出'),
+      scope: str('审片范围:auto(缺省,拆过段的整片走跨段一致性抽查,样片与单段走分镜级审片包) / part(按段自审:本轮改动镜头、原尺寸帧、运动条、开头三秒) / film(整片:数字体检 + 跨段一致性抽查)', { enum: ['auto', 'part', 'film'] }),
       critique: { type: 'boolean', description: '是否让独立审片看一遍;缺省 true。传 false 会记进决策日志,交付说明里要写明这一轮没有人看过画面' },
       stills: { type: 'array', items: { type: 'string' }, description: '要抽原尺寸单帧的镜头 id(data-shot 或片段 id);缺省均匀抽最多 4 镜。审片说某镜看不清时用它定向补帧' },
       maxRounds: num('这一轮最多查几轮;缺省按质量档位(普通 2,MOTIONSHOT_QUALITY=premium 时 5);调低会记进决策日志'),
@@ -434,6 +553,12 @@ export const filmTools: ToolDefinition[] = [
       const out = (asked ?? workspace.rendered()?.out) ?? workspace.outName()
       const target = workspace.path(out)
       if (!existsSync(target)) return fail(`成片不存在:${out}(先 render_film)`)
+      // 审片范围先定下来:整片只跑数字体检 + 跨段一致性抽查,样片与单段走分镜级审片包
+      const parts = workspace.parts()
+      const askedScope = args.scope === 'part' || args.scope === 'film' ? args.scope : 'auto'
+      if (askedScope === 'film' && parts.length < 2) return fail('这部片子没有拆段(先 plan_parts):整片只有一段时没有跨段可抽查,按段自审即可(scope="part")')
+      let consistencyMode = parts.length >= 2 && (askedScope === 'film' || (askedScope === 'auto' && !out.startsWith(`${STATE_DIR}/samples/`)))
+      let consistencyScope: { columns: number; parts: Array<{ id: string; title: string; frames: number }> } | null = null
       const maxRounds = typeof args.maxRounds === 'number' && args.maxRounds > 0 ? args.maxRounds : qualityProfile().maxReviewRounds
       const overrides = limitsFrom(args.limits)
       const limits: ReviewLimits = { ...DEFAULT_REVIEW_LIMITS, ...overrides }
@@ -467,12 +592,55 @@ export const filmTools: ToolDefinition[] = [
         // 密度只是「画面别长时间不动」的粗略代理,冻结检测才是真判据:这里只给 info,不让它挤掉真正要修的
         for (const problem of density.problems) report.findings.push({ level: 'info', message: `画面密度:${problem}` })
       }
-      const sheet = await contactSheet(target)
-      // 联系表留在片子里,工作台的对话里要显示它
-      const kept = `${STATE_DIR}/stills/review-${rounds}.png`
+      // 运动能量:按镜的帧差。冻结检测只抓「完全不动」,缓慢推拉与轻微位移它一律放过
+      const pages = read ? read.project.film.tracks.flatMap((track) => track.clips).filter((clip) => clip.kind === 'page').sort((a, b) => a.at - b.at) : []
+      let motions: ShotMotion[] = []
+      try {
+        const samples = await motionProfile(target)
+        motions = shotMotion(samples, pages.map((clip) => ({ shot: clip.shot ?? clip.id, at: clip.at, seconds: clipLength(clip) ?? 0 })))
+        report.findings.push(...motionFindings(motions, limits.motionMinEnergy))
+      } catch (error) {
+        report.findings.push({ level: 'info', message: `运动能量没量出来(${error instanceof Error ? error.message : String(error)}):这一轮按联系表与静帧判断` })
+      }
+      // 成片可懂度:把整片混音转写出来和旁白稿比一遍。配乐压人声、旁白错位,数字体检看不出来
+      const stt = ctx.capabilities.stt
+      const voices = readVoiceIndex(workspace)
+      if (stt?.available && voices.length > 0) {
+        try {
+          const language = workspace.readJson<{ voiceLanguage?: string }>('film.json', {}).voiceLanguage
+          const heard = await transcribeFilm(target, stt, language)
+          const similarity = textSimilarity(voices.map((item) => item.text).join(''), heard)
+          report.findings.push({
+            level: similarity >= 0.8 ? 'info' : 'warning',
+            message: `成片可懂度:整片混音转写出来与旁白稿的相似度 ${similarity.toFixed(2)}${similarity >= 0.8 ? '' : '(低于 0.8:配乐或音效可能压住了人声,或旁白与画面错位;先看人声与配乐的电平差,再渲一小段听一遍)'}`,
+          })
+        } catch (error) {
+          report.findings.push({ level: 'info', message: `成片可懂度没测成(${error instanceof Error ? error.message : String(error)}):这一轮只有数字体检` })
+        }
+      }
+      // 给模型与工作台看的那张图留在片子里
+      const kept = `${STATE_DIR}/stills/review-${rounds}${consistencyMode ? '-consistency' : ''}.png`
       mkdirSync(dirname(workspace.path(kept)), { recursive: true })
-      cpSync(sheet, workspace.path(kept))
-      rmSync(sheet, { force: true })
+      if (consistencyMode) {
+        const spans: ReviewSpan[] = parts.map((part) => {
+          const span = partSpan(parts, part.id)
+          return { id: part.id, title: part.title, from: span?.from ?? 0, until: span?.until ?? part.seconds }
+        })
+        try {
+          const sheet = await consistencySheet(target, spans, { out: workspace.path(kept) })
+          const counts = new Map<string, number>()
+          for (const sample of sheet.samples) counts.set(sample.id, (counts.get(sample.id) ?? 0) + 1)
+          consistencyScope = { columns: sheet.columns, parts: spans.map((span) => ({ id: span.id, title: span.title ?? span.id, frames: counts.get(span.id) ?? 0 })) }
+        } catch (error) {
+          consistencyMode = false
+          report.findings.push({ level: 'info', message: `跨段一致性抽查图没生成(${error instanceof Error ? error.message : String(error)}):这一轮只有数字体检` })
+        }
+      }
+      if (!consistencyMode) {
+        const sheet = await contactSheet(target)
+        cpSync(sheet, workspace.path(kept))
+        rmSync(sheet, { force: true })
+      }
       // 字号量化:联系表每格只有 320 像素宽,字在图里只剩几个像素,读不读得清只能靠猜;这里按画幅把字号算成数字
       if (read) report.findings.push(...fontFindings(workspace, read.project.film, limits))
       // 附件:用途与入片情况进体检报告,交付说明里要写的东西这里就能看到
@@ -484,16 +652,27 @@ export const filmTools: ToolDefinition[] = [
       const stills: string[] = []
       /** 有原尺寸单帧的镜头 id:回执与审片提示词都要用它说明覆盖范围 */
       const covered: string[] = []
-      const llm = ctx.llm
-      if (llm && args.critique !== false && read) {
-        const pages = read.project.film.tracks
-          .flatMap((track) => track.clips)
-          .filter((clip) => clip.kind === 'page')
-          .sort((a, b) => a.at - b.at)
+      /** 运动条:一行一镜,给审片看动作顺不顺 */
+      const strips: string[] = []
+      /** 开头三秒:钩子按它判 */
+      const hook: string[] = []
+      /** 这一轮改动过的镜头;null 是读不到,按全片审 */
+      const changed = changedShotsOf(workspace)
+      // 审片可以换一个模型:配了 MOTIONSHOT_LLM_REVIEW_MODEL 就用它,没配还是导演这个
+      const llm = reviewLlmFromEnv() ?? ctx.llm
+      if (llm && args.critique !== false && read && !consistencyMode) {
         const askedShots = Array.isArray(args.stills) ? (args.stills as unknown[]).map((item) => String(item).trim()).filter(Boolean) : []
         const isAsked = (clip: Clip): boolean => askedShots.includes(clip.shot ?? '') || askedShots.includes(clip.id)
-        // 缺省均匀取最多 4 镜(每一镜的中点);给了 stills 就按点名的抽
-        const picked = askedShots.length > 0 ? pages.filter(isAsked) : pages.length <= 4 ? pages : [0, 1, 2, 3].map((slot) => pages[Math.floor(((slot + 0.5) * pages.length) / 4)]!)
+        // 点名就按点名的抽;否则优先抽本轮改动过的镜头(长片不必每轮把整片重看一遍);都没有就均匀取 4 镜
+        const changedPages = changed ? pages.filter((clip) => changed.includes(clip.shot ?? clip.id) || changed.includes(clip.id)) : []
+        const picked =
+          askedShots.length > 0
+            ? pages.filter(isAsked)
+            : changedPages.length > 0
+              ? changedPages.slice(0, 6)
+              : pages.length <= 4
+                ? pages
+                : [0, 1, 2, 3].map((slot) => pages[Math.floor(((slot + 0.5) * pages.length) / 4)]!)
         const notFound = askedShots.filter((id) => !pages.some((clip) => clip.shot === id || clip.id === id))
         if (notFound.length > 0) report.findings.push({ level: 'info', message: `原尺寸单帧:剪辑单里没有这些镜头,没抽到:${notFound.join('、')}` })
         for (const clip of picked) {
@@ -509,6 +688,38 @@ export const filmTools: ToolDefinition[] = [
             // 取不到这一帧不影响体检:联系表还在
           }
         }
+        // 运动条:前几镜各一条,从这一镜三分之一处起连取几帧
+        for (const clip of picked.slice(0, MAX_REVIEW_STRIPS)) {
+          const length = clipLength(clip) ?? 1
+          const out = `${STATE_DIR}/stills/review-${rounds}-${clip.id}-strip.jpg`
+          try {
+            await motionStrip(target, clip.at + length / 3, workspace.path(out))
+            if (statSync(workspace.path(out)).size <= MAX_SHEET_BYTES) strips.push(out)
+            else rmSync(workspace.path(out), { force: true })
+          } catch {
+            // 运动条是加分项:生成失败不影响这一轮
+          }
+        }
+        // 开头三秒:成片够长才抽
+        if (report.duration >= 3) {
+          for (const [index, at] of HOOK_FRAMES.entries()) {
+            const out = `${STATE_DIR}/stills/review-${rounds}-hook-${index}.jpg`
+            try {
+              await grabFrame(target, at, workspace.path(out))
+              if (statSync(workspace.path(out)).size <= MAX_SHEET_BYTES) hook.push(out)
+              else rmSync(workspace.path(out), { force: true })
+            } catch {
+              // 同上
+            }
+          }
+        }
+        // 图片总数封顶:联系表 1 + 开头 + 运动条之外,剩下的名额给原尺寸单帧
+        const room = Math.max(0, MAX_REVIEW_IMAGES - 1 - hook.length - strips.length)
+        if (stills.length > room) {
+          for (const extra of stills.slice(room)) rmSync(workspace.path(extra), { force: true })
+          stills.length = room
+          covered.length = room
+        }
       }
       // 独立审片:换一个干净的上下文看策划、实测与联系表,只列问题,不批准。
       // 审片失败(多半是超时)不能把已经跑完的数字体检一起丢掉:数字照样回,失败写进 critiqueError,
@@ -520,7 +731,19 @@ export const filmTools: ToolDefinition[] = [
       if (llm && args.critique !== false) {
         for (let attempt = 0; attempt < 2; attempt++) {
           try {
-            critique = await critiqueFilm({ llm, filmDir: workspace.home, report, sheet: workspace.path(kept), stills: stills.map((ref) => workspace.path(ref)), coverage: covered, allShots: read ? read.project.film.tracks.flatMap((track) => track.clips).filter((clip) => clip.kind === 'page').map((clip) => clip.shot ?? clip.id) : [], ...(ctx.signal ? { signal: ctx.signal } : {}) })
+            critique = await critiqueFilm({
+              llm,
+              filmDir: workspace.home,
+              report,
+              sheet: workspace.path(kept),
+              stills: stills.map((ref) => workspace.path(ref)),
+              strips: strips.map((ref) => workspace.path(ref)),
+              hook: hook.map((ref) => workspace.path(ref)),
+              coverage: covered,
+              allShots: pages.map((clip) => clip.shot ?? clip.id),
+              ...(consistencyScope ? { consistency: consistencyScope } : changed ? { changedShots: changed } : {}),
+              ...(ctx.signal ? { signal: ctx.signal } : {}),
+            })
             critiqueError = null
             break
           } catch (error) {
@@ -539,6 +762,7 @@ export const filmTools: ToolDefinition[] = [
         at: new Date().toISOString(),
         out,
         rounds,
+        scope: consistencyMode ? 'film' : 'part',
         ...(critique ? { verdict: critique.verdict, issues: critique.issues } : {}),
         ...(critiqueError ? { critiqueError } : {}),
         ...(args.critique === false ? { critiqueSkipped: true } : {}),
@@ -549,9 +773,10 @@ export const filmTools: ToolDefinition[] = [
       if (sheetBytes > MAX_SHEET_BYTES) {
         notes.push(`联系表 ${(sheetBytes / 1_000_000).toFixed(1)}MB 超过 ${MAX_SHEET_BYTES / 1_000_000}MB 上限:你和独立审片都看不到这张图,这一轮只有数字体检;要画面意见就用 render_stills 分镜头自己看`)
       }
+      if (consistencyMode) notes.push('整片只跑了数字体检与跨段一致性抽查(每段抽几帧,专看配色、字号、字体有没有跨段漂移);单镜的钩子、节奏与文字细节由各段自审负责:渲某一段的样片后 review_film(out=样片),或传 scope="part"')
       if (critiqueError) notes.push(`独立审片没有跑成(${critiqueError}):这一轮只有数字体检,没有人看过画面。${timedOut ? '超时后没有重试(重发只会把这一轮再拖一遍);' : ''}修完再渲一次后重试 review_film,不要用 critique=false 绕过`)
       if (args.critique === false) notes.push('这一轮你传了 critique=false:只有数字体检,没有人看过画面,交付说明里要写明')
-      if (llm && args.critique !== false && covered.length === 0) notes.push('没有抽到任何原尺寸单帧:审片只能看联系表,文字细节它读不出来')
+      if (llm && args.critique !== false && !consistencyMode && covered.length === 0) notes.push('没有抽到任何原尺寸单帧:审片只能看联系表,文字细节它读不出来')
       if (critique && critique.verdict === 'unsure') notes.push('审片对部分项目看不准(unsure):那不是问题,不要为它返工;看不清的地方自己用 render_stills 或渲一小段样片确认')
       if (rounds > maxRounds) notes.push(`已超过 ${maxRounds} 轮:把剩余问题列进交付说明,带警告交付`)
       return done(
@@ -561,9 +786,14 @@ export const filmTools: ToolDefinition[] = [
           density,
           critique,
           ...(critiqueError ? { critiqueError } : {}),
+          scope: consistencyMode ? 'film' : 'part',
           sheet: kept,
+          ...(consistencyScope ? { consistency: { image: kept, ...consistencyScope } } : {}),
           ...(stills.length > 0 ? { stills } : {}),
           ...(covered.length > 0 ? { stillShots: covered } : {}),
+          ...(strips.length > 0 ? { strips } : {}),
+          ...(hook.length > 0 ? { hook } : {}),
+          ...(changed ? { changedShots: changed } : {}),
           rounds,
           maxRounds,
           ...(Object.keys(overrides).length > 0 ? { limits: overrides } : {}),

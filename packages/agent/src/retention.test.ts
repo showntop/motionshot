@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { STATE_DIR } from '@motionshot/protocol'
 import { maxSeq, readShard, readViews, roundLabel, shardFile } from './conversation.js'
-import { compactShards, keepRoundsFromEnv, pruneObjects, pruneSpans, spanKeepDaysFromEnv } from './retention.js'
+import { compactShards, keepLargeFromEnv, keepRoundsFromEnv, largeObjectBytesFromEnv, pruneObjects, pruneSpans, spanKeepDaysFromEnv } from './retention.js'
 
 let dir = ''
 beforeEach(() => {
@@ -133,6 +133,31 @@ describe('改前内容的保留策略', () => {
 
   it('没有 objects/ 目录时什么都不做', () => {
     expect(pruneObjects(dir, [])).toEqual([])
+  })
+
+  it('大对象只留最近几份:成片这类几百 MB 的改前副本不能每轮存一份;小文件不动', () => {
+    const big = (name: string, minutesAgo: number): void => {
+      mkdirSync(objects(), { recursive: true })
+      const file = join(objects(), name)
+      writeFileSync(file, 'x'.repeat(64))
+      const at = new Date(Date.now() - minutesAgo * 60_000)
+      utimesSync(file, at, at)
+    }
+    big('oldest', 30)
+    big('middle', 20)
+    big('newest', 10)
+    put('small', 30)
+    // 都还被变更集引用:按体积裁,留最近两份;小文件不参与
+    expect(pruneObjects(dir, ['oldest', 'middle', 'newest', 'small'], { largeBytes: 32, keepLarge: 2 })).toEqual(['oldest'])
+    expect(readdirSync(objects()).sort()).toEqual(['middle', 'newest', 'small'])
+    expect(pruneObjects(dir, ['middle', 'newest', 'small'], { largeBytes: 32, keepLarge: 1 })).toEqual(['middle'])
+    // 不按体积裁:全部留着
+    expect(pruneObjects(dir, ['newest', 'small'], { largeBytes: 0 })).toEqual([])
+    // 阈值与份数从环境变量读
+    expect(largeObjectBytesFromEnv({})).toBe(32 * 1024 * 1024)
+    expect(largeObjectBytesFromEnv({ MOTIONSHOT_OBJECT_LARGE_MB: '8' })).toBe(8 * 1024 * 1024)
+    expect(keepLargeFromEnv({})).toBe(2)
+    expect(keepLargeFromEnv({ MOTIONSHOT_OBJECT_KEEP_LARGE: '5' })).toBe(5)
   })
 })
 

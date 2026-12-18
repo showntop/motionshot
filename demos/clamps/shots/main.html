@@ -1,0 +1,269 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<link rel="stylesheet" href="../assets/fonts/fonts.css">
+<style>
+  html, body { margin: 0; height: 100%; background: #05060a; overflow: hidden; }
+  canvas { display: block; width: 100%; height: 100%; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+const HITS = [
+  [0.28, '10'],
+  [1.45, '9'],
+  [2.45, '8'],
+  [3.30, '7'],
+  [4.05, '6'],
+  [4.70, '5'],
+  [5.25, '4'],
+  [5.72, '3'],
+  [6.10, '2'],
+  [6.40, '1'],
+  [6.68, '0'],
+]
+const RELEASE = 7.18
+const WORD = 7.62
+
+const canvas = document.getElementById('c')
+const ctx = canvas.getContext('2d')
+
+function clamp(v, a, b) { return Math.max(a, Math.min(b, v)) }
+function easeOutExpo(u) { return u >= 1 ? 1 : 1 - Math.pow(2, -10 * u) }
+function easeInCubic(u) { return u * u * u }
+function mulberry32(a) {
+  return function () {
+    a |= 0
+    a = (a + 0x6d2b79f5) | 0
+    let x = Math.imul(a ^ (a >>> 15), 1 | a)
+    x = (x + Math.imul(x ^ (x >>> 7), 61 | x)) ^ x
+    return ((x ^ (x >>> 14)) >>> 0) / 4294967296
+  }
+}
+function shake(time, at, dur, amp) {
+  const u = (time - at) / dur
+  if (u < 0 || u >= 1) return [0, 0]
+  const a = amp * (1 - u)
+  return [Math.sin(u * 56) * a, Math.cos(u * 44) * a * 0.45]
+}
+
+const rand = mulberry32(7)
+const sparks = []
+for (let i = 0; i < 56; i++) {
+  const side = i < 28 ? -1 : 1
+  const ang = (rand() - 0.5) * 1.1 + (side < 0 ? Math.PI : 0)
+  sparks.push({
+    side,
+    ox: side < 0 ? 210 : 1710,
+    oy: 360 + rand() * 360,
+    vx: Math.cos(ang) * (420 + rand() * 900) * side * -1 * side,
+    vy: Math.sin(ang) * (280 + rand() * 520) - 80,
+    life: 0.7 + rand() * 0.7,
+    r: 1.2 + rand() * 2.2,
+  })
+}
+for (const s of sparks) s.vx = Math.abs(s.vx) * s.side
+
+const grain = document.createElement('canvas')
+grain.width = 160
+grain.height = 160
+const gtx = grain.getContext('2d')
+const noise = gtx.createImageData(160, 160)
+const nr = mulberry32(3)
+for (let i = 0; i < noise.data.length; i += 4) {
+  const v = nr() * 255
+  noise.data[i] = noise.data[i + 1] = noise.data[i + 2] = v
+  noise.data[i + 3] = 255
+}
+gtx.putImageData(noise, 0, 0)
+
+function begin() {
+  const w = window.innerWidth
+  const h = window.innerHeight
+  if (canvas.width !== w || canvas.height !== h) {
+    canvas.width = w
+    canvas.height = h
+  }
+  ctx.setTransform(w / 1920, 0, 0, h / 1080, 0, 0)
+}
+
+function currentHit(time) {
+  let hit = null
+  for (const item of HITS) if (time >= item[0]) hit = item
+  return hit
+}
+
+function beam(x, y, radius, inner, mid, a0, a1) {
+  const g = ctx.createRadialGradient(x, y, 0, x, y, radius)
+  g.addColorStop(0, `rgba(${inner},${a0})`)
+  g.addColorStop(0.2, `rgba(${mid},${a1})`)
+  g.addColorStop(1, 'rgba(0,0,0,0)')
+  ctx.fillStyle = g
+  ctx.fillRect(0, 0, 1920, 1080)
+}
+
+function bar(x, y, open) {
+  ctx.save()
+  ctx.translate(x, y)
+  const g = ctx.createLinearGradient(-46, 0, 46, 0)
+  g.addColorStop(0, '#1a1e26')
+  g.addColorStop(0.45, '#8d97a6')
+  g.addColorStop(1, '#12151b')
+  ctx.fillStyle = g
+  ctx.fillRect(-46, -340, 92, 680)
+  ctx.fillStyle = 'rgba(255,255,255,0.18)'
+  ctx.fillRect(-46, -340, 8, 680)
+  for (const by of [-180, 0, 180]) {
+    ctx.beginPath()
+    ctx.fillStyle = '#0c0e12'
+    ctx.arc(0, by, 16, 0, Math.PI * 2)
+    ctx.fill()
+    ctx.beginPath()
+    ctx.fillStyle = open > 0.2 ? '#ffb15a' : '#5c6572'
+    ctx.arc(0, by, 6, 0, Math.PI * 2)
+    ctx.fill()
+  }
+  ctx.restore()
+}
+
+function drawNumber(text, time, at) {
+  const u = easeOutExpo(clamp((time - at) / 0.14, 0, 1))
+  const y = 520 + (1 - u) * -120
+  const crack = text === '0' ? clamp((time - at) / 0.16, 0, 1) : 0
+  ctx.save()
+  ctx.font = '700 340px Num'
+  ctx.textAlign = 'center'
+  ctx.textBaseline = 'middle'
+  ctx.fillStyle = '#f4f7fb'
+  ctx.fillText(text, 960, y)
+  if (crack > 0) {
+    ctx.strokeStyle = '#ffb15a'
+    ctx.lineWidth = 10
+    ctx.lineCap = 'square'
+    ctx.beginPath()
+    const width = 280 * crack
+    ctx.moveTo(960 - 140, y + 8)
+    ctx.lineTo(960 - 140 + width, y + 8)
+    ctx.stroke()
+  }
+  ctx.restore()
+  const line = easeOutExpo(clamp((time - at) / 0.08, 0, 1))
+  ctx.save()
+  ctx.globalAlpha = 0.35 + line * 0.65
+  ctx.strokeStyle = '#f4f7fb'
+  ctx.lineWidth = 3
+  ctx.beginPath()
+  const width = 280 + line * 220
+  ctx.moveTo(960 - width / 2, 730)
+  ctx.lineTo(960 - width / 2 + width * line, 730)
+  ctx.stroke()
+  ctx.restore()
+}
+
+function drawSparks(time) {
+  const age = time - RELEASE
+  if (age <= 0) return
+  for (const s of sparks) {
+    const u = age / s.life
+    if (u < 0 || u > 1) continue
+    const x = s.ox + s.vx * age
+    const y = s.oy + s.vy * age + age * age * 420
+    ctx.globalAlpha = (1 - u) * 0.9
+    ctx.fillStyle = u < 0.25 ? '#fff4e5' : '#ffb15a'
+    ctx.beginPath()
+    ctx.arc(x, y, s.r * (1 - u * 0.5), 0, Math.PI * 2)
+    ctx.fill()
+  }
+  ctx.globalAlpha = 1
+}
+
+function drawWord(time) {
+  const u = easeOutExpo(clamp((time - WORD) / 0.45, 0, 1))
+  if (u <= 0) return
+  ctx.save()
+  ctx.globalAlpha = clamp(u * 1.4, 0, 1)
+  ctx.fillStyle = '#f7f4ee'
+  ctx.font = '400 200px Ink'
+  ctx.textAlign = 'center'
+  ctx.textBaseline = 'middle'
+  const y = 520 + (1 - u) * 30
+  ctx.fillText('起飞', 960, y)
+  ctx.fillText('起飞', 962, y)
+  ctx.restore()
+}
+
+function frame(time) {
+  begin()
+  ctx.fillStyle = '#05060a'
+  ctx.fillRect(0, 0, 1920, 1080)
+
+  const release = clamp((time - RELEASE) / 0.5, 0, 1)
+  const blown = easeInCubic(release)
+  const flash = time > RELEASE ? Math.exp(-(time - RELEASE) * 3.2) : 0
+  const breathe = 0.85 + Math.sin(time * 1.3) * 0.08
+  const sodium = (1 - blown) * breathe
+  beam(960, 480, 720, '255,236,214', '255,177,90', 0.28 * sodium + flash * 0.7, 0.12 * sodium + flash * 0.25)
+
+  let sx = 0
+  let sy = 0
+  const hit = currentHit(time)
+  if (hit && time < RELEASE) {
+    const amp = hit[1] === '0' ? 16 : hit[1] === '10' || hit[1] === '5' ? 10 : 6
+    ;[sx, sy] = shake(time, hit[0], 0.11, amp)
+  }
+  const relShake = shake(time, RELEASE, 0.18, 22)
+  sx += relShake[0]
+  sy += relShake[1]
+
+  ctx.save()
+  ctx.translate(sx, sy)
+  bar(210 - blown * 520, 540, release)
+  bar(1710 + blown * 520, 540, release)
+  if (hit && time < WORD) drawNumber(hit[1], time, hit[0])
+  if (time >= RELEASE) {
+    const age = time - RELEASE
+    ctx.save()
+    ctx.globalAlpha = Math.max(0, 1 - age / 0.7)
+    ctx.strokeStyle = '#ffe1b8'
+    ctx.lineWidth = 4
+    ctx.beginPath()
+    ctx.arc(960, 520, 30 + age * 820, 0, Math.PI * 2)
+    ctx.stroke()
+    ctx.restore()
+  }
+  drawSparks(time)
+  if (time >= WORD) drawWord(time)
+  ctx.restore()
+
+  const g = ctx.createRadialGradient(960, 540, 280, 960, 540, 1100)
+  g.addColorStop(0, 'rgba(0,0,0,0)')
+  g.addColorStop(1, 'rgba(0,0,0,0.72)')
+  ctx.fillStyle = g
+  ctx.fillRect(0, 0, 1920, 1080)
+
+  const pattern = ctx.createPattern(grain, 'repeat')
+  if (pattern) {
+    const ox = Math.floor((time * 18) % 160)
+    const oy = Math.floor((time * 11) % 160)
+    ctx.save()
+    ctx.globalAlpha = 0.06
+    ctx.translate(-ox, -oy)
+    ctx.fillStyle = pattern
+    ctx.fillRect(ox, oy, 1920 + 160, 1080 + 160)
+    ctx.restore()
+  }
+}
+
+window.film = {
+  duration: 12,
+  ready: Promise.all([
+    document.fonts.load('700 340px Num'),
+    document.fonts.load('400 200px Ink'),
+  ]).then(() => document.fonts.ready),
+  frame,
+}
+</script>
+</body>
+</html>

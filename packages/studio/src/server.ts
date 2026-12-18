@@ -7,11 +7,12 @@ import { spawn } from 'node:child_process'
 import { copyFileSync, createReadStream, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { dirname, extname, join, resolve } from 'node:path'
-import { Agent, FilmWorkspace, MAX_ATTACHMENTS, audioSources, fillOpenClips, llmFromEnv, llmProviders, materialsReport, providerBaseUrl, readPending, readViews, resolveLLMProvider, roundLabel, runParts, runShots, shardFile, storeAttachments, usageLabel, workspaceScopeTools, workspaceSystemPrompt, type AgentEvent, type AgentOutcome, type ConversationItem, type LLM, type Pause, type RoundUsage, type StoredAttachment } from '@motionshot/agent'
+import { Agent, FilmWorkspace, MAX_ATTACHMENTS, REASONING_EFFORTS, audioSources, beatsOnTimeline, fillOpenClips, llmFromEnv, llmProviders, materialsReport, normalizeReasoningEffort, providerBaseUrl, readPending, readViews, resolveLLMProvider, roundLabel, runParts, runShots, shardFile, shotLlmFromEnv, storeAttachments, usageLabel, workspaceScopeTools, workspaceSystemPrompt, type AgentEvent, type AgentOutcome, type ConversationItem, type LLM, type Pause, type RoundUsage, type StoredAttachment } from '@motionshot/agent'
 import { capabilitySummary, createCapabilities, selectTts, type Capabilities } from '@motionshot/capabilities'
 import { lemoPackInfo, lemoStyleFrame, listReferences, type ReferenceOptions } from '@motionshot/guides'
 import { filmKey, pruneSegmentCache, renderFilmSmart, renderStills } from '@motionshot/render'
 import { SETTING_GROUPS, SETTING_KEYS, SettingsError, formatEnvValue, settingsView, updateEnv, validateSettings } from './settings.js'
+import { createHotFeed, listShowcase } from './inspiration.js'
 import { filmRecord, humanDecisions, libraryService, openLibraryDatabase, workspaceRecord, type FilmRow, type FilmStatus, type HumanDecisions, type WorkspaceRow } from '@motionshot/store'
 import { ffmpegPath, grabFrame, probe, review } from '@motionshot/review'
 import {
@@ -37,6 +38,10 @@ export interface StudioOptions {
   envFromShell?: string[]
   /** 案例目录;缺省取仓库根下的 cases/(装成 npm 包时没有案例,列表为空) */
   casesDir?: string
+  /** 热点抓取用的 fetch(测试注入用);缺省用全局 fetch */
+  hotFetch?: typeof fetch
+  /** 热点结果缓存毫秒数;缺省 20 分钟 */
+  hotCacheMs?: number
 }
 
 
@@ -234,6 +239,8 @@ interface Session {
   viewers: Set<Viewer>
   /** 一轮进行中的事件出口:agent 发来的用量事件还没带累计,在这里补上再发出去 */
   emit: ((event: AgentEvent | StudioEvent) => void) | null
+  /** 模型配置换过:进行中的这一轮先用旧 LLM 跑完,收尾后丢掉旧 agent,下一轮按新配置重建 */
+  stale: boolean
   /** 托管开关:界面上每轮可切,发消息时带上;下一轮生效 */
   autopilot: boolean
   /** 每轮收尾前发一次的用量与耗时:上一轮与累计,状态接口读它(对话里那一行小字的悬停说明);还没有任何一轮时为 null */
@@ -248,15 +255,21 @@ interface UsageView {
   total: RoundUsage
 }
 
-/** 两轮用量相加 */
-const plusUsage = (a: RoundUsage, b: RoundUsage): RoundUsage => ({
-  requests: a.requests + b.requests,
-  promptTokens: a.promptTokens + b.promptTokens,
-  completionTokens: a.completionTokens + b.completionTokens,
-  cachedTokens: a.cachedTokens + b.cachedTokens,
-  totalTokens: a.totalTokens + b.totalTokens,
-  elapsedMs: a.elapsedMs + b.elapsedMs,
-})
+/** 两轮用量相加;费用只有两轮都估得出来才相加,有一轮没价格就不给累计费用(不拿半截数字充数) */
+const plusUsage = (a: RoundUsage, b: RoundUsage): RoundUsage => {
+  const cost = typeof a.cost === 'number' && typeof b.cost === 'number' ? a.cost + b.cost : null
+  const currency = b.currency ?? a.currency
+  return {
+    requests: a.requests + b.requests,
+    promptTokens: a.promptTokens + b.promptTokens,
+    completionTokens: a.completionTokens + b.completionTokens,
+    cachedTokens: a.cachedTokens + b.cachedTokens,
+    totalTokens: a.totalTokens + b.totalTokens,
+    elapsedMs: a.elapsedMs + b.elapsedMs,
+    cost,
+    ...(currency === undefined ? {} : { currency }),
+  }
+}
 
 /**
  * 制作进度:按片子里的实物算(文件与剪辑单),不看工具调用的名字。
@@ -544,6 +557,10 @@ function isPlaceholderFilmLabel(label: string | undefined): boolean {
 export async function startStudioServer(options: StudioOptions): Promise<Studio> {
   const root = libraryRoot(options.rootDir)
   const casesDir = resolve(options.casesDir ?? join(import.meta.dirname, '..', '..', '..', 'cases'))
+  const hotFeed = createHotFeed({
+    ...(options.hotFetch ? { fetchImpl: options.hotFetch } : {}),
+    ...(options.hotCacheMs !== undefined ? { cacheMs: options.hotCacheMs } : {}),
+  })
   const maxBody = options.maxBodyBytes ?? MAX_BODY_BYTES
   mkdirSync(root, { recursive: true })
   // 库:结构升级失败就拒绝启动,不带着半新半旧的结构跑
@@ -606,6 +623,22 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
   let capabilities: Capabilities = options.capabilities
   const settings = { envFile: options.envFile ?? null, fromShell: options.envFromShell ?? [] }
 
+  /**
+   * 换模型、思考强度或改设置后重建会话(状态都在磁盘上,重建不丢东西);页面会重新订阅。
+   * 空闲会话直接丢掉;正在进行的一轮不打断:标记 stale,让它用旧 LLM 跑完,收尾后下一轮再按新配置重建。
+   */
+  const resetSessions = (): void => {
+    for (const [key, session] of [...sessions.entries()]) {
+      if (session.busy) {
+        session.stale = true
+        continue
+      }
+      for (const viewer of session.viewers) viewer.res.end()
+      session.viewers.clear()
+      sessions.delete(key)
+    }
+  }
+
   /** 每部片子一个会话:同一个 FilmWorkspace 实例,这一轮的记账状态才对得上 */
   const sessionOf = (ws: string, film: string): Session | null => {
     const entry = findFilm(root, ws, film)
@@ -649,6 +682,7 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
       seq: 0,
       viewers: new Set(),
       emit: null,
+      stale: false,
       autopilot: kept?.autopilot ?? false,
       usage: kept?.usage ?? null,
     }
@@ -708,6 +742,7 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
       seq: 0,
       viewers: new Set(),
       emit: null,
+      stale: false,
       autopilot: kept?.autopilot ?? false,
       usage: kept?.usage ?? null,
     }
@@ -984,6 +1019,8 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
       seq: session.seq,
       humanOverrides: workspace.overrides(),
       cues: cuesOf(dir, read?.project.film ?? null),
+      /** 配乐量出稳定节拍时的拍点(已换算到成片时间轴);没量过、量不出稳定节拍或没有配乐时为 null,时间线不画拍点刻度 */
+      beats: beatsOnTimeline(workspace, read?.project.film ?? null),
       /** 时间线为什么是空的:界面上自查用(成片在却画不出轨道时把这些列出来) */
       diagnostics: {
         filmHtml: existsSync(join(dir, FILM_FILE)),
@@ -1143,7 +1180,12 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
     // 挂起后接着答时这一轮在库里已经存在(running),基线要退到它前面:
     // 否则快照已经含这一轮的气泡,重放事件再加一遍,刷新后就会看到两条一样的消息
     const roundBefore = agent.pending ? agent.currentRound - 1 : agent.currentRound
-    const running = task(session)
+    let running: Promise<AgentOutcome>
+    try {
+      running = task(session)
+    } catch (error) {
+      running = Promise.reject(error)
+    }
     session.roundBefore = roundBefore
     running
       .then((outcome) => {
@@ -1153,6 +1195,11 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
       .finally(() => {
         session.busy = false
         session.emit = null
+        // 这一轮跑的时候换过模型:旧 agent 攥着旧 LLM,丢掉它,下一句再按新配置造
+        if (session.stale) {
+          session.stale = false
+          session.agent = null
+        }
         for (const viewer of session.viewers) {
           if (viewer.closeAtEnd) {
             session.viewers.delete(viewer)
@@ -1340,6 +1387,23 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
           })),
         })
       }
+      // 全网热点:起手页灵感的实时来源;抓不到时退回离线精选,不让页面空着
+      if (path === '/api/hot' && req.method === 'GET') {
+        return json(res, 200, { topics: await hotFeed.list() })
+      }
+      // 热点封面图:只转发缓存里登记的来源图片,不接受任意 URL
+      const hotImage = /^\/api\/hot\/image\/([^/]+)$/.exec(path)
+      if (hotImage && req.method === 'GET') {
+        const image = await hotFeed.image(decodeURIComponent(hotImage[1]!))
+        if (!image) return json(res, 404, { error: '没有这张热点图' })
+        res.writeHead(200, { 'content-type': image.type, 'content-length': image.data.length, 'cache-control': 'public, max-age=3600' })
+        res.end(image.data)
+        return
+      }
+      // 本地优秀案例(已安装的外部风格包样片):有真画面、片名与故事钩子;没装包时为空
+      if (path === '/api/showcase' && req.method === 'GET') {
+        return json(res, 200, { items: listShowcase(options.references ?? {}) })
+      }
       const caseFile = /^\/api\/cases\/([a-z0-9-]+)\/(poster|film)$/.exec(path)
       if (caseFile && req.method === 'GET') {
         const info = readCase(casesDir, caseFile[1]!)
@@ -1376,8 +1440,7 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
         }
         // 换上新的模型与能力。已有的会话还攥着旧的模型:全部重建(状态都在磁盘上,重建不丢东西);
         // 它们的事件连接一并收掉,页面会重新订阅
-        for (const session of sessions.values()) for (const viewer of session.viewers) viewer.res.end()
-        sessions.clear()
+        resetSessions()
         llm = llmFromEnv(process.env)
         capabilities = createCapabilities({ audioSources: audioSources() })
         modelsCache = null
@@ -1388,9 +1451,11 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
         const providers = llmProviders(process.env)
         const current = process.env.MOTIONSHOT_LLM_MODEL?.trim() ?? ''
         const active = resolveLLMProvider(process.env)?.provider.id ?? ''
-        if (providers.length === 0) return json(res, 200, { models: [], current, provider: active, providers: [], reason: '还没有配置模型:先在「设置」里填接口地址、密钥与模型名' })
+        const reasoningEffort = normalizeReasoningEffort(process.env.MOTIONSHOT_LLM_REASONING_EFFORT) ?? ''
+        const reasoningEfforts = [...REASONING_EFFORTS]
+        if (providers.length === 0) return json(res, 200, { models: [], current, provider: active, providers: [], reasoningEffort, reasoningEfforts, reason: '还没有配置模型:先在「设置」里填接口地址、密钥与模型名' })
         const cached = modelsCache && Date.now() - modelsCache.at < 60_000 ? modelsCache : null
-        if (cached) return json(res, 200, { models: cached.models, current, provider: active, providers: cached.providers, ...(cached.reason ? { reason: cached.reason } : {}) })
+        if (cached) return json(res, 200, { models: cached.models, current, provider: active, providers: cached.providers, reasoningEffort, reasoningEfforts, ...(cached.reason ? { reason: cached.reason } : {}) })
         // 每家自己探 /models;探不到就用配置里写的 MODELS,都没有就留空靠手输(别让一家拖住整张表)
         const listed = await Promise.all(providers.map(async (provider) => {
           let models = provider.models.slice()
@@ -1414,7 +1479,7 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
         const failed = listed.filter((item) => item.reason)
         const reason = failed.length ? `${failed.map((item) => `${item.label}:${item.reason}`).join(';')}(可以直接输入模型名)` : ''
         modelsCache = { at: Date.now(), models, providers: listed, reason }
-        return json(res, 200, { models, current, provider: active, providers: listed, ...(reason ? { reason } : {}) })
+        return json(res, 200, { models, current, provider: active, providers: listed, reasoningEffort, reasoningEfforts, ...(reason ? { reason } : {}) })
       }
       if (path === '/api/model' && req.method === 'POST') {
         const body = (await readBody(req, maxBody)) as { model?: unknown; provider?: unknown }
@@ -1430,7 +1495,6 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
         // 点名入口就认它;没点名按模型名找,找不到再退默认,和 llmFromEnv 的规则保持一致
         const resolved = resolveLLMProvider(named ? { ...process.env, MOTIONSHOT_LLM_PROVIDER: named } : process.env, model)
         if (!resolved) return json(res, 400, { error: '这个模型没有可用的入口:先在「设置」里配好密钥,或在 .env 里加一段 MOTIONSHOT_LLM_PROVIDER_<ID>_*' })
-        if ([...sessions.values()].some((session) => session.busy)) return json(res, 409, { error: '有一轮还在进行,等它结束再换模型' })
         const patch = { MOTIONSHOT_LLM_MODEL: model, MOTIONSHOT_LLM_PROVIDER: resolved.provider.id === 'default' ? '' : resolved.provider.id }
         if (settings.envFile) writeFileSync(settings.envFile, updateEnv(existsSync(settings.envFile) ? readFileSync(settings.envFile, 'utf8') : null, patch), { mode: 0o600 })
         for (const [key, value] of Object.entries(patch)) {
@@ -1438,11 +1502,26 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
           else delete process.env[key]
         }
         // 换模型和改设置一样:已有的会话还攥着旧模型,全部重建(状态都在磁盘上),页面会重新订阅
-        for (const session of sessions.values()) for (const viewer of session.viewers) viewer.res.end()
-        sessions.clear()
+        resetSessions()
         llm = llmFromEnv(process.env)
         modelsCache = null
         return json(res, 200, { ok: true, model, provider: resolved.provider.id, persisted: settings.envFile !== null })
+      }
+      // 思考强度:写进 .env 并立刻生效;留空表示跟随网关默认,不发这个字段
+      if (path === '/api/reasoning' && req.method === 'POST') {
+        const body = (await readBody(req, maxBody)) as { effort?: unknown }
+        const raw = typeof body.effort === 'string' ? body.effort.trim().toLowerCase() : ''
+        const effort = normalizeReasoningEffort(raw) ?? ''
+        if (raw && !effort) return json(res, 400, { error: `思考强度只支持 ${REASONING_EFFORTS.join(' / ')}(留空表示跟随网关)` })
+        const patch = { MOTIONSHOT_LLM_REASONING_EFFORT: effort }
+        if (settings.envFile) writeFileSync(settings.envFile, updateEnv(existsSync(settings.envFile) ? readFileSync(settings.envFile, 'utf8') : null, patch), { mode: 0o600 })
+        if (effort) process.env.MOTIONSHOT_LLM_REASONING_EFFORT = effort
+        else delete process.env.MOTIONSHOT_LLM_REASONING_EFFORT
+        // 会话里的 agent 还攥着旧 LLM:全部重建,页面会重新订阅
+        resetSessions()
+        llm = llmFromEnv(process.env)
+        modelsCache = null
+        return json(res, 200, { ok: true, reasoningEffort: effort, persisted: settings.envFile !== null })
       }
       // 旁白音色:列出某家供应商的音色;试听一句(返回音频字节,不落盘)
       if (path === '/api/tts/voices' && req.method === 'GET') {
@@ -1836,7 +1915,10 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
               session.busy = false
               session.directing = false
               // 挂起的问题与这一段的对话都在磁盘上:会话里的 agent 重读一遍,对话栏才接得上
-              session.agent?.reload()
+              if (session.stale) {
+                session.stale = false
+                session.agent = null
+              } else session.agent?.reload()
               reindex(session)
             })
           return json(res, 202, { started: true })
@@ -1858,9 +1940,10 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
             filmDir: session.workspace.home,
             shots,
             record: session.workspace.record,
-            llm,
+            // 写手可以换模型:配了 MOTIONSHOT_LLM_SHOT_MODEL 就用它,没配还是导演这个
+            llm: shotLlmFromEnv(process.env) ?? llm,
             capabilities,
-            references: { casesDir, ...(options.references ?? {}) },
+            references: { casesDir, workspaceDir: resolve(session.workspace.home, '..'), ...(options.references ?? {}) },
             ...(typeof body.workers === 'number' ? { workers: body.workers } : {}),
           })
             .then((result) => {
@@ -1879,7 +1962,10 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
               session.busy = false
               session.directing = false
               // 写手的轮次与改动都在磁盘上:会话里的 agent 重读一遍,列表里的状态也重算
-              session.agent?.reload()
+              if (session.stale) {
+                session.stale = false
+                session.agent = null
+              } else session.agent?.reload()
               reindex(session)
             })
           return json(res, 202, { started: true, shots: shots.length })

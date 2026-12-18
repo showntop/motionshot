@@ -39,6 +39,8 @@ export interface Reference {
 export interface ReferenceOptions {
   /** 片子目录:读 .state/guides/*.md */
   filmDir?: string
+  /** 工作区目录:读沉淀下来的做法(.state/guides/*.md)与画面引擎(assets/engine/<名>/) */
+  workspaceDir?: string
   /** 案例目录:每部案例是一个可读的范例工程 */
   casesDir?: string | null
   /** 外部风格包 Lemo 的位置;缺省读 LEMO_LIB,再缺省 ~/lemo-opuscar */
@@ -106,6 +108,46 @@ function filmRefs(filmDir: string | undefined): Reference[] {
       path: join(dir, file),
       source: 'film' as const,
     }))
+}
+
+/** 工作区里沉淀下来的东西:做法(.state/guides/*.md)与画面引擎(assets/engine/<名>/) */
+function workspaceRefs(workspaceDir: string | undefined): Reference[] {
+  if (!workspaceDir) return []
+  const refs: Reference[] = []
+  const dir = join(workspaceDir, FILM_STATE_DIR, 'guides')
+  if (existsSync(dir)) {
+    for (const file of readdirSync(dir).filter((name) => name.endsWith('.md') && name === name.toLowerCase()).sort()) {
+      const name = file.slice(0, -3)
+      refs.push({
+        id: `guide:workspace-${name}`,
+        kind: 'method',
+        title: `工作区做法:${name}`,
+        description: '这个工作区里沉淀下来的做法,新片子可以直接用',
+        path: join(dir, file),
+        source: 'film',
+      })
+    }
+  }
+  const engines = join(workspaceDir, 'assets', 'engine')
+  if (existsSync(engines)) {
+    for (const name of readdirSync(engines).sort()) {
+      const path = join(engines, name)
+      try {
+        if (!statSync(path).isDirectory()) continue
+      } catch {
+        continue
+      }
+      refs.push({
+        id: `example:engine-${name}`,
+        kind: 'example-src',
+        title: `画面引擎:${name}`,
+        description: '这个工作区里沉淀下来的画面代码:色板、字体、缓动与绘制原语',
+        path,
+        source: 'film',
+      })
+    }
+  }
+  return refs
 }
 
 function caseRefs(casesDir: string | null | undefined): Reference[] {
@@ -228,7 +270,7 @@ export function lemoPackInfo(options: ReferenceOptions = {}): LemoPackInfo | nul
 
 /** 列出可用的参考。不带检索词只给常驻的;带上检索词就按 id、标题、描述、标签匹配 */
 export function listReferences(options: ReferenceOptions = {}, query = ''): Reference[] {
-  const all = [...builtinRefs(), ...filmRefs(options.filmDir), ...caseRefs(options.casesDir), ...lemoRefs(lemoLibOf(options))]
+  const all = [...builtinRefs(), ...filmRefs(options.filmDir), ...workspaceRefs(options.workspaceDir), ...caseRefs(options.casesDir), ...lemoRefs(lemoLibOf(options))]
   const needle = query.trim().toLowerCase()
   if (!needle) return all.filter((ref) => !ref.hidden)
   return all.filter((ref) => [ref.id, ref.title, ref.description, ...(ref.tags ?? [])].some((text) => text.toLowerCase().includes(needle)))

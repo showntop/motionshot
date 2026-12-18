@@ -17,6 +17,7 @@ import { capabilitySummary, createCapabilities, type Capabilities } from '@motio
 import { executeTool, qualityProfile, readOnlyToolNames, toolDefinitionsOf, toolNote, autoReply, tryRead, type Pause, type ToolContext, type ToolDefinition, type ToolRun, type WriteGuard } from './tools/index.js'
 import { systemPrompt } from './prompt.js'
 import { audioSources } from './audio.js'
+import { budgetVerdict, costBudgetFromEnv, currencyFromEnv, estimateCost, formatCost, paidToolThresholdFromEnv, pricesFromEnv, toolCostsFromEnv, type CostBudget } from './cost.js'
 import { FilmWorkspace } from './film-workspace.js'
 
 export type AgentEvent =
@@ -53,6 +54,10 @@ export interface RoundUsage {
   totalTokens: number
   /** 这一轮从开工到收尾的毫秒数 */
   elapsedMs: number
+  /** 这一轮估算花了多少(按价格表算);没配价格就是 null,只报 token */
+  cost?: number | null
+  /** 费用的货币单位 */
+  currency?: string
 }
 
 /** aborted:用户在半途要求停下,这一轮已经做出来的改动留在片子里(撤销这一轮可以收回去) */
@@ -126,6 +131,8 @@ export interface AgentOptions {
    * 缺省 false:每个挂起都停下来等用户。运行时可以用 setAutopilot 切。
    */
   autopilot?: boolean
+  /** 成本预算:缺省按环境变量(observe / warn / cap + 全片与单轮上限) */
+  costBudget?: CostBudget
 }
 
 const MAX_CALLS_PER_STEP = 8
@@ -266,6 +273,10 @@ export class Agent {
   private roundUsage = { requests: 0, promptTokens: 0, completionTokens: 0, cachedTokens: 0, totalTokens: 0 }
   private roundStartedAt = 0
   private usageSent = false
+  /** 成本提醒每轮只说一次:超了上限还接着烧,提醒第二次没有新信息 */
+  private costWarned = false
+  /** 这一轮已经问过一次的付费工具:问过一次就不再问,答完接着用 */
+  private paidAsked = new Set<string>()
   /** 这一轮(一次问答)的用量合计:停在挂起后接着答的那几段也算在同一次问答里,收尾时写进库 */
   private roundTotal = { requests: 0, promptTokens: 0, completionTokens: 0, cachedTokens: 0, totalTokens: 0, elapsedMs: 0 }
   /** 工具调用 id → 它在分片里的 seq:折叠占位符靠它给出"全文在哪"的地址 */
@@ -368,6 +379,8 @@ export class Agent {
     this.roundId = row.id
     this.workspace.beginChanges(row.id)
     this.step = 0
+    // 付费闸门每轮问一次:answer() 续跑时不能清,否则答完「用」下一个调用又被问一遍,永远问不完
+    this.paidAsked = new Set()
     this.roundTotal = { requests: 0, promptTokens: 0, completionTokens: 0, cachedTokens: 0, totalTokens: 0, elapsedMs: 0 }
   }
 
@@ -443,9 +456,9 @@ export class Agent {
     }
   }
 
-  /** 参考从哪来:调用方给的优先;案例目录缺省用仓库里的 */
+  /** 参考从哪来:调用方给的优先;案例目录缺省用仓库里的;工作区目录就是这部片子的上一级 */
   private get references(): ReferenceOptions {
-    return { casesDir: DEFAULT_CASES_DIR, ...this.options.references }
+    return { casesDir: DEFAULT_CASES_DIR, workspaceDir: resolve(this.workspace.home, '..'), ...this.options.references }
   }
 
   /**
@@ -603,10 +616,21 @@ export class Agent {
   private emitUsage(): void {
     if (this.usageSent) return
     this.usageSent = true
-    const usage: RoundUsage = { ...this.roundUsage, elapsedMs: Date.now() - this.roundStartedAt }
+    // 费用按「这一轮到目前为止」算:停在挂起后接着答的那几段也算同一次问答
+    const total = this.roundTotal
+    const cost = estimateCost(
+      {
+        promptTokens: total.promptTokens + this.roundUsage.promptTokens,
+        completionTokens: total.completionTokens + this.roundUsage.completionTokens,
+        cachedTokens: total.cachedTokens + this.roundUsage.cachedTokens,
+      },
+      this.modelName,
+      pricesFromEnv(),
+      currencyFromEnv(),
+    )
+    const usage: RoundUsage = { ...this.roundUsage, elapsedMs: Date.now() - this.roundStartedAt, cost: cost.cost, currency: cost.currency }
     this.record({ type: 'usage', payload: { ...usage } })
     // 这一次问答的合计:停在挂起后接着答的那几段也算进来
-    const total = this.roundTotal
     total.requests += usage.requests
     total.promptTokens += usage.promptTokens
     total.completionTokens += usage.completionTokens
@@ -697,6 +721,7 @@ export class Agent {
     this.roundUsage = { requests: 0, promptTokens: 0, completionTokens: 0, cachedTokens: 0, totalTokens: 0 }
     this.roundStartedAt = Date.now()
     this.usageSent = false
+    this.costWarned = false
     const maxSteps = this.options.maxSteps ?? qualityProfile().maxSteps
     const maxFixRounds = this.options.maxFixRounds ?? qualityProfile().maxFixRounds
     const maxToolCalls = this.options.maxToolCalls ?? DEFAULT_MAX_TOOL_CALLS
@@ -796,6 +821,40 @@ export class Agent {
         acc.cachedTokens += usage.cachedTokens ?? usage.cacheReadTokens ?? 0
         acc.totalTokens += usage.totalTokens || usage.promptTokens + usage.completionTokens
       }
+      // 成本护栏:每一步按价格表估一次。observe 只记;warn 超了提醒一次继续;cap 超了停下等人。
+      const budget = this.options.costBudget ?? costBudgetFromEnv()
+      if (budget.mode !== 'observe') {
+        const prices = pricesFromEnv()
+        const currency = currencyFromEnv()
+        const round = estimateCost(
+          {
+            promptTokens: this.roundTotal.promptTokens + this.roundUsage.promptTokens,
+            completionTokens: this.roundTotal.completionTokens + this.roundUsage.completionTokens,
+            cachedTokens: this.roundTotal.cachedTokens + this.roundUsage.cachedTokens,
+          },
+          this.modelName,
+          prices,
+          currency,
+        )
+        const film = estimateCost(this.filmUsage(), this.modelName, prices, currency)
+        const roundVerdict = budgetVerdict(round.cost, budget.round, budget.mode)
+        const filmVerdict = budgetVerdict(film.cost, budget.film, budget.mode)
+        if (roundVerdict === 'stop' || filmVerdict === 'stop') {
+          const why =
+            roundVerdict === 'stop'
+              ? `这一轮已花 ${formatCost(round.cost, currency)},单轮上限 ${formatCost(budget.round ?? null, currency)}`
+              : `全片累计 ${formatCost(film.cost, currency)},上限 ${formatCost(budget.film ?? null, currency)}`
+          return this.exhausted('budget', `成本上限用完(${why})`, roundSpan)
+        }
+        if ((roundVerdict === 'warn' || filmVerdict === 'warn') && !this.costWarned) {
+          this.costWarned = true
+          const why =
+            roundVerdict === 'warn'
+              ? `这一轮已花 ${formatCost(round.cost, currency)}(单轮上限 ${formatCost(budget.round ?? null, currency)})`
+              : `全片累计 ${formatCost(film.cost, currency)}(上限 ${formatCost(budget.film ?? null, currency)})`
+          this.inject({ role: 'user', content: `成本提醒:${why}。把剩下的活按重要性排一排:必要的先做完,可选的打磨(反复重渲、重复审片)先放下。` })
+        }
+      }
       this.spans.end(chatSpan, {
         'gen_ai.response.tool_calls': reply.tool_calls?.length ?? 0,
         ...streamAttributes(stream),
@@ -860,7 +919,25 @@ export class Agent {
         return { status: 'done', text: shown }
       }
       if (typeof reply.content === 'string' && reply.content) this.emit({ type: 'assistant', text: reply.content })
-      for (const call of calls) {
+      // 一步里的只读调用互不依赖:并行执行,回执仍按调用顺序结算。
+      // 会写片子的调用保持串行——它们的先后就是语义(先写页面再排剪辑单),不能并发。
+      // 配了付费工具阈值时也不并行:那个闸门要在执行之前问,不能先跑了再问。
+      const parallel =
+        calls.length > 1 &&
+        paidToolThresholdFromEnv() === null &&
+        calls.every((call) => readOnlyTools.has(call.function.name) && !PAUSE_TOOLS.has(call.function.name) && !this.blockedTools.has(call.function.name))
+      const precomputed = parallel
+        ? await Promise.all(
+            calls.map(async (call) => {
+              const startedAt = Date.now()
+              const parsed = parseArguments(call.function.arguments)
+              if (parsed.ok) this.emit({ type: 'tool_start', name: call.function.name })
+              const run = parsed.ok ? await executeTool(call.function.name, parsed.value, this.contextWith(call.function.name), this.options.tools) : null
+              return { run, ms: Date.now() - startedAt }
+            }),
+          )
+        : null
+      for (const [index, call] of calls.entries()) {
         // 用户中途叫停:剩下的调用不再执行,由 stopped() 补上"没做完"的结果
         if (signal.aborted) return this.stopped()
         const parsed = parseArguments(call.function.arguments)
@@ -902,10 +979,11 @@ export class Agent {
         } else {
           // 开工先说一声:结果要等执行完才发,渲染、合成、审片这类长工具期间界面靠这条知道在做什么
           // (被熔断、重复拦下或参数不合法的调用没有真正执行,不算开工)
-          if (parsed.ok) this.emit({ type: 'tool_start', name: call.function.name })
-          run = parsed.ok
+          if (parsed.ok && !precomputed) this.emit({ type: 'tool_start', name: call.function.name })
+          const gate = this.paidGate(call.function.name)
+          run = gate ?? precomputed?.[index]?.run ?? (parsed.ok
             ? await executeTool(call.function.name, parsed.value, this.contextWith(call.function.name), this.options.tools)
-            : { result: { ok: false, code: 'invalid_args', error: parsed.error, retry_hint: '参数要写成合法 JSON。' }, images: [] }
+            : { result: { ok: false, code: 'invalid_args', error: parsed.error, retry_hint: '参数要写成合法 JSON。' }, images: [] })
           resultSig = digestOf(projectForModel(call.function.name, run.result, run.images).content)
           const same = history.lastResult === resultSig ? history.same + 1 : 0
           // settled:这次调用做完之后片子的指纹。下一次同参数调用拿它比:没变才算重复
@@ -995,7 +1073,7 @@ export class Agent {
               ...(typeof run.result.code === 'string' ? { code: run.result.code } : {}),
               result: projected.content,
               ...(full !== projected.content ? { full } : {}),
-              ms: Date.now() - toolStartedAt,
+              ms: precomputed?.[index]?.ms ?? Date.now() - toolStartedAt,
               images: [...run.images],
             },
           },
@@ -1032,7 +1110,7 @@ export class Agent {
   }
 
   /** 预算用尽或停滞:统一收尾。状态沿用 max_steps(界面与调用方都认它),原因写进分片与 span */
-  private exhausted(reason: 'max_steps' | 'tool_calls' | 'stalled', text: string, roundSpan?: SpanHandle): AgentOutcome {
+  private exhausted(reason: 'max_steps' | 'tool_calls' | 'stalled' | 'budget', text: string, roundSpan?: SpanHandle): AgentOutcome {
     this.emitUsage()
     const shown = `${text},请继续或换一种做法`
     this.spans.end(roundSpan ?? { traceId: '', spanId: '', name: 'invoke_agent', startedAt: Date.now(), attributes: {} }, { 'motionshot.stop_reason': reason })
@@ -1040,6 +1118,41 @@ export class Agent {
     this.commit()
     this.emit({ type: 'done', text: shown, status: 'max_steps' })
     return { status: 'max_steps', text: shown }
+  }
+
+  /**
+   * 单次付费操作超阈值先问:配了 `MOTIONSHOT_TOOL_COSTS` 与 `MOTIONSHOT_PAID_TOOL_THRESHOLD` 才生效,
+   * 且预算不是 observe。问过一次就不再问(用户答完接着用);托管时按「按你的判断来」自动放行。
+   */
+  private paidGate(name: string): ToolRun | null {
+    const threshold = paidToolThresholdFromEnv()
+    if (threshold === null) return null
+    if ((this.options.costBudget ?? costBudgetFromEnv()).mode === 'observe') return null
+    const price = toolCostsFromEnv()[name]
+    if (price === undefined || price <= threshold || this.paidAsked.has(name)) return null
+    this.paidAsked.add(name)
+    const currency = currencyFromEnv()
+    return {
+      result: { ok: true, pending: true },
+      images: [],
+      pause: {
+        kind: 'question',
+        question: `${name} 每次调用约 ${formatCost(price, currency)},超过单次阈值 ${formatCost(threshold, currency)}。这一次要用吗?(答「用」就继续,答别的就换做法)`,
+      },
+    }
+  }
+
+  /** 全片累计用量:库里其它轮次(并行写镜头的写手也算)加这一轮到目前为止 */  private filmUsage(): { promptTokens: number; completionTokens: number; cachedTokens: number } {
+    let promptTokens = this.roundTotal.promptTokens + this.roundUsage.promptTokens
+    let completionTokens = this.roundTotal.completionTokens + this.roundUsage.completionTokens
+    let cachedTokens = this.roundTotal.cachedTokens + this.roundUsage.cachedTokens
+    for (const row of this.workspace.record.rounds()) {
+      if (row.status === 'voided' || row.id === this.roundId) continue
+      promptTokens += row.promptTokens
+      completionTokens += row.completionTokens
+      cachedTokens += row.cachedTokens
+    }
+    return { promptTokens, completionTokens, cachedTokens }
   }
 
   /**
@@ -1081,7 +1194,7 @@ export function llmFromEnv(env: Record<string, string | undefined> = process.env
 }
 
 /** 从环境变量装配:LLM、能力、工作区。record 与 human 由调用方从库里取:片子在库里的那一行,以及写人的决定的那条通道 */
-export function createAgent(options: { filmDir: string; record: LibraryRecord; human?: HumanDecisions; maxSteps?: number; onEvent?: (event: AgentEvent) => void }): Agent {
+export function createAgent(options: { filmDir: string; record: LibraryRecord; human?: HumanDecisions; maxSteps?: number; autopilot?: boolean; onEvent?: (event: AgentEvent) => void }): Agent {
   try {
     process.loadEnvFile()
   } catch {
@@ -1095,6 +1208,7 @@ export function createAgent(options: { filmDir: string; record: LibraryRecord; h
     workspace: new FilmWorkspace(options.filmDir, options.record),
     ...(options.human ? { human: options.human } : {}),
     ...(options.maxSteps ? { maxSteps: options.maxSteps } : {}),
+    ...(options.autopilot ? { autopilot: true } : {}),
     ...(options.onEvent ? { onEvent: options.onEvent } : {}),
   })
 }

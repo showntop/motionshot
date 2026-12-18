@@ -1,0 +1,441 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<style>
+  html, body { margin: 0; height: 100%; background: #1a2744; overflow: hidden; }
+  canvas { display: block; width: 100%; height: 100%; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+const canvas = document.getElementById('c')
+const ctx = canvas.getContext('2d')
+const { sin, cos, exp, sqrt, floor, PI } = Math
+const horizon = 538
+const sun = 427
+const clamp = v => Math.max(0, Math.min(1, v))
+const lerp = (a, b, u) => a + (b - a) * u
+function ease(a, b, v) {
+  const u = clamp((v - a) / (b - a))
+  return u * u * (3 - 2 * u)
+}
+
+function hash(n) {
+  n = Math.imul(n ^ (n >>> 16), 0x7feb352d)
+  n = Math.imul(n ^ (n >>> 15), 0x846ca68b)
+  return ((n ^ (n >>> 16)) >>> 0) / 4294967296
+}
+
+function ramp(g, stops) {
+  for (const [p, color] of stops) g.addColorStop(p, color)
+  return g
+}
+
+function wash(x, y, w, h, color, angle = 0) {
+  ctx.save()
+  ctx.translate(x, y)
+  ctx.rotate(angle)
+  ctx.scale(w, h)
+  // Keep the pigment's RGB at zero alpha to avoid a black fringe in the haze.
+  ctx.fillStyle = ramp(ctx.createRadialGradient(0, 0, 0, 0, 0, 1),
+    [[0, color], [1, color.slice(0, 7) + '00']])
+  ctx.fillRect(-1, -1, 2, 2)
+  ctx.restore()
+}
+
+function dab(x, y, w, h, angle, color, alpha) {
+  ctx.fillStyle = color
+  ctx.globalAlpha = alpha
+  ctx.beginPath()
+  ctx.ellipse(x, y, w, h, angle, 0, PI * 2)
+  ctx.fill()
+  ctx.globalAlpha = 1
+}
+
+// Bake the two time-independent pigment fields once. Frames only sample them.
+function texture(w, h, paint) {
+  const layer = document.createElement('canvas')
+  layer.width = w
+  layer.height = h
+  const c = layer.getContext('2d')
+  const pixels = c.createImageData(w, h)
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) paint(pixels.data, (y * w + x) * 4, x, y)
+  }
+  c.putImageData(pixels, 0, 0)
+  return layer
+}
+
+const paper = ctx.createPattern(texture(389, 389, (data, k) => {
+  const gray = hash(k + 1) > 0.5 ? 255 : 0
+  data[k] = data[k + 1] = data[k + 2] = gray
+  data[k + 3] = 2 + 18 * hash(k + 2)
+}), 'repeat')
+
+const lattice = Float32Array.from({ length: 65536 }, (_, i) => hash(i + 1024))
+function noise(x, y) {
+  const i = floor(x), j = floor(y)
+  const u = ease(i, i + 1, x), v = ease(j, j + 1, y)
+  const k = i + j * 256
+  return lerp(lerp(lattice[k & 65535], lattice[(k + 1) & 65535], u),
+              lerp(lattice[(k + 256) & 65535], lattice[(k + 257) & 65535], u), v)
+}
+
+function vapor(x, y) {
+  let n = 0, a = 0.52
+  for (let i = 0; i < 6; i++) {
+    n += noise(x, y) * a
+    x = x * 2.09 + 16
+    y = y * 2.04 + 7
+    a *= 0.51
+  }
+  return n
+}
+
+// Compress cloud depth toward the horizon. A second sample just above each
+// point gives the bright edge of a bank without outlining its shaded belly.
+const clouds = texture(1392, 360, (data, k, i, j) => {
+  const x = i * 1.5 - 84, y = j * 1.5, f = y / horizon
+  const u = x / 370 + 6, v = 11 + y / 122 + f ** 4 * 4
+  const warp = noise(u * 2.9, v * 1.4) * 0.38 + 0.35 * sin(u + v * 0.5)
+  const n = vapor(u, v + warp)
+  const air = exp(-(((x - sun) / 460) ** 2 + ((y - 462) / 173) ** 2))
+  const density = n - 0.42 - 0.13 * air
+  if (density <= 0) return
+  const rim = clamp((n - vapor(u - 0.013, v + warp - 0.09)) * 7 + 0.15)
+  const light = clamp(rim * 0.74 + 0.46 * (1 - ease(0, 0.16, density)))
+  data[k] = 24 + f * 87 + 99 * air + light * (119 + 63 * f)
+  data[k + 1] = 34 + f * 45 + 43 * air + light * 99
+  data[k + 2] = 63 + f * 33 + 12 * air + light * 51
+  data[k + 3] = 238 * ease(0, 0.1, density) * (1 - ease(454, 536, y))
+})
+
+function drawSky(t) {
+  ctx.fillStyle = ramp(ctx.createLinearGradient(0, 0, 0, horizon), [
+    [0, '#182444'], [0.28, '#514e78'], [0.53, '#a87689'], [0.72, '#e08773'],
+    [0.89, '#ffb273'], [0.97, '#ffd39b'], [1, '#f7baa0']
+  ])
+  ctx.fillRect(0, 0, 1920, 1080)
+  const y = 438 + t * 0.85
+  wash(sun, y, 1020, 512, '#ff955aaa')
+  wash(sun, y, 497, 254, '#ffbd62')
+  wash(sun, y, 225, 145, '#ffdf84')
+  dab(sun, y, 45, 45, 0, '#fffce2', 1)
+  ctx.drawImage(clouds, -39 - t * 3.4, 0, 2088, 540)
+  wash(sun, y, 210, 118, '#fff7be61')
+  wash(sun, horizon - 6, 780, 52, '#ffeead90')
+}
+
+function drawSea(t) {
+  ctx.fillStyle = ramp(ctx.createLinearGradient(0, horizon, 0, 908), [
+    [0, '#ac7880'], [0.049, '#6f657d'], [0.21, '#475475'],
+    [0.5, '#285375'], [0.88, '#102c4b'], [1, '#081f3b']
+  ])
+  ctx.fillRect(0, horizon, 1920, 1080 - horizon)
+  wash(sun, horizon, 440, 215, '#ffb263b1')
+  wash(sun, horizon, 118, 239, '#ffedab')
+
+  // Overlapping swells; the reflection breaks across the slopes facing us.
+  for (let i = 0; i < 13; i++) {
+    const d = (i / 12) ** 2
+    const y = horizon + 5 + d * 255, a = 1 + d * 31
+    const phase = hash(i + 83) * 57 + t * (0.41 + 0.028 * i)
+    const swell = x => y + a * (sin(x / (43 + 90 * d) + phase) +
+      0.33 * sin(x / (15 + 48 * d) - phase * 0.43) + 0.12 * noise(x / 21 + t, i * 3))
+    ctx.fillStyle = ramp(ctx.createLinearGradient(0, y - a, 0, y + 2 * a + 13), [
+      [0, '#14274b87'], [0.55, '#28416b4c'], [1, '#16244400']
+    ])
+    ctx.beginPath()
+    for (let x = 0; x <= 1920; x += 8) ctx.lineTo(x, swell(x))
+    ctx.lineTo(1920, y + 2 * a + 15)
+    ctx.lineTo(0, y + 2 * a + 15)
+    ctx.fill()
+    for (let j = 0; j < 50; j++) {
+      const k = 800 * i + j * 8 + 9
+      const x = (j < 25 ? sun + (hash(k) - 0.5) * (280 + d * 330) : hash(k) * 1920)
+        + (6 + 15 * d) * sin(phase + j)
+      const glint = exp(-(((x - sun) / (87 + 90 * d)) ** 2))
+      const h = swell(x) + hash(k + 1) * (5 + 18 * d)
+      const slope = Math.atan((swell(x + 20) - swell(x - 20)) / 82)
+      const w = (3 + 0.28 * a) * (0.4 + 4 * hash(k + 2) ** 2)
+      const strength = hash(k + 3) * (0.65 + 0.35 * sin(phase * 3 + j))
+      if (j % 7 === 0) {
+        wash(x, h, 18 + 3 * w, 2 + d * 14, glint > 0.28 ? '#ffbe7844' : '#94bbda2e', slope)
+      }
+      dab(x, h, w, 0.69 + 2.7 * d, slope, glint > 0.28 ? '#fff4bd' : '#ffbe93',
+        strength * (0.16 + 0.77 * glint) * (1 - d * 0.68))
+    }
+  }
+}
+
+// Three joined cubics run from the lip through the barrel to the foreground.
+// Interpolating from the inside edge through the face to the far ridge keeps
+// the brushwork, spindrift and boat attached to the rolling water.
+function swellAt(t) {
+  const rise = ease(1.6, 14.2, t)
+  const easeOut = ease(14.2, 24.8, t)
+  const h = rise * (1 - 0.81 * easeOut)
+  const drop = (ease(14.2, 18.9, t) - easeOut) * 225
+  const drift = easeOut * 475
+  const tipX = 1210 - h * 411 - drift
+  const tipY = 623 - h * 160 + drop + 4 * sin(t * 1.72)
+  const trough = 770 + h * 93 + 10 * sin(t * 1.15)
+  const travel = [1, 0.91, 0.82, 0.82, 0.64, 0.38, 0, 0, 0]
+  const rail = (low, high) => [tipX, tipY, ...low.map((v, i) =>
+    lerp(v, high[i], h) - (i % 2 ? 0 : drift * travel[i / 2]))]
+  const inside = rail(
+    [1250, 641, 1187, 635, 1110, 683, 1033, 731, 856, trough, 693, trough,
+      410, trough, 143, 630, -90, 719],
+    [872, 283, 1185, 256, 1235, 475, 1285, 694, 1015, trough, 757, trough,
+      440, trough, 256, 562, -90, 689])
+  const face = rail(
+    [1440, 647, 1490, 853, 1310, 1023, 1130, 1193, 930, 1480, 715, 1690,
+      500, 1900, 190, 1590, -90, 1570],
+    [763, 187, 1225, 125, 1410, 353, 1645, 643, 1440, 1430, 1150, 1710,
+      860, 1990, 340, 1560, -90, 1660])
+  const back = rail(
+    [1310, 580, 1430, 573, 1590, 623, 1750, 673, 2130, 732, 2500, 645,
+      2900, 1160, 3820, 1330, 3990, 1450],
+    [723, 182, 1160, 50, 1498, 201, 1836, 352, 2070, 484, 2500, 515,
+      2900, 1160, 3820, 1330, 3990, 1450])
+  inside[3] += 0.5 * drop
+  inside[15] += 23 * sin(t * 0.86)
+  inside[17] += 19 * sin(t * 1.13 + 2)
+  function flow(z) {
+    const q = 1 - z
+    return inside.map((v, i) => q * q * v + 2 * q * z * face[i] + z * z * back[i])
+  }
+  return { inside, back, flow, h, tipX, tipY, trough }
+}
+
+function point(path, s) {
+  const segment = Math.min(2, floor(s)), i = segment * 6
+  const u = s - segment, v = 1 - u
+  const a = v * v * v, b = 3 * v * v * u, c = 3 * v * u * u, d = u * u * u
+  const coord = j => a * path[j] + b * path[j + 2] + c * path[j + 4] + d * path[j + 6]
+  return [coord(i), coord(i + 1)]
+}
+
+function trace(path, reverse) {
+  for (let i = 0; i < 3; i++) {
+    const j = reverse ? 16 - i * 6 : i * 6 + 2, step = reverse ? -2 : 2
+    ctx.bezierCurveTo(path[j], path[j + 1], path[j + step], path[j + step + 1],
+      path[j + 2 * step], path[j + 2 * step + 1])
+  }
+}
+
+// A stroke widens in the middle and tapers back to a filament at each end.
+function streak(path, s, len, width, color, alpha) {
+  len = Math.min(len, 3 - s)
+  const steps = 4 + Math.ceil(len * 18)
+  const edge = []
+  ctx.beginPath()
+  for (let i = 0; i <= steps; i++) {
+    const f = i / steps, u = s + len * f
+    const [x, y] = point(path, u), [x1, y1] = point(path, u + 0.001)
+    const dx = x1 - x, dy = y1 - y
+    const r = width * sin(PI * f) / (sqrt(dx * dx + dy * dy) || 1)
+    ctx.lineTo(x + dy * r, y - dx * r)
+    edge.push(x - dy * r, y + dx * r)
+  }
+  for (let i = edge.length - 2; i >= 0; i -= 2) ctx.lineTo(edge[i], edge[i + 1])
+  ctx.globalAlpha = alpha
+  ctx.fillStyle = color
+  ctx.fill()
+  ctx.globalAlpha = 1
+}
+
+function drawWave(t, wave) {
+  const { inside, back, flow, h, tipX, tipY, trough } = wave
+  const [x, y] = point(back, 0.59)
+  ctx.save()
+  ctx.beginPath()
+  ctx.moveTo(tipX, tipY)
+  trace(back, false)
+  ctx.lineTo(2890, 1290)
+  ctx.lineTo(-100, 1290)
+  ctx.lineTo(inside[18], inside[19])
+  trace(inside, true)
+  ctx.clip()
+  ctx.fillStyle = ramp(ctx.createLinearGradient(0, y - 22, 0, 1110), [
+    [0, '#8de1ce'], [0.11, '#208999'], [0.31, '#154d72'],
+    [0.58, '#092545'], [0.77, '#103956'], [1, '#04142f']
+  ])
+  ctx.fillRect(0, 0, 1920, 1080)
+  wash(x + 505, y + 518, 677, 613, '#020f2c')
+  wash(x - 20, y + 90, 517, 292, '#4bdfcb76', -0.23)
+  wash(inside[6] - 131, inside[7] + 104, 392, 342, '#010820')
+  wash(inside[6] - 89, inside[7] + 71, 286, 265, '#02071ff0')
+  wash(tipX - 14, tipY - 111, 292, 250, '#daffebb2')
+  wash(51, 640, 625, 225, '#177784', 0.19)
+  wash(inside[12], trough - 23, 273 + 190 * h, 83, '#8be8d898')
+  wash(inside[12] + 35, trough + 137, 598, 154, '#020e28')
+  wash(354, 727, 352, 74, '#ffb3843b', 0.45)
+
+  // Translucent scumbling follows the water, from broad ink to dry bristles.
+  for (let i = 0; i < 1040; i++) {
+    const k = 11 * i + 71
+    const broad = i < 78
+    const z = hash(k) ** 1.8
+    const path = flow(z)
+    const s = (hash(k + 1) * 3 + 3 - (0.034 + hash(k + 2) * 0.052) * t) % 3
+    const len = (broad ? 0.36 : 0.042) + hash(k + 3) ** 2 * (broad ? 1.06 : 0.62)
+    const width = broad ? 7 + 26 * hash(k + 4) : 0.44 + 3.7 * hash(k + 4) ** 3
+    const light = hash(k + 5) > 0.55
+    const pigment = light ? (z < 0.065 ? '#b3f5de' : '#71cbd2') : '#010f31'
+    const alpha = (broad ? 0.11 : 0.25) * (0.34 + hash(k + 6)) * (light ? 0.64 : 1)
+    streak(path, s, len, width, pigment, alpha * ease(3, 2.85, s) * ease(0, 0.15, s))
+  }
+  for (let i = 0; i < 45; i++) {
+    const z = hash(i + 471) ** 2
+    const path = flow(1 - 0.32 * z)
+    streak(path, hash(i + 541) * 0.33, 0.15 + hash(i + 401) * 0.94,
+      0.9 + 9 * hash(i + 511), '#dbffdc', h * (1 - z) * 0.31)
+  }
+  streak(inside, 0, 0.74, 16, '#d6ffc9', h * 0.32)
+  streak(inside, 0.98, 1.76, 32, '#56a9bb', 0.32)
+  streak(inside, 1.12, 1.69, 7, '#cbf4e3', 0.51)
+  ctx.restore()
+}
+
+function drawFoam(t, wave) {
+  const { back, inside, h } = wave
+  const weight = 0.22 + 0.78 * h
+  const [x0, y0] = point(back, 0.1)
+  wash(x0, y0, 115 * weight, 148 * weight, '#fffad656')
+  streak(back, 0, 1.09, 20 * weight, '#d3fff1', 0.37)
+  streak(back, 0, 1.25, 5 * weight, '#fff6d5', 0.87)
+  for (let i = 0; i < 2240; i++) {
+    const k = i * 11 + 27081
+    const crest = i < 1740
+    const path = crest ? back : inside
+    const s = crest ? 1.19 * hash(k) ** 1.6 : 1.17 + hash(k) * 1.8
+    const [x, y] = point(path, s), [x1, y1] = point(path, s + 0.001)
+    const angle = Math.atan2(y1 - y, x1 - x)
+    const billow = noise(s * 28 + t * 0.73, 5 + t * 0.47)
+    const scale = crest ? weight * (1.26 - 0.74 * s) : 0.36
+    const mass = (0.38 + billow * 1.2) * scale
+    const phase = hash(k + 1) * 6.28 + t * (0.9 + hash(k + 2))
+    const off = mass * ((hash(k + 3) - 0.6) * 36 + 8 * sin(phase))
+    const r = (0.68 + 5.2 * hash(k + 4) ** 2) * mass
+    const w = r * (1.05 + 2.9 * hash(k + 5) ** 2)
+    const dx = 9 * scale * sin(phase * 0.7)
+    const shade = off > 4 ? '#9ddae1' : (hash(k + 6) > 0.5 ? '#fff9dd' : '#e5f6e8')
+    if (i % 19 === 0 && crest) wash(x, y, w * 4, r * 5, '#f2ffed57', angle)
+    dab(x - off * sin(angle) + dx, y + off * cos(angle), w, r,
+      angle + (hash(k + 7) - 0.5) * 0.89, shade, 0.21 + hash(k + 8) * 0.69)
+  }
+
+  // The hanging sheet separates into irregular threads and then beads.
+  for (let i = 0; i < 78; i++) {
+    const k = 1071 + i * 9
+    const age = (hash(k) + t * (0.33 + 0.38 * hash(k + 1))) % 1
+    const [x, y] = point(back, hash(k + 2) ** 2 * 0.46)
+    const dx = h * (hash(k + 3) - 0.76) * 87
+    const dy = h * age * (27 + 114 * hash(k + 4) ** 2)
+    const size = h * (0.5 + 2 * hash(k + 5))
+    const alpha = sin(PI * age) ** 0.65
+    for (let j = 0; j < 11; j++) {
+      const f = (j + hash(k + 6)) / 11
+      dab(x + dx * f, y + dy * f * f, size * (1 + (1 - f) * 3), size * (1.25 - 0.6 * f),
+        Math.atan2(2 * f * dy, dx), '#fffce5', alpha * (1 - 0.49 * f))
+    }
+  }
+
+  // Flecks lift off the crest in the wind; the break adds a ballistic fan.
+  for (let i = 0; i < 630; i++) {
+    const k = i * 13 + 50821
+    const burst = i >= 350
+    const age = burst ? (t - 14.2 - 1.48 * hash(k + 1) ** 2) / (1.2 + 1.3 * hash(k + 2))
+      : (hash(k + 1) + t * (0.35 + hash(k + 2) * 0.45)) % 1
+    if (age <= 0 || age >= 1) continue
+    const [x, y] = point(back, hash(k + 3) ** 2 * (burst ? 0.31 : 0.81))
+    const speed = (burst ? 410 : 146) * (0.19 + hash(k + 4) ** 2) * weight
+    const vx = -speed * (0.4 + hash(k + 5))
+    const vy = -speed * (0.32 + hash(k + 6) * 1.18)
+    const g = burst ? 640 : 163
+    const r = (0.73 + 3.1 * hash(k + 7) ** 3) * weight
+    const alpha = (0.45 + 0.53 * hash(k + 8)) * sin(age * PI) ** 0.45
+    dab(x + age * vx, y + age * (vy + g * age), r * (burst ? 2.1 : 1.45), r,
+      Math.atan2(vy + 2 * age * g, vx), '#fff9dc', alpha)
+  }
+}
+
+function drawBoat(t, wave) {
+  const s = 1.91 + 0.16 * ease(0, 24, t) + 0.017 * sin(t * 1.5)
+  const [x, y] = point(wave.inside, s), [x1, y1] = point(wave.inside, s + 0.01)
+  const roll = Math.atan((y1 - y) / (x1 - x)) + 0.08 * sin(t * 1.92 + 0.5)
+  wash(x + 17, y + 13, 117, 19, '#020617ef', roll * 0.7)
+  ctx.save()
+  ctx.translate(x, y + sin(t * 2.5) * 2)
+  ctx.rotate(roll)
+  ctx.fillStyle = '#100e22'
+  ctx.beginPath()
+  ctx.moveTo(-61, -16)
+  ctx.quadraticCurveTo(0, -2, 54, -12)
+  ctx.lineTo(39, 5)
+  ctx.quadraticCurveTo(-34, 15, -47, -1)
+  ctx.fill()
+  ctx.strokeStyle = '#ec9959'
+  ctx.lineWidth = 2
+  ctx.beginPath()
+  ctx.moveTo(-60, -15)
+  ctx.quadraticCurveTo(0, -3, 53, -12)
+  ctx.stroke()
+  ctx.fillRect(-4, -92, 3, 87)
+  const billow = 5 * sin(t * 2.2)
+  ctx.fillStyle = '#fff0c3'
+  ctx.beginPath()
+  ctx.moveTo(-6, -84)
+  ctx.quadraticCurveTo(-25, -41, -48, -23)
+  ctx.lineTo(-7, -17)
+  ctx.fill()
+  ctx.fillStyle = '#be6a4c'
+  ctx.beginPath()
+  ctx.moveTo(-6, -84)
+  ctx.quadraticCurveTo(-12, -41, -25 + billow, -20)
+  ctx.lineTo(-7, -17)
+  ctx.fill()
+  ctx.fillStyle = '#f4b97b'
+  ctx.beginPath()
+  ctx.moveTo(0, -73)
+  ctx.quadraticCurveTo(22 + billow, -29, 41, -22)
+  ctx.lineTo(2, -17)
+  ctx.fill()
+  ctx.fillStyle = '#ed5435'
+  ctx.beginPath()
+  ctx.moveTo(-4, -92)
+  ctx.lineTo(-30, -89 + billow)
+  ctx.lineTo(-4, -84)
+  ctx.fill()
+  for (let i = 0; i < 36; i++) {
+    const u = (t * 0.56 + hash(3082 + i)) % 1
+    dab(-53 + u * 143, 2 + 12 * sin(u * 2.9) * hash(1903 + i),
+      1 + 8 * hash(i + 61), 1.34, 0.06, '#eeffec', (1 - u) * 0.7)
+  }
+  ctx.restore()
+}
+
+function frame(t) {
+  const w = window.innerWidth, h = window.innerHeight
+  if (canvas.width !== w || canvas.height !== h) {
+    canvas.width = w
+    canvas.height = h
+  }
+  ctx.setTransform(w / 1920, 0, 0, h / 1080, 0, 0)
+  const wave = swellAt(t)
+  drawSky(t)
+  drawSea(t)
+  drawWave(t, wave)
+  drawFoam(t, wave)
+  drawBoat(t, wave)
+  ctx.fillStyle = paper
+  ctx.fillRect(0, 0, 1920, 1080)
+}
+
+window.film = { duration: 24, ready: Promise.resolve(), frame }
+</script>
+</body>
+</html>

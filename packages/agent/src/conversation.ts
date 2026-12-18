@@ -270,6 +270,9 @@ export function readUsage(home: string, rounds: number[]): Map<number, RoundUsag
       cachedTokens: (before?.cachedTokens ?? 0) + num(event.payload.cachedTokens),
       totalTokens: (before?.totalTokens ?? 0) + num(event.payload.totalTokens),
       elapsedMs: (before?.elapsedMs ?? 0) + num(event.payload.elapsedMs),
+      // 费用是这一段自己的估算,不能相加:同一轮分几段收尾时以最后一段为准
+      ...(typeof event.payload.cost === 'number' || event.payload.cost === null ? { cost: event.payload.cost as number | null } : {}),
+      ...(typeof event.payload.currency === 'string' ? { currency: event.payload.currency } : {}),
     }
     byRound.set(event.round, usage)
   }

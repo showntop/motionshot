@@ -16,6 +16,7 @@ import { runParts } from './director.js'
 import { runShots } from './shots.js'
 import { FilmWorkspace } from './film-workspace.js'
 import { llmFromEnv } from './agent.js'
+import { shotLlmFromEnv } from './providers.js'
 import { qualityProfile, autoReply, type Pause } from './tools/shared.js'
 
 interface Options {
@@ -39,6 +40,8 @@ interface Options {
   autoAnswer: boolean
   /** 门禁自动批准:只给测试集用 */
   autoApprove: boolean
+  /** 托管:提问、候选与门禁都由 agent 自己答复,这一轮不停;缺省开,--no-autopilot 关掉 */
+  autopilot: boolean
   /** 整轮的工具调用预算;缺省读 MOTIONSHOT_BUDGET */
   budget?: number
 }
@@ -51,10 +54,11 @@ const HELP = `用法:pnpm agent [--brief "一句话简报"] [--root <目录> --w
   --parts:长片按制作段落推进,每段一个干净上下文;跑到等用户确认的段就停
   --shots:并行写镜头,把镜头分给几个写手同时写(每人只写自己那几页);镜头清单来自 --shots-file,不给就用片子里选定的分镜结构
   --auto-answer:无人值守;提问自动回「按你的判断来」,候选方案自动挑推荐的那一版
-  --auto-approve:门禁自动批准,只给测试集用`
+  --auto-approve:门禁自动批准,只给测试集用
+  --no-autopilot:关掉托管(缺省开:命令行里提问、候选与门禁由 agent 自己答复,一轮不停)`
 
 function parse(argv: string[]): Options {
-  const options: Options = { root: '.', maxSteps: qualityProfile().maxSteps, parts: false, shots: false, autoAnswer: false, autoApprove: false }
+  const options: Options = { root: '.', maxSteps: qualityProfile().maxSteps, parts: false, shots: false, autoAnswer: false, autoApprove: false, autopilot: true }
   const take = (index: number): string => argv[index + 1] ?? ''
   for (let index = 0; index < argv.length; index++) {
     const arg = argv[index] ?? ''
@@ -75,6 +79,7 @@ function parse(argv: string[]): Options {
     else if (arg === '--shots') options.shots = true
     else if (arg === '--auto-answer') options.autoAnswer = true
     else if (arg === '--auto-approve') options.autoApprove = true
+    else if (arg === '--no-autopilot') options.autopilot = false
     else if (!arg.startsWith('-') && !options.brief) options.brief = arg
   }
   return options
@@ -159,7 +164,7 @@ function shotsOf(options: Options, filmDir: string, record: LibraryRecord): Plan
 async function run(options: Options, filmDir: string, record: LibraryRecord, human: HumanDecisions): Promise<void> {
   if (options.shots) {
     // 并行写镜头:镜头清单来自 --shots-file,不给就用片子里选定的分镜结构
-    const llm = llmFromEnv()
+    const llm = shotLlmFromEnv() ?? llmFromEnv()
     if (!llm) throw new Error('未配置 LLM:在 .env 里填 MOTIONSHOT_LLM_KEY 与 MOTIONSHOT_LLM_MODEL(任意 OpenAI 兼容接口)')
     const shots = shotsOf(options, filmDir, record)
     console.log(`片子:${filmDir};并行写 ${shots.length} 个镜头`)
@@ -202,6 +207,7 @@ async function run(options: Options, filmDir: string, record: LibraryRecord, hum
       ...(options.budget ? { budget: options.budget } : {}),
       autoAnswer: options.autoAnswer,
       autoApprove: options.autoApprove,
+      autopilot: options.autopilot,
       onEvent: (_part, event) => onEvent(event),
     })
     for (const run of result.parts) console.log(`  ${run.id} 《${run.title}》:${run.status}`)
@@ -210,13 +216,14 @@ async function run(options: Options, filmDir: string, record: LibraryRecord, hum
   }
   let agent: Agent
   try {
-    agent = createAgent({ filmDir, record, human, maxSteps: options.maxSteps, onEvent })
+    agent = createAgent({ filmDir, record, human, maxSteps: options.maxSteps, autopilot: options.autopilot, onEvent })
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error))
     process.exitCode = 1
     return
   }
   console.log(`片子:${agent.workspace.home}`)
+  if (options.autopilot) console.log('托管已开:提问、候选与门禁由 agent 自己答复(--no-autopilot 关掉)')
   // 后台跑没有终端:readline 一问就崩,只能在挂起处停下,不能替用户拿主意
   const interactive = Boolean(process.stdin.isTTY)
   const rl = interactive ? createInterface({ input: process.stdin, output: process.stdout }) : null

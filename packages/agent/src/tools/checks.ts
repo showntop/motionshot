@@ -13,7 +13,8 @@ import { materialsReport } from '../materials.js'
 import { musicRecordOf } from './assets.js'
 import { PART_FILM_SECONDS } from './parts.js'
 import { fontSubsetReport } from './fonts.js'
-import { done, fail, num, schema, str, tryRead, type ToolDefinition, type ToolRun } from './shared.js'
+import { done, fail, fileHash, num, schema, str, tryRead, type ToolDefinition, type ToolRun } from './shared.js'
+import { musicClipOf, readBeats } from './beats.js'
 import { VOICE_FILE, anchorDriftMs, computeVoiceAnchors, pairOf, parseVoiceFile } from './voice.js'
 
 /** 单片上限:30 分钟 */
@@ -320,7 +321,17 @@ export const checkTools: ToolDefinition[] = [
       const given = Array.isArray(args.beats) ? (args.beats as unknown[]).map(Number).filter((beat) => Number.isFinite(beat) && beat >= 0) : []
       const fromTimeline = Array.isArray(timeline?.beats) ? (timeline.beats as unknown[]).map(Number).filter((beat) => Number.isFinite(beat) && beat >= 0) : []
       const beats = [...(given.length > 0 ? given : fromTimeline)].sort((a, b) => a - b)
-      if (beats.length === 0) return fail('beats 至少给一个拍点(timeline.js 里也没有 window.TIMELINE.beats);自由速度的片子传 free=true 或在 timeline.js 里写 free: true', undefined, { code: 'invalid_args' })
+      // 时间线没写拍点:用 analyze_music 量出来并缓存的那一份;量不出稳定节拍就不给,按自由速度处理
+      let analyzedFrom: string | null = null
+      if (beats.length === 0) {
+        const music = musicClipOf(clips, typeof args.clip === 'string' ? args.clip.trim() || undefined : undefined)
+        const cached = music ? readBeats(ctx.workspace)[fileHash(ctx.workspace.path(music.src))] : undefined
+        if (music && cached?.usable && cached.beats.length > 0) {
+          beats.push(...cached.beats)
+          analyzedFrom = music.src
+        }
+      }
+      if (beats.length === 0) return fail('beats 至少给一个拍点(timeline.js 里也没有 window.TIMELINE.beats);外部生成的配乐先调 analyze_music 量拍点;自由速度的片子传 free=true 或在 timeline.js 里写 free: true', undefined, { code: 'invalid_args' })
       const declaredBpm = typeof args.bpm === 'number' && Number.isFinite(args.bpm) && args.bpm > 0 ? args.bpm : typeof timeline?.bpm === 'number' && Number.isFinite(timeline.bpm) && timeline.bpm > 0 ? timeline.bpm : null
       const rows = cuts.map((at) => {
         // 最近的拍点:二分查找前后两个候选
@@ -352,6 +363,7 @@ export const checkTools: ToolDefinition[] = [
         filmSeconds: round2(filmSeconds),
         beats: beats.length,
         ...(given.length === 0 && fromTimeline.length > 0 ? { beatsFrom: 'timeline.js' } : {}),
+        ...(analyzedFrom ? { beatsFrom: 'analyze_music', analyzed: analyzedFrom } : {}),
         ...(tempo.audio ? { audio: tempo.audio } : {}),
         ...(notes.length > 0 ? { note: notes.join(' ') } : {}),
       })

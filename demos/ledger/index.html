@@ -1,0 +1,697 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>账本 · 示意</title>
+<style>
+  @font-face {
+    font-family: "Ledger Sans";
+    src: url("fonts/DroidSansFallback.ttf") format("truetype");
+    font-weight: 400;
+    font-display: block;
+  }
+  @font-face {
+    font-family: "Ledger Num";
+    src: url("fonts/DroidSans-Bold.ttf") format("truetype");
+    font-weight: 700;
+    font-display: block;
+  }
+  html, body {
+    margin: 0;
+    height: 100%;
+    background: #000;
+    color: #9a958c;
+    font-family: "Ledger Sans", sans-serif;
+  }
+  body {
+    min-height: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .page {
+    width: min(1100px, 94vw);
+  }
+  header, footer {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 0 2px;
+  }
+  header { margin-bottom: 10px; }
+  footer { margin-top: 10px; align-items: center; }
+  .mark {
+    letter-spacing: 0.42em;
+    font-size: 12px;
+    text-indent: 0.42em;
+  }
+  .verb {
+    letter-spacing: 0.28em;
+    font-size: 12px;
+    color: #d9a441;
+  }
+  .stage {
+    position: relative;
+    width: 100%;
+    aspect-ratio: 16 / 9;
+    background: #07080c;
+    overflow: hidden;
+  }
+  canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+  }
+  .note {
+    margin: 0;
+    font-size: 13px;
+    letter-spacing: 0.04em;
+    line-height: 1.4;
+  }
+  .controls { display: flex; gap: 8px; }
+  button {
+    appearance: none;
+    background: transparent;
+    color: #9a958c;
+    border: 1px solid #2a2926;
+    padding: 6px 10px;
+    font: inherit;
+    font-size: 12px;
+    letter-spacing: 0.12em;
+    cursor: pointer;
+  }
+  button:hover { color: #f3f1ea; border-color: #6d675c; }
+  .scrub {
+    margin-top: 8px;
+    height: 14px;
+    display: flex;
+    align-items: center;
+    cursor: pointer;
+  }
+  .scrub i {
+    display: block;
+    height: 1px;
+    width: 100%;
+    background: #2a2926;
+    position: relative;
+  }
+  .scrub b {
+    position: absolute;
+    left: 0;
+    top: -1px;
+    height: 3px;
+    width: 0;
+    background: #d9a441;
+  }
+</style>
+</head>
+<body>
+  <div class="page">
+    <header>
+      <div class="mark">账本</div>
+      <div class="verb" id="verb">锁上</div>
+    </header>
+    <div class="stage" id="stage">
+      <canvas id="c"></canvas>
+    </div>
+    <div class="scrub" id="scrub" title="拖到某一拍">
+      <i><b id="bar"></b></i>
+    </div>
+    <footer>
+      <p class="note" id="note"></p>
+      <div class="controls">
+        <button id="pause" type="button">暂停</button>
+        <button id="replay" type="button">重看</button>
+        <button id="sound" type="button">打开声音</button>
+      </div>
+    </footer>
+  </div>
+<script>
+const LOOP = 25.05
+const INK = '#f3f1ea'
+const STEEL = '#9eb0c2'
+const AMBER = '#c4923a'
+
+const canvas = document.getElementById('c')
+const stage = document.getElementById('stage')
+const ctx = canvas.getContext('2d')
+const verbEl = document.getElementById('verb')
+const noteEl = document.getElementById('note')
+const barEl = document.getElementById('bar')
+const pauseBtn = document.getElementById('pause')
+const soundBtn = document.getElementById('sound')
+
+let w = 960
+let h = 540
+let t = 0
+let playing = true
+let last = performance.now()
+let audioOn = false
+let audioCtx = null
+let ready = false
+
+const params = new URLSearchParams(location.search)
+if (params.has('t')) {
+  t = Number(params.get('t')) || 0
+  playing = params.get('play') !== '0'
+}
+
+function clamp(v, a, b) { return Math.max(a, Math.min(b, v)) }
+function easeOutExpo(u) { return u >= 1 ? 1 : 1 - Math.pow(2, -10 * u) }
+function easeInCubic(u) { return u * u * u }
+function easeOutBack(u) {
+  const c1 = 0.55
+  const c3 = c1 + 1
+  return 1 + c3 * Math.pow(u - 1, 3) + c1 * Math.pow(u - 1, 2)
+}
+function mulberry32(a) {
+  return function () {
+    a |= 0
+    a = (a + 0x6d2b79f5) | 0
+    let x = Math.imul(a ^ (a >>> 15), 1 | a)
+    x = (x + Math.imul(x ^ (x >>> 7), 61 | x)) ^ x
+    return ((x ^ (x >>> 14)) >>> 0) / 4294967296
+  }
+}
+
+const rng = mulberry32(11)
+const pts = []
+for (let i = 0; i < 64; i++) {
+  const ang = rng() * Math.PI * 2
+  const rad = Math.pow(rng(), 0.58) * 148
+  pts.push({
+    x: Math.cos(ang) * rad * 1.2,
+    y: Math.sin(ang) * rad * 0.7,
+    r: 2.2 + rng() * 3.1,
+    stay: false,
+  })
+}
+pts.map((p, i) => ({ i, k: p.x })).sort((a, b) => a.k - b.k).forEach((item, idx) => {
+  if (idx % 6 === 2) pts[item.i].stay = true
+})
+
+const grain = document.createElement('canvas')
+grain.width = 180
+grain.height = 180
+const gtx = grain.getContext('2d', { willReadFrequently: true })
+const noise = gtx.createImageData(180, 180)
+const nr = mulberry32(3)
+for (let i = 0; i < noise.data.length; i += 4) {
+  const v = nr() * 255
+  noise.data[i] = noise.data[i + 1] = noise.data[i + 2] = v
+  noise.data[i + 3] = 255
+}
+gtx.putImageData(noise, 0, 0)
+let grainPattern = null
+
+function resize() {
+  const rect = stage.getBoundingClientRect()
+  const dpr = Math.min(window.devicePixelRatio || 1, 2)
+  w = rect.width
+  h = rect.height
+  canvas.width = Math.max(1, Math.round(w * dpr))
+  canvas.height = Math.max(1, Math.round(h * dpr))
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+  grainPattern = ctx.createPattern(grain, 'repeat')
+}
+new ResizeObserver(resize).observe(stage)
+
+function beam(cx, cy, radius, inner, mid, innerA, midA) {
+  const g = ctx.createRadialGradient(cx, cy, 0, cx, cy, radius)
+  g.addColorStop(0, `rgba(${inner},${innerA})`)
+  g.addColorStop(0.16, `rgba(${mid},${midA})`)
+  g.addColorStop(0.42, `rgba(${mid},${midA * 0.35})`)
+  g.addColorStop(1, 'rgba(0,0,0,0)')
+  ctx.fillStyle = g
+  ctx.fillRect(0, 0, w, h)
+}
+
+function breathe(time) {
+  return 0.9 + Math.sin(time * 0.65) * 0.06
+}
+
+function lockU(time, at, dur = 0.22) {
+  return easeOutBack(clamp((time - at) / dur, 0, 1))
+}
+
+function sceneShake(time) {
+  const starts = [6.4, 15.35]
+  let x = 0
+  let y = 0
+  for (const start of starts) {
+    const u = (time - start) / 0.1
+    if (u < 0 || u >= 1) continue
+    const amp = 3.4 * (1 - u)
+    x += Math.sin(u * 52) * amp
+    y += Math.cos(u * 44) * amp * 0.4
+  }
+  return [x, y]
+}
+
+function setFont(size, num = false) {
+  ctx.font = `${num ? 700 : 400} ${size}px ${num ? '"Ledger Num", ' : ''}"Ledger Sans", sans-serif`
+  ctx.textAlign = 'center'
+  ctx.textBaseline = 'middle'
+}
+
+function ink(text, x, y, color, size, faux = true) {
+  ctx.fillStyle = color
+  ctx.fillText(text, x, y)
+  if (!faux) return
+  const o = Math.max(0.6, size * 0.007)
+  ctx.fillText(text, x + o, y)
+  ctx.fillText(text, x, y + o * 0.45)
+}
+
+function tracked(text, x, y, size, tracking, color, align = 'center') {
+  setFont(size, false)
+  const chars = [...text]
+  const widths = chars.map((ch) => ctx.measureText(ch).width)
+  const total = widths.reduce((a, b) => a + b, 0) + tracking * (chars.length - 1)
+  let cursor = align === 'left' ? x : x - total / 2
+  ctx.fillStyle = color
+  for (let i = 0; i < chars.length; i++) {
+    ctx.fillText(chars[i], cursor + widths[i] / 2, y)
+    cursor += widths[i] + tracking
+  }
+}
+
+function strike(x, y, width, u, color, weight) {
+  const shown = Math.max(0, width * u)
+  ctx.strokeStyle = color
+  ctx.lineWidth = weight
+  ctx.lineCap = 'square'
+  ctx.beginPath()
+  ctx.moveTo(x - width / 2, y)
+  ctx.lineTo(x - width / 2 + shown, y)
+  ctx.stroke()
+}
+
+function dot(x, y, r, core, halo) {
+  const g = ctx.createRadialGradient(x, y, 0, x, y, r * 5)
+  g.addColorStop(0, halo)
+  g.addColorStop(1, 'rgba(0,0,0,0)')
+  ctx.fillStyle = g
+  ctx.beginPath()
+  ctx.arc(x, y, r * 5, 0, Math.PI * 2)
+  ctx.fill()
+  ctx.fillStyle = core
+  ctx.beginPath()
+  ctx.arc(x, y, Math.max(0.8, r * 0.42), 0, Math.PI * 2)
+  ctx.fill()
+}
+
+function pointAt(p, time) {
+  const u = easeInCubic(clamp((time - 10.15) / 0.95, 0, 1))
+  if (p.stay) {
+    const c = easeOutExpo(clamp((time - 10.38) / 0.32, 0, 1))
+    return { x: p.x, y: p.y, mix: c, alpha: 1 }
+  }
+  return {
+    x: p.x + u * Math.min(w * 0.62, 720),
+    y: p.y - u * 18,
+    mix: 0,
+    alpha: 1 - clamp((u - 0.28) / 0.72, 0, 1) * 0.94,
+  }
+}
+
+function drawCorner(time) {
+  let label = ''
+  if (time >= 3.15 && time < 9.5) label = '2016年6月17日'
+  else if (time >= 9.5 && time < 13.7) label = '2016年7月20日'
+  else if (time >= 13.7 && time < 20.5) label = '1889年10月8日'
+  if (!label) return
+  ctx.save()
+  ctx.globalAlpha = 0.62
+  tracked(label, 36, 44, 15, 2.4, INK, 'left')
+  ctx.restore()
+}
+
+function drawDate(time) {
+  const u = lockU(time, 0.2)
+  if (u <= 0) return
+  const y = h * 0.5 + (1 - u) * -64
+  ctx.save()
+  ctx.globalAlpha = clamp(u * 1.4, 0, 1)
+  setFont(64)
+  ink('2016年6月17日', w / 2, y, INK, 64)
+  ctx.restore()
+}
+
+function drawHit(time) {
+  const u = lockU(time, 3.28)
+  const fall = easeInCubic(clamp((time - 5.5) / 0.9, 0, 1))
+  const enter = (1 - u) * -48
+  const drop = time >= 6.4 ? 64 : fall * 64
+  const cy = h * 0.44 + drop + enter
+  const lineY = h * 0.44 + 64 + 78
+  ctx.save()
+  ctx.globalAlpha = clamp(u * 1.3, 0, 1)
+  if (time > 5.5 && time < 6.4) {
+    for (let i = 4; i >= 1; i--) {
+      ctx.globalAlpha = (0.1 - i * 0.018) * fall
+      setFont(168, true)
+      ink('360万', w / 2, cy - i * 22, INK, 168, false)
+    }
+    ctx.globalAlpha = clamp(u * 1.3, 0, 1)
+  }
+  setFont(168, true)
+  ink('360万', w / 2, cy, INK, 168, false)
+  ctx.restore()
+
+  if (time >= 6.4) {
+    const line = easeOutExpo(clamp((time - 6.4) / 0.09, 0, 1))
+    const width = Math.min(w * 0.42, 460)
+    ctx.save()
+    ctx.globalAlpha = line
+    strike(w / 2, lineY, width, line, 'rgba(243,241,234,0.92)', 2)
+    ctx.restore()
+    const label = easeOutExpo(clamp((time - 6.55) / 0.18, 0, 1))
+    if (label > 0) {
+      ctx.save()
+      ctx.globalAlpha = label
+      tracked('27天', w / 2 + width / 2 + 28, lineY, 16, 3, AMBER, 'left')
+      ctx.restore()
+    }
+  }
+}
+
+function drawSplit(time) {
+  const appear = easeOutExpo(clamp((time - 9.55) / 0.25, 0, 1))
+  const cx = w / 2
+  const cy = h / 2
+  for (const p of pts) {
+    const s = pointAt(p, time)
+    if (s.alpha <= 0.01) continue
+    const core = s.mix > 0.5 ? '#d5dee8' : '#f7f4ee'
+    const halo = s.mix > 0.5
+      ? `rgba(158,176,194,${0.55 * s.alpha * appear})`
+      : `rgba(240,201,140,${0.45 * s.alpha * appear})`
+    ctx.save()
+    ctx.globalAlpha = appear
+    dot(cx + s.x, cy + s.y, p.r, core, halo)
+    ctx.restore()
+  }
+  const num = lockU(time, 11.35, 0.2)
+  if (num > 0) {
+    ctx.save()
+    setFont(22, true)
+    ctx.globalAlpha = clamp(num, 0, 1) * 0.85
+    ctx.fillStyle = STEEL
+    ctx.fillText('15', w / 2, h * 0.7)
+    ctx.globalAlpha = clamp(num, 0, 1) * 0.4
+    ctx.fillStyle = AMBER
+    ctx.fillText('85', w * 0.84, h * 0.7)
+    ctx.restore()
+  }
+}
+
+function drawName(time) {
+  const nameU = lockU(time, 13.85)
+  const ageU = lockU(time, 14.2)
+  const cy = h * 0.48
+  if (nameU > 0) {
+    const y = cy + (1 - nameU) * -52
+    ctx.save()
+    ctx.globalAlpha = clamp(nameU * 1.4, 0, 1)
+    setFont(120)
+    ink('埃尔默', w / 2, y, INK, 120)
+    ctx.restore()
+    if (time >= 15.35) {
+      const su = clamp((time - 15.35) / 0.1, 0, 1)
+      setFont(120)
+      const width = ctx.measureText('埃尔默').width + 28
+      strike(w / 2, y + 4, width, su, INK, 3)
+    }
+  }
+  if (ageU > 0) {
+    ctx.save()
+    ctx.globalAlpha = clamp(ageU, 0, 1) * 0.78
+    tracked('十六岁', w / 2, cy + 96, 22, 8, INK)
+    ctx.restore()
+  }
+}
+
+function drawRefuse(time) {
+  const u = lockU(time, 16.82)
+  const y1 = h * 0.44
+  const y2 = h * 0.58
+  ctx.save()
+  ctx.globalAlpha = clamp(u * 1.3, 0, 1)
+  setFont(48)
+  ink('合乎良心', w / 2, y1, INK, 48)
+  const mix = easeOutExpo(clamp((time - 17.55) / 0.45, 0, 1))
+  const steel = mix
+  const r = Math.round(243 + (158 - 243) * steel)
+  const g = Math.round(241 + (176 - 241) * steel)
+  const b = Math.round(234 + (194 - 234) * steel)
+  ink('不在良心里面', w / 2, y2, `rgb(${r},${g},${b})`, 48)
+  ctx.restore()
+
+  if (time >= 17.15) {
+    setFont(48)
+    const w1 = ctx.measureText('合乎良心').width + 16
+    strike(w / 2, y1 + 2, w1, clamp((time - 17.15) / 0.12, 0, 1), INK, 2)
+  }
+  if (time >= 17.55) {
+    setFont(48)
+    const w2 = ctx.measureText('不在良心里面').width + 16
+    const abort = 0.48 * easeOutExpo(clamp((time - 17.55) / 0.34, 0, 1))
+    strike(w / 2, y2 + 2, w2, abort, INK, 2.5)
+  }
+}
+
+function drawQuestion(time) {
+  const u = lockU(time, 20.7)
+  if (u <= 0) return
+  const y = h * 0.5 + (1 - u) * -44
+  ctx.save()
+  ctx.globalAlpha = clamp(u * 1.35, 0, 1)
+  setFont(52)
+  ink('契约到底是什么意思？', w / 2, y, INK, 52)
+  ctx.restore()
+}
+
+function drawRoom(time) {
+  const k = breathe(time)
+  const splitting = time >= 9.5 && time < 13.7
+  const split = splitting ? clamp((time - 10.15) / 0.95, 0, 1) : 0
+  const eased = easeInCubic(split)
+  const warmX = w / 2 + eased * w * 0.28
+  const warmA = splitting ? 1 - eased * 0.82 : 1
+  beam(warmX, h * 0.48, Math.min(w, h) * 0.58, '244,239,228', '196,146,58', 0.34 * k * warmA, 0.16 * k * warmA)
+  if (splitting && time >= 10.3) {
+    const cool = easeOutExpo(clamp((time - 10.3) / 0.4, 0, 1))
+    beam(w / 2, h * 0.48, Math.min(w, h) * 0.36, '213,222,232', '158,176,194', 0.2 * cool, 0.1 * cool)
+  }
+}
+
+function drawVignette() {
+  const g = ctx.createRadialGradient(w / 2, h / 2, w * 0.18, w / 2, h / 2, w * 0.72)
+  g.addColorStop(0, 'rgba(0,0,0,0)')
+  g.addColorStop(1, 'rgba(0,0,0,0.78)')
+  ctx.fillStyle = g
+  ctx.fillRect(0, 0, w, h)
+}
+
+function drawGrain(time) {
+  if (!grainPattern) return
+  const ox = Math.floor((time * 18) % 180)
+  const oy = Math.floor((time * 13) % 180)
+  ctx.save()
+  ctx.globalAlpha = 0.055
+  ctx.translate(-ox, -oy)
+  ctx.fillStyle = grainPattern
+  ctx.fillRect(ox, oy, w + 180, h + 180)
+  ctx.restore()
+}
+
+function frame(time) {
+  ctx.clearRect(0, 0, w, h)
+  ctx.fillStyle = '#07080c'
+  ctx.fillRect(0, 0, w, h)
+  const [sx, sy] = sceneShake(time)
+  ctx.save()
+  ctx.translate(sx, sy)
+  drawRoom(time)
+  drawCorner(time)
+  if (time < 3.15) drawDate(time)
+  else if (time < 9.5) drawHit(time)
+  else if (time < 13.7) drawSplit(time)
+  else if (time < 16.7) drawName(time)
+  else if (time < 20.5) drawRefuse(time)
+  else if (time < 24.6) drawQuestion(time)
+  ctx.restore()
+  drawVignette()
+  drawGrain(time)
+}
+
+const notes = [
+  [0, '锁上。日期落入光里，坐稳。'],
+  [3.15, '打穿。数字落下，撞上二十七天，不回弹。'],
+  [9.5, '裂开。大部分离开，留下的那一支变冷。'],
+  [13.7, '同一间房间。名字锁上，然后被划掉。'],
+  [16.7, '这一行开始被执行，执行到一半停住。'],
+  [20.5, '问句留下。光不灭。'],
+]
+function verbOf(time) {
+  if (time < 3.15) return '锁上'
+  if (time < 9.5) return '打穿'
+  if (time < 13.7) return '裂开'
+  if (time < 15.35) return '锁上'
+  if (time < 16.7) return '打穿'
+  if (time < 20.5) return '裂开'
+  if (time < 24.6) return '问句'
+  return ''
+}
+function noteOf(time) {
+  let text = notes[0][1]
+  for (const item of notes) if (time >= item[0]) text = item[1]
+  if (time >= 24.6) text = ''
+  return text
+}
+
+const cues = [
+  { at: 0.2, kind: 'lock' },
+  { at: 3.28, kind: 'lock' },
+  { at: 6.4, kind: 'strike' },
+  { at: 10.15, kind: 'split' },
+  { at: 10.4, kind: 'tick' },
+  { at: 13.85, kind: 'lock' },
+  { at: 14.2, kind: 'tick' },
+  { at: 15.35, kind: 'strike' },
+  { at: 16.82, kind: 'lock' },
+  { at: 17.15, kind: 'strike' },
+  { at: 17.55, kind: 'abort' },
+  { at: 20.7, kind: 'lock' },
+]
+
+function ensureAudio() {
+  if (!audioCtx) audioCtx = new AudioContext()
+  if (audioCtx.state === 'suspended') void audioCtx.resume()
+}
+function burst(duration, freq, type, gainValue, q = 0.8) {
+  if (!audioOn || !audioCtx) return
+  const now = audioCtx.currentTime
+  const osc = audioCtx.createOscillator()
+  const filter = audioCtx.createBiquadFilter()
+  const gain = audioCtx.createGain()
+  osc.type = type
+  osc.frequency.setValueAtTime(freq, now)
+  filter.type = 'lowpass'
+  filter.frequency.setValueAtTime(freq * 4, now)
+  filter.Q.value = q
+  gain.gain.setValueAtTime(gainValue, now)
+  gain.gain.exponentialRampToValueAtTime(0.001, now + duration)
+  osc.connect(filter)
+  filter.connect(gain)
+  gain.connect(audioCtx.destination)
+  osc.start(now)
+  osc.stop(now + duration)
+}
+function playCue(kind) {
+  if (kind === 'lock') burst(0.07, 240, 'sine', 0.045)
+  else if (kind === 'tick') burst(0.04, 520, 'sine', 0.03)
+  else if (kind === 'strike') burst(0.09, 110, 'triangle', 0.08)
+  else if (kind === 'split') burst(0.12, 180, 'sine', 0.04)
+  else if (kind === 'abort') burst(0.05, 360, 'sine', 0.025)
+}
+function fireRange(a, b) {
+  for (const cue of cues) if (cue.at >= a && cue.at < b) playCue(cue.kind)
+}
+function fireCues(prev, next) {
+  if (!audioOn) return
+  if (next >= prev) fireRange(prev, next)
+  else {
+    fireRange(prev, LOOP)
+    fireRange(0, next)
+  }
+}
+
+function chrome(time) {
+  verbEl.textContent = verbOf(time)
+  noteEl.textContent = noteOf(time)
+  barEl.style.width = `${(time / LOOP) * 100}%`
+  pauseBtn.textContent = playing ? '暂停' : '继续'
+}
+
+function loop(now) {
+  if (!ready) {
+    requestAnimationFrame(loop)
+    return
+  }
+  const dt = Math.min(0.05, (now - last) / 1000)
+  last = now
+  if (playing) {
+    const prev = t
+    t += dt
+    if (t >= LOOP) t -= LOOP
+    fireCues(prev, t)
+  }
+  frame(t)
+  chrome(t)
+  requestAnimationFrame(loop)
+}
+
+function seek(next) {
+  t = clamp(next, 0, LOOP - 0.001)
+  frame(t)
+  chrome(t)
+}
+
+document.getElementById('replay').addEventListener('click', () => {
+  t = 0
+  playing = true
+})
+pauseBtn.addEventListener('click', () => {
+  playing = !playing
+  chrome(t)
+})
+soundBtn.addEventListener('click', () => {
+  audioOn = !audioOn
+  if (audioOn) ensureAudio()
+  soundBtn.textContent = audioOn ? '关掉声音' : '打开声音'
+})
+document.getElementById('scrub').addEventListener('pointerdown', (event) => {
+  const rect = event.currentTarget.getBoundingClientRect()
+  const set = (clientX) => seek(((clientX - rect.left) / rect.width) * LOOP)
+  set(event.clientX)
+  playing = false
+  const move = (ev) => set(ev.clientX)
+  const up = () => {
+    window.removeEventListener('pointermove', move)
+    window.removeEventListener('pointerup', up)
+  }
+  window.addEventListener('pointermove', move)
+  window.addEventListener('pointerup', up)
+})
+window.addEventListener('keydown', (event) => {
+  if (event.code === 'Space') {
+    event.preventDefault()
+    playing = !playing
+    chrome(t)
+  }
+})
+
+window.__demo = {
+  seek,
+  play(value) { playing = value },
+  time() { return t },
+  duration: LOOP,
+}
+
+resize()
+Promise.all([
+  document.fonts.load('64px "Ledger Sans"'),
+  document.fonts.load('168px "Ledger Num"'),
+]).then(() => document.fonts.ready).then(() => {
+  ready = true
+  frame(t)
+  chrome(t)
+})
+requestAnimationFrame(loop)
+</script>
+</body>
+</html>

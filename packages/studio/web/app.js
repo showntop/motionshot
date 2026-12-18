@@ -11,6 +11,10 @@ const S = {
   library: null,
   /** 服务端 cases/ 下的真实案例(带示例片);没有时首页退回内置灵感 */
   cases: null,
+  /** 起手页与首页的全网热点:服务端抓不到时为空,退回内置例子 */
+  hot: null,
+  /** 本地优秀案例(外部风格包的样片):带真画面与故事钩子 */
+  showcase: null,
   workspace: null,
   film: null,
   state: null,
@@ -479,6 +483,12 @@ function renderTop() {
 // ───────── 首页:灵感库 ─────────
 const CASE_ICONS = { 产品: 'i-cam', 知识: 'i-book', 社交: 'i-chat', 品牌: 'i-clap', 数据: 'i-chart', 故事: 'i-film', 活动: 'i-expand', 音乐: 'i-note' }
 const CASE_ARTS = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h']
+const hotIcon = (cat) => {
+  if (/GitHub|开源/.test(cat)) return 'i-cpu'
+  if (/B站|短片|热门/.test(cat)) return 'i-play'
+  if (/HN|热榜/.test(cat)) return 'i-wand'
+  return 'i-film'
+}
 
 async function loadCases() {
   try {
@@ -488,10 +498,36 @@ async function loadCases() {
   }
 }
 
-/** 首页与起手页用的例子:服务端案例(带示例片与封面)在前,没有就退回内置灵感 */
+/** 全网热点:后台拉取,不拖慢打开;到了再补进首页或起手页 */
+async function loadHot() {
+  try {
+    const data = await api('/api/hot')
+    S.hot = Array.isArray(data.topics) ? data.topics : []
+  } catch {
+    S.hot = []
+  }
+}
+
+/** 本地优秀案例:风格包里的样片,带真实画面 */
+async function loadShowcase() {
+  try {
+    const data = await api('/api/showcase')
+    S.showcase = Array.isArray(data.items) ? data.items : []
+  } catch {
+    S.showcase = []
+  }
+}
+
+/** 热点与优秀案例一起回来后重画摆灵感的那一页 */
+async function loadExtras() {
+  await Promise.all([loadHot(), loadShowcase()])
+  if (S.home) renderHomeIdeas(S.askMode === 'project' ? 'project' : 'film')
+  else if (!$('start').hidden) renderStart()
+}
+
+/** 首页与起手页用的例子:真实案例与优秀案例、全网热点交错排开;都没有就退回内置灵感 */
 function activeCases() {
-  if (!S.cases?.length) return CASES
-  return S.cases.map((item, index) => ({
+  const cases = (S.cases ?? []).map((item, index) => ({
     id: item.id,
     cat: item.tags?.[0] ?? '案例',
     art: CASE_ARTS[index % CASE_ARTS.length],
@@ -503,6 +539,36 @@ function activeCases() {
     posterUrl: item.posterUrl,
     filmUrl: item.filmUrl,
   }))
+  const showcase = (S.showcase ?? []).map((item, index) => ({
+    id: item.id,
+    cat: item.cat ?? '优秀案例',
+    art: CASE_ARTS[(cases.length + index) % CASE_ARTS.length],
+    icon: 'i-film',
+    tag: item.title,
+    note: item.note ?? '',
+    desc: item.desc ?? '',
+    say: item.say,
+    image: item.imageUrl ?? null,
+  }))
+  const hot = (S.hot ?? []).map((item, index) => ({
+    id: item.id ?? `hot-${index}`,
+    cat: item.cat ?? '热点',
+    art: CASE_ARTS[(cases.length + showcase.length + index) % CASE_ARTS.length],
+    icon: hotIcon(item.cat ?? ''),
+    tag: item.title,
+    note: item.note ?? '',
+    say: item.say,
+    image: item.image ?? null,
+    url: item.url ?? null,
+  }))
+  const curated = [...cases, ...showcase]
+  const merged = []
+  for (let index = 0; index < Math.max(curated.length, hot.length); index += 1) {
+    if (hot[index]) merged.push(hot[index])
+    if (curated[index]) merged.push(curated[index])
+  }
+  if (merged.length) return merged
+  return CASES
 }
 
 const caseCats = () => ['全部', ...new Set(activeCases().map((item) => item.cat))]
@@ -615,6 +681,16 @@ function initHome() {
       $('modelBtn').focus()
     }
   }
+  $('effortSlider').addEventListener('input', (event) => previewEffort(Number(event.target.value)))
+  $('effortSlider').addEventListener('change', (event) => {
+    const value = models.reasoningEfforts[Number(event.target.value)]
+    if (value) void chooseEffort(value)
+  })
+  $('effortTicks').addEventListener('click', (event) => {
+    const tick = event.target.closest('[data-effort]')
+    if (tick && !tick.disabled) void chooseEffort(tick.dataset.effort)
+  })
+  $('effortReset').addEventListener('click', () => void chooseEffort(''))
   document.addEventListener('click', (event) => {
     if (!$('modelPick')?.contains(event.target)) closeModelMenu()
   })
@@ -958,24 +1034,20 @@ function initWorkspace() {
 
 // 片子在左侧栏的工作区里展开切换,主区不再有片子条;进度与步骤在浮层里,方案在概览视图里
 
-// 灵感:8 类 16 个。首页一行 6 个(可展开全部);空片子的起手页每批挑 4 个,可以换一批
+// 灵感:服务端案例(真实样片)与全网热点优先;下面这份是服务端也没连上时的离线兜底,写具体选题而不是空泛的片子类型
 const CASES = [
-  { cat: '产品', art: 'a', icon: 'i-cam', tag: '新品预告', note: '20 秒 · 横屏 · 暗色科技', say: '做一支 20 秒横屏新品预告,介绍一款叫「Aura」的智能音箱:暗色背景先出现产品轮廓,一道光扫过,再用三个短句说清「听见光」「跟着房间变」「一句话唤醒」,最后落名字和口号「Aura,听见空间」,不要旁白。' },
-  { cat: '知识', art: 'b', icon: 'i-book', tag: '知识卡片', note: '30 秒 · 竖屏 · 手绘感', say: '做一支 30 秒竖屏知识卡片,主题是「网页其实就是一张会动的画布」:大字幕配手绘线条和小图标,节奏清楚,适合直接发到手机上。' },
-  { cat: '社交', art: 'c', icon: 'i-chat', tag: '口播切片', note: '25 秒 · 竖屏 · 大字幕', say: '做一支 25 秒竖屏口播切片,主题「为什么你的视频没人看完」:开头两秒抛出问题,中间三条原因逐条弹出,大字幕跟着节奏走,结尾一句「先留住前 3 秒」,不要真人出镜。' },
-  { cat: '品牌', art: 'd', icon: 'i-clap', tag: '片头', note: '8 秒 · 横屏 · 光效扫字', say: '做一支 8 秒片头:黑底,我的名字「林一」被一道光扫过带出来,配一个短促的音效,最后干净收黑。' },
-  { cat: '数据', art: 'e', icon: 'i-tt', tag: '数据播报', note: '15 秒 · 竖屏 · 数字动画', say: '把「这个月有 1 万人在用」「平均每天 3 分钟」「覆盖 12 个城市」三个数字做成 15 秒竖屏动画:数字滚动到位,条形图依次长出来,配一行字幕。' },
-  { cat: '故事', art: 'f', icon: 'i-film', tag: '历史一分钟', note: '60 秒 · 横屏 · 版画', say: '做一支 60 秒横屏历史短片,讲「盐为什么曾经比金子贵」:用版画质感的场景分四段讲产地、贸易、战争和「工资」一词的由来,每段一句旁白,结尾落一句「它曾是一条命脉」。' },
-  { cat: '活动', art: 'g', icon: 'i-expand', tag: '倒计时', note: '10 秒 · 竖屏 · 霓虹', say: '做一支 10 秒竖屏活动倒计时:黑底霓虹,数字从 10 跳到 1,每秒一下,背景有轻微电流和光晕,最后一秒出现活动名「夜航」和日期。' },
-  { cat: '音乐', art: 'h', icon: 'i-note', tag: '歌词排版', note: '20 秒 · 竖屏 · 动态字', say: '做一支 20 秒竖屏歌词短片,用「城市醒了,灯还没睡」这两句:字随节拍逐行出现,背景是缓慢流动的色块,结尾收成一个静止画面。' },
-  { cat: '产品', art: 'a', icon: 'i-refresh', tag: '功能上线', note: '30 秒 · 横屏 · 界面动效', say: '做一支 30 秒横屏功能短片,介绍 Motionshot 的「逐镜重渲」:三张界面卡片展示改一镜、只重渲这一段、其它镜头复用,用「45 秒 → 8 秒」做对比,结尾出现「只重做改过的那一镜」,旁白简短。' },
-  { cat: '知识', art: 'b', icon: 'i-pen', tag: '分步教程', note: '45 秒 · 竖屏 · 蓝图层', say: '做一支 45 秒竖屏分步教程,主题「怎么把网页变成视频」:三步各用一张蓝图线稿讲清「写页面」「排剪辑单」「渲染」,每步有编号、箭头和一句不超过 12 字的说明,结尾给一句总结。' },
-  { cat: '社交', art: 'c', icon: 'i-check', tag: '清单盘点', note: '20 秒 · 竖屏 · 快节奏', say: '做一支 20 秒竖屏清单,标题「5 个让画面变高级的小技巧」:五条技巧每条 3 秒,编号从 1 跳到 5,每条配一个简单图形演示,最后定格,出现「收藏起来慢慢用」。' },
-  { cat: '品牌', art: 'd', icon: 'i-home', tag: '团队介绍', note: '35 秒 · 横屏 · 暖色', say: '做一支 35 秒横屏团队介绍,给一家 12 人的小工作室:六张手绘人物卡片轮流出现,每张一句他们负责的事,最后拼成一张合影式的网格,出现「一起把想法做成片子」。' },
-  { cat: '数据', art: 'e', icon: 'i-chart', tag: '数据对比', note: '30 秒 · 横屏 · 图表', say: '做一支 30 秒横屏数据对比,主题「同样 1 分钟,不同工具能做什么」:三根横向条形图依次长出来,分别标「手剪」「模板」「agent」,数字从 0 滚到 1、3、10,最后出现「把时间花在创作上」。' },
-  { cat: '故事', art: 'f', icon: 'i-image', tag: '绘本故事', note: '45 秒 · 竖屏 · 蜡笔', say: '做一支 45 秒竖屏绘本故事,讲一只小刺猬第一次冬眠:五个画面,蜡笔质感,旁白温柔简短,最后一句「春天见」。' },
-  { cat: '活动', art: 'g', icon: 'i-film', tag: '年终回顾', note: '50 秒 · 横屏 · 胶片', say: '做一支 50 秒横屏年终回顾,给一个独立开发者:胶片质感的卡片按月翻过 12 个月,每个月一句关键词和一个小图标,最后停在「这一年,做了 12 件小事」。' },
-  { cat: '音乐', art: 'h', icon: 'i-vol', tag: '节奏可视化', note: '15 秒 · 横屏 · 节奏', say: '做一支 15 秒横屏节奏可视化,没有旁白:一圈条形随节拍起伏,重拍时闪一下,背景是深色渐变,最后收黑,出现「Motionshot」。' },
+  { cat: 'AI', art: 'a', icon: 'i-cpu', tag: 'AI Agent 开始替你操作电脑', note: '30 秒 · 竖屏 · 深色科技', say: '做一支 30 秒竖屏科技短片,讲清「AI Agent 开始替你操作电脑」这一件事:先演示一个反常识的瞬间——鼠标自己动起来把活干完,再用三步说清它怎么看见屏幕、怎么决定下一步、什么时候会把事办砸,结尾落一句能被记住的话。' },
+  { cat: '开源', art: 'b', icon: 'i-box', tag: '一个小模型跑进了浏览器', note: '25 秒 · 横屏 · 蓝图动效', say: '做一支 25 秒横屏科技短片,主题「一个小模型跑进了浏览器」:用一张会呼吸的流程图讲清模型如何塞进几百 MB、断网也能回答、代价是什么,数字要具体,结尾出现「算力回到你手里」。' },
+  { cat: '科技', art: 'd', icon: 'i-gear', tag: '机器人第一次进厂上班', note: '30 秒 · 横屏 · 纪实感', say: '做一支 30 秒横屏科技短片,讲「机器人第一次进厂上班」:先给一个它笨拙抓错零件的镜头,再切到它学会之后的速度对比,用两三句话说明它离真正替代工人还差什么,结尾不喊口号。' },
+  { cat: '案例', art: 'e', icon: 'i-play', tag: '一条爆火 AI 短片的幕后拆解', note: '40 秒 · 竖屏 · 分镜拆解', say: '做一支 40 秒竖屏拆解短片,主题「一条爆火 AI 短片的幕后拆解」:按开场钩子、画面密度、节奏切点、结尾记忆点四层逐帧放大,每层只讲一个可复用的做法,最后总结成三张卡片。' },
+  { cat: '设计', art: 'f', icon: 'i-pen', tag: '为什么 AI 做的动态字总像广告', note: '20 秒 · 竖屏 · 动态字', say: '做一支 20 秒竖屏动态字短片,讲「为什么 AI 做的动态字总像广告」:同一句话分别用匀速、打字机、弹簧三种节奏演一遍,让观众自己看出差别,结尾落一句「节奏不是装饰,是语气」。' },
+  { cat: '数据', art: 'g', icon: 'i-chart', tag: '算力账单这一年涨了多少', note: '25 秒 · 竖屏 · 数字动画', say: '做一支 25 秒竖屏数据短片,主题「算力账单这一年涨了多少」:三条横向账单条依次长出来对比训练、推理和存储的成本变化,数字滚动到位,配一行短字幕,结尾落「贵的不是模型,是反复重来」。' },
+  { cat: '故事', art: 'h', icon: 'i-film', tag: '一块芯片从沙子到手机', note: '45 秒 · 横屏 · 手绘', say: '做一支 45 秒横屏手绘短片,讲「一块芯片从沙子到手机」:分四段讲提纯、光刻、封装、装进手机,每段只给一个关键数字和一句旁白,结尾落一句「它从地里来,最后装进了你的口袋」。' },
+  { cat: '品牌', art: 'c', icon: 'i-clap', tag: '给一家 AI 工作室做片头', note: '8 秒 · 横屏 · 光效扫字', say: '做一支 8 秒横屏片头,给一家叫「拾光」的 AI 工作室:黑底,名字被一道光扫过带出来,配一个短促音效,最后干净收黑,不要多余说明文字。' },
+  { cat: '音乐', art: 'h', icon: 'i-note', tag: '让代码跟着节拍跳舞', note: '15 秒 · 竖屏 · 节奏可视化', say: '做一支 15 秒竖屏节奏可视化,没有旁白:一圈代码字符随节拍起伏,重拍时闪一下,背景是深色渐变,最后收黑,出现「节奏也是语法」。' },
+  { cat: '活动', art: 'g', icon: 'i-expand', tag: '一年一度的模型发布会', note: '10 秒 · 横屏 · 霓虹', say: '做一支 10 秒横屏发布会倒计时:黑底霓虹,数字从 10 跳到 1,每秒一下,背景有轻微电流和光晕,最后一秒出现「新模型,新起点」和一个日期。' },
+  { cat: '知识', art: 'b', icon: 'i-book', tag: '三分钟看懂什么是 Agent', note: '45 秒 · 横屏 · 知识卡片', say: '做一支 45 秒横屏知识短片,讲清「什么是 Agent」:用一张会动的结构图拆开目标、工具、记忆、循环四件事,每件事配一个生活化的小例子,结尾用一句话收住。' },
+  { cat: '科技', art: 'a', icon: 'i-cam', tag: '手机里的端侧 AI 来了', note: '20 秒 · 竖屏 · 快节奏', say: '做一支 20 秒竖屏科技短片,讲「手机里的端侧 AI 来了」:先把一个断网可用的场景演出来,再用三张卡片对比云端和端侧的速度、隐私与能力边界,结尾落一句「最快的 AI,就在你手里」。' },
 ]
 
 const CASE_BATCH = 4
@@ -991,14 +1063,29 @@ function starterHtml() {
   if (!S.library?.llm) {
     return `<div class="start-note"><span class="start-note-icon">${ic('i-gear')}</span><div><b>还没有配置模型</b><p>现在只能浏览。在左下角「设置」里填好模型,就能让 agent 开工。</p></div><button class="btn" data-settings>去设置</button></div>`
   }
-  const cards = startCases().map(({ item, index }) => `<button class="case" data-case="${index}"><span class="case-art art-${item.art}">${ic(item.icon, 'ic')}</span><span class="case-copy"><b>${esc(item.tag)}</b><small>${esc(item.note)}</small></span><span class="case-go">${ic('i-right', 'ic ic-sm')}</span></button>`).join('')
+  const cards = startCases().map(({ item, index }) => {
+    const plain = item.tag.replace(/[^\u4e00-\u9fffA-Za-z0-9]/g, '')
+    const glyph = /^[A-Za-z0-9]/.test(plain) ? plain.slice(0, 2).toUpperCase() : [...plain].slice(0, 2).join('')
+    const photo = item.posterUrl || item.image || ''
+    const cover = photo
+      ? `<img class="case-poster" src="${esc(photo)}" alt="" loading="lazy" onerror="this.parentElement.classList.remove('has-photo');this.remove()">`
+      : ''
+    return `<button class="case-card" data-case="${index}" title="${esc(item.tag)}">
+      <span class="case-cover art-${item.art}${photo ? ' has-photo' : ''}">
+        <span class="case-tag">${esc(item.cat)}</span>
+        <span class="case-word" aria-hidden="true">${esc(glyph)}</span><span class="case-ic">${ic(item.icon, 'ic')}</span>
+        ${cover}
+      </span>
+      <span class="case-row"><span class="case-copy"><b>${esc(item.tag)}</b><small>${esc(item.note)}</small>${item.desc ? `<span class="case-desc">${esc(item.desc)}</span>` : ''}</span><span class="case-go">${ic('i-right', 'ic ic-sm')}</span></span>
+    </button>`
+  }).join('')
   const siblings = S.state?.siblings ?? []
   const variants = siblings.length
-    ? `<div class="start-block"><div class="start-label"><span>沿用这个工作区里已有的片子</span></div><div class="start-grid">${siblings
-        .map((film) => `<button class="case" data-variant="${esc(film.name)}"><span class="case-art art-keep">${ic('i-film', 'ic')}</span><span class="case-copy"><b>做《${esc(film.title)}》的变体</b><small>剪辑单、页面、素材带过来,只改要变的部分</small></span><span class="case-go">${ic('i-right', 'ic ic-sm')}</span></button>`)
+    ? `<div class="start-block start-variants"><div class="start-label start-variants-label"><span>沿用已有片子</span><small class="start-label-note">剪辑单、页面与素材带过来,只改要变的部分</small></div><div class="variant-row">${siblings
+        .map((film) => `<button class="variant-chip" data-variant="${esc(film.name)}" title="做《${esc(film.title)}》的变体">${ic('i-film', 'ic ic-sm')}<span>${esc(film.title)}</span><em>变体</em>${ic('i-right', 'ic ic-xs')}</button>`)
         .join('')}</div></div>`
     : ''
-  return `<div class="start-block"><div class="start-label"><span>灵感</span><span class="start-tools"><button class="linkbtn" data-shuffle>换一批 ${ic('i-refresh', 'ic ic-sm')}</button><button class="linkbtn" data-home>全部灵感 ${ic('i-right', 'ic ic-sm')}</button></span></div><div class="start-grid">${cards}</div></div>${variants}<p class="start-hint">${ic('i-left', 'ic ic-sm')}点一个例子只会把说法填进右边的输入框</p>`
+  return `<div class="start-block"><div class="start-label"><span>灵感</span><span class="start-tools"><button class="linkbtn" data-shuffle>换一批 ${ic('i-refresh', 'ic ic-sm')}</button><button class="linkbtn" data-home>全部灵感 ${ic('i-right', 'ic ic-sm')}</button></span></div><div class="start-grid">${cards}</div></div>${variants}`
 }
 
 // ───────── 制作中:实时进度面板 ─────────
@@ -2145,6 +2232,24 @@ function renderTimeline() {
   ruler.innerHTML = marks.join('')
   canvas.append(ruler)
 
+  // 拍点刻度:配乐量出稳定节拍时才画(analyze_music 的结果,已换算到成片时间轴);太密就抽稀,免得糊成一片
+  const beats = S.state?.beats
+  if (beats?.at?.length) {
+    const pxPerSecond = (visible * zoom) / Math.max(total, 1e-6)
+    const minGap = 6 / Math.max(pxPerSecond, 1e-6)
+    let last = -Infinity
+    const beatMarks = []
+    for (const at of beats.at) {
+      if (at - last < minGap) continue
+      last = at
+      beatMarks.push(`<span class="beat" style="left:${pct(at / total)}"></span>`)
+    }
+    ruler.insertAdjacentHTML('beforeend', beatMarks.join(''))
+    ruler.title = `${beats.bpm} BPM(置信度 ${beats.confidence}):拍点是估出来的,对拍前先渲一小段听一下`
+    const label = gutter.querySelector('.gutter-ruler')
+    if (label) label.innerHTML = `<span class="bpm" title="${esc(beats.note)}">${Math.round(beats.bpm)} BPM</span>`
+  }
+
   for (const lane of rows) {
     const head = document.createElement('div')
     head.className = `thead thead-${lane.id}`
@@ -3185,6 +3290,8 @@ async function saveSettings() {
     const result = await api('/api/settings', { values })
     settingsDoc = { ...settingsDoc, envFile: result.envFile ?? settingsDoc.envFile, values: result.values ?? settingsDoc.values, secrets: result.secrets ?? settingsDoc.secrets, fromShell: result.fromShell ?? settingsDoc.fromShell }
     settingsCleared = {}
+    // 设置里可能改了模型与思考强度:下次回到对话时重读模型菜单
+    models.loaded = false
     const note = $('setFootNote')
     note.classList.remove('is-error')
     delete note.dataset.error
@@ -3612,21 +3719,34 @@ const agentAvatar = '<span class="av" aria-hidden="true"><svg><use href="#mascot
 
 const agentHasContent = (item) => Boolean(item.text?.trim()) || visibleTools(item.tools).length > 0 || Boolean(item.images?.length)
 
-/** 一份用量的一行字:输入 / 输出 / 缓存命中 / 共 / 用时 */
+/** 一份用量的一行字:输入 / 输出 / 缓存命中 / 共 / 用时;估得出费用就再带一句 */
 const usageText = (u) => {
   const n = (value) => Number(value ?? 0).toLocaleString()
-  return `输入 ${n(u.promptTokens)} · 输出 ${n(u.completionTokens)} · 缓存命中 ${n(u.cachedTokens)} · 共 ${n(u.totalTokens)} · 用时 ${fmt(u.elapsedMs / 1000)}`
+  const cost = typeof u.cost === 'number' ? ` · 约 ${u.currency ?? 'USD'} ${u.cost >= 1 ? u.cost.toFixed(2) : u.cost.toFixed(4)}` : ''
+  return `输入 ${n(u.promptTokens)} · 输出 ${n(u.completionTokens)} · 缓存命中 ${n(u.cachedTokens)} · 共 ${n(u.totalTokens)} · 用时 ${fmt(u.elapsedMs / 1000)}${cost}`
 }
 
-/** 每轮用量相加:对话小字的悬停说明与概览页的累计都用它 */
-const usageSum = (rounds) => rounds.reduce((acc, entry) => ({
-  requests: acc.requests + entry.usage.requests,
-  promptTokens: acc.promptTokens + entry.usage.promptTokens,
-  completionTokens: acc.completionTokens + entry.usage.completionTokens,
-  cachedTokens: acc.cachedTokens + entry.usage.cachedTokens,
-  totalTokens: acc.totalTokens + entry.usage.totalTokens,
-  elapsedMs: acc.elapsedMs + entry.usage.elapsedMs,
-}), { requests: 0, promptTokens: 0, completionTokens: 0, cachedTokens: 0, totalTokens: 0, elapsedMs: 0 })
+/** 每轮用量相加:对话小字的悬停说明与概览页的累计都用它;有一轮没价格就不给累计费用 */
+const usageSum = (rounds) => {
+  const acc = { requests: 0, promptTokens: 0, completionTokens: 0, cachedTokens: 0, totalTokens: 0, elapsedMs: 0 }
+  let cost = 0
+  let currency
+  let priced = rounds.length > 0
+  for (const entry of rounds) {
+    const u = entry.usage
+    acc.requests += u.requests
+    acc.promptTokens += u.promptTokens
+    acc.completionTokens += u.completionTokens
+    acc.cachedTokens += u.cachedTokens
+    acc.totalTokens += u.totalTokens
+    acc.elapsedMs += u.elapsedMs
+    if (typeof u.cost === 'number') {
+      cost += u.cost
+      currency = currency ?? u.currency
+    } else priced = false
+  }
+  return priced ? { ...acc, cost, ...(currency ? { currency } : {}) } : acc
+}
 
 /** 这一轮花掉的 token 与耗时:接在这一轮最后一条消息下面的一行小字;悬停看请求次数与累计 */
 function usageLineHtml(u) {
@@ -3996,7 +4116,7 @@ function styleBoardHtml(style) {
   return `<div class="style-board">
     ${styleFrameHtml(style)}
     <div class="style-side">
-      <div class="style-palette">${chips.map((color) => `<span style="background:${esc(color)}" title="${esc(color)}"><i>${esc(color)}</i></span>`).join('')}</div>
+      <div class="style-palette">${chips.map((color) => `<span class="swatch" title="${esc(color)}"><i style="background:${esc(color)}"></i><b>${esc(color)}</b></span>`).join('')}</div>
       ${style.motion ? `<p class="style-motion"><em>节奏</em>${esc(style.motion)}</p>` : ''}
       ${typeRows ? `<div class="style-type">${typeRows}</div>` : ''}
     </div>
@@ -4154,7 +4274,10 @@ function syncDraft() {
 }
 
 /** 模型列表:各家入口的模型并成一张表;读不到就只留现在用的,菜单里可以直接输入 */
-const models = { list: [], providers: [], current: '', provider: '', reason: '', loaded: false, loading: false, failed: false }
+const EFFORT_LABELS = { low: '低', medium: '中', high: '高', xhigh: '极高', max: '最高' }
+const DEFAULT_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max']
+const effortLabel = (value) => EFFORT_LABELS[value] ?? value
+const models = { list: [], providers: [], current: '', provider: '', reason: '', reasoningEffort: '', reasoningEfforts: DEFAULT_EFFORTS.slice(), loaded: false, loading: false, failed: false, effortSaving: false }
 
 async function loadModels(force = false) {
   if (models.loading || (models.loaded && !models.failed && !force)) return
@@ -4166,11 +4289,15 @@ async function loadModels(force = false) {
     models.current = data.current ?? ''
     models.provider = data.provider ?? ''
     models.reason = data.reason ?? ''
+    models.reasoningEffort = typeof data.reasoningEffort === 'string' ? data.reasoningEffort : ''
+    const efforts = Array.isArray(data.reasoningEfforts) ? data.reasoningEfforts.filter((item) => typeof item === 'string' && item) : []
+    models.reasoningEfforts = efforts.length ? efforts : DEFAULT_EFFORTS.slice()
     models.failed = false
   } catch (error) {
     models.list = []
     models.providers = []
     models.reason = /没有这个地址/.test(error.message) ? '这台工作台还没有模型列表接口:重启工作台后再试。' : `读不到模型列表:${error.message}`
+    models.reasoningEffort = ''
     models.failed = true
   } finally {
     models.loaded = true
@@ -4194,7 +4321,8 @@ function renderModelPicker() {
   const button = $('modelBtn')
   $('modelName').textContent = models.current || '模型'
   const active = providerOfModel(models.current)
-  button.title = models.current ? `当前模型:${models.current}${active ? `(${active.label})` : ''}(点一下切换)` : '选择模型'
+  const effort = models.reasoningEffort ? ` · 思考强度 ${effortLabel(models.reasoningEffort)}` : ''
+  button.title = models.current ? `当前模型:${models.current}${active ? `(${active.label})` : ''}${effort}(点一下切换)` : '选择模型'
   button.disabled = Boolean(S.streaming)
   if (!models.loaded) void loadModels()
   if (!$('modelMenu').hidden) renderModelList()
@@ -4233,6 +4361,76 @@ function renderModelList() {
   const note = $('modelNote')
   note.textContent = lines.join(' · ')
   note.hidden = lines.length === 0
+  renderEffort()
+}
+
+/** 思考强度滑杆:原生 range 跟随档位,轨道填充与刻度用当前档位着色;未指定时停在中间档位但置灰 */
+function paintEffortTrack(index, max, auto) {
+  const slider = $('effortSlider')
+  if (!slider) return
+  const pct = max > 0 ? Math.max(0, Math.min(100, (index / max) * 100)) : 0
+  slider.style.setProperty('--pct', `${pct}%`)
+  slider.classList.toggle('is-auto', Boolean(auto))
+  const value = models.reasoningEfforts?.[index]
+  for (const tick of $('effortTicks')?.querySelectorAll('.effort-tick') ?? []) tick.classList.toggle('on', tick.dataset.effort === value)
+}
+
+function previewEffort(index) {
+  const max = Math.max(0, (models.reasoningEfforts?.length ?? 1) - 1)
+  paintEffortTrack(index, max, false)
+  const value = models.reasoningEfforts?.[index]
+  if (value) $('effortSlider')?.setAttribute('aria-valuetext', effortLabel(value))
+}
+
+function renderEffort() {
+  const slider = $('effortSlider')
+  const ticks = $('effortTicks')
+  const reset = $('effortReset')
+  if (!slider || !ticks) return
+  const list = models.reasoningEfforts?.length ? models.reasoningEfforts : DEFAULT_EFFORTS
+  const max = Math.max(0, list.length - 1)
+  const active = list.indexOf(models.reasoningEffort)
+  const index = active >= 0 ? active : Math.max(0, Math.min(max, Math.floor(max / 2)))
+  const disabled = !models.loaded || models.effortSaving || Boolean(S.streaming)
+  slider.max = String(max)
+  slider.value = String(index)
+  slider.disabled = disabled
+  paintEffortTrack(index, max, active < 0)
+  slider.setAttribute('aria-valuetext', active < 0 ? '跟随网关默认' : effortLabel(list[active]))
+  ticks.innerHTML = list
+    .map((value, i) => `<button class="effort-tick${i === active ? ' on' : ''}" type="button" data-effort="${esc(value)}" title="${esc(value)}"${disabled ? ' disabled' : ''}>${esc(effortLabel(value))}</button>`)
+    .join('')
+  if (reset) {
+    reset.classList.toggle('on', active < 0)
+    reset.setAttribute('aria-pressed', String(active < 0))
+    reset.disabled = disabled || active < 0
+    reset.title = active < 0 ? '当前不发送思考强度,由网关决定默认' : '清空思考强度,跟随网关默认'
+  }
+}
+
+async function chooseEffort(effort) {
+  const next = models.reasoningEfforts.includes(effort) ? effort : ''
+  if (models.effortSaving || next === models.reasoningEffort) return
+  const previous = models.reasoningEffort
+  models.reasoningEffort = next
+  models.effortSaving = true
+  renderEffort()
+  try {
+    const result = await api('/api/reasoning', { effort: next })
+    models.reasoningEffort = result.reasoningEffort ?? next
+    if (settingsDoc) settingsDoc = { ...settingsDoc, values: { ...settingsDoc.values, MOTIONSHOT_LLM_REASONING_EFFORT: models.reasoningEffort } }
+    toast(models.reasoningEffort ? `思考强度已切到「${effortLabel(models.reasoningEffort)}」${result.persisted ? '' : '(只在这一启动内有效)'}` : '思考强度已改为跟随网关默认')
+    // 服务端把会话重建了:列表、状态与事件订阅都重来一遍
+    await refresh()
+    void attach()
+  } catch (error) {
+    models.reasoningEffort = previous
+    toast(`没有改成:${error.message}`)
+  } finally {
+    models.effortSaving = false
+    renderEffort()
+    renderModelPicker()
+  }
 }
 
 function toggleModelMenu(open) {
@@ -4967,8 +5165,9 @@ $('rerender').onclick = async () => {
     renderAll()
     return
   }
-  // 案例在服务端(带示例片与封面);读不到就退回内置灵感
+  // 案例在服务端(带示例片与封面);读不到就退回内置灵感。热点与优秀案例在后台取,不阻塞打开
   await loadCases()
+  void loadExtras()
   // 有上次打开的工作区就接着做:记得是哪部片子就回到那部,否则落在工作区页
   const target = S.library.workspaces.find((workspace) => workspace.name === saved.workspace)
   if (target) {

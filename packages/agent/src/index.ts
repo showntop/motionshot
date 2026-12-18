@@ -10,6 +10,8 @@ export * from './tools/index.js'
 export * from './film-workspace.js'
 export * from './conversation.js'
 export * from './retention.js'
+export * from './cost.js'
+export * from './beats.js'
 export {
   MAX_ATTACHMENTS,
   attachmentsSummary,

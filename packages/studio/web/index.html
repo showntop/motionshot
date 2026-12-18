@@ -111,7 +111,7 @@
           <header class="start-head">
             <span class="start-kicker">新片子</span>
             <h1>从一个例子开始</h1>
-            <p>或者直接在右边说你想做什么:主题、给谁看、时长画幅。例子只把一段话填进输入框,改完按回车开工。</p>
+            <p>挑一张喜欢的开场,把说法填进右边的输入框再改;也可以直接对它说你想做什么。</p>
           </header>
           <div class="start-body" id="startBody"></div>
         </div>
@@ -181,6 +181,14 @@
               <div class="modelmenu" id="modelMenu" hidden>
                 <input class="model-filter" id="modelFilter" type="text" placeholder="搜索,或直接输入模型名…" autocomplete="off" spellcheck="false" aria-label="搜索模型" />
                 <div class="model-list" id="modelList" role="listbox" aria-label="可用模型"></div>
+                <div class="model-effort">
+                  <div class="model-effort-head">
+                    <span class="model-effort-title">思考强度</span>
+                    <button class="model-effort-reset" id="effortReset" type="button" aria-pressed="false" title="点一下清空思考强度,跟随网关默认">跟随网关</button>
+                  </div>
+                  <input class="effort-slider" id="effortSlider" type="range" min="0" max="4" step="1" value="2" aria-label="思考强度" />
+                  <div class="effort-ticks" id="effortTicks" role="group" aria-label="思考强度档位"></div>
+                </div>
                 <p class="model-note" id="modelNote" hidden></p>
               </div>
             </div>

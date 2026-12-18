@@ -1,9 +1,9 @@
-import { mkdtempSync, readdirSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { DEFAULT_REVIEW_LIMITS, SHEET_MAX_EDGE, TRUE_PEAK_CEILING, contactSheet, ffmpegPath, LOUD_TARGET, measureLoudness, normalizeLoudness, parseDetectLog, parseLoudness, probe, resolveLimits, review, sheetLayout } from './index.js'
+import { DEFAULT_REVIEW_LIMITS, SHEET_MAX_EDGE, TRUE_PEAK_CEILING, consistencySheet, contactSheet, ffmpegPath, LOUD_TARGET, measureLoudness, normalizeLoudness, parseDetectLog, parseLoudness, probe, resolveLimits, review, sheetLayout, spanSamples } from './index.js'
 
 const LOUD_LOG = `[Parsed_ebur128_0 @ 0x7f] t: 0.100   TARGET:-23 LUFS    M: -70.0 S: -70.1     I: -70.0 LUFS
 [Parsed_ebur128_0 @ 0x7f] t: 2.000   TARGET:-23 LUFS    M: -30.1 S: -28.9     I: -31.5 LUFS
@@ -176,5 +176,44 @@ describe('联系表排布', () => {
 
   it('时长读不出来时也给出能用的排布', () => {
     expect(sheetLayout(Number.NaN, 1)).toMatchObject({ columns: 1, rows: 1, frames: 1 })
+  })
+})
+
+describe('跨段一致性抽查', () => {
+  it('每段均匀取样并避开首尾;段数多到放不下时减少每段的帧数', () => {
+    const spans = [
+      { id: 'p-01', from: 0, until: 120 },
+      { id: 'p-02', from: 120, until: 300 },
+    ]
+    const samples = spanSamples(spans, 300, 3)
+    expect(samples.map((sample) => sample.id)).toEqual(['p-01', 'p-01', 'p-01', 'p-02', 'p-02', 'p-02'])
+    // 落在段内 10%–90% 之间:段首尾常是转场与片头片尾,不代表这一段的常态
+    expect(samples[0]!.at).toBeGreaterThan(12)
+    expect(samples[2]!.at).toBeLessThan(108)
+    expect(samples[3]!.at).toBeGreaterThan(138)
+    expect(samples[5]!.at).toBeLessThan(282)
+    // 一屏放不下:每段只取 1 帧
+    expect(spanSamples(spans, 300, 3, 2).map((sample) => sample.id)).toEqual(['p-01', 'p-02'])
+    // 整段都在片长之外:不取
+    expect(spanSamples([{ id: 'x', from: 400, until: 500 }], 300)).toEqual([])
+  })
+
+  it('按段顺序拼成一张图,中间帧的临时目录不留(真实 ffmpeg)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'motionshot-consistency-test-'))
+    try {
+      const file = join(dir, 'main.mp4')
+      const made = spawnSync(ffmpegPath(), ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc=size=320x180:rate=10:duration=12', '-pix_fmt', 'yuv420p', file])
+      expect(made.status, made.stderr?.toString()).toBe(0)
+      const out = join(dir, 'consistency.png')
+      const sheet = await consistencySheet(file, [{ id: 'p-01', from: 0, until: 6 }, { id: 'p-02', from: 6, until: 12 }], { per: 2, out })
+      expect(sheet.image).toBe(out)
+      expect(sheet.samples.map((sample) => sample.id)).toEqual(['p-01', 'p-01', 'p-02', 'p-02'])
+      expect(sheet.columns).toBe(4)
+      expect(sheet.rows).toBe(1)
+      expect(existsSync(out)).toBe(true)
+      expect(readdirSync(dir).sort()).toEqual(['consistency.png', 'main.mp4'])
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 })

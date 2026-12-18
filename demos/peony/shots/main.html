@@ -1,0 +1,422 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<style>
+  html, body { margin: 0; height: 100%; background: #070b16; overflow: hidden; }
+  canvas { display: block; width: 100%; height: 100%; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+const canvas = document.getElementById('c')
+const ctx = canvas.getContext('2d', { alpha: false })
+const W = 1920, H = 1080, CX = 1040, CY = 460, BURST = 3.15
+const { PI, sin, cos, exp, sqrt } = Math
+const TAU = 2 * PI
+const mix = (a, b, u) => a + (b - a) * u
+function smooth(a, b, t) {
+  const u = Math.max(0, Math.min(1, (t - a) / (b - a)))
+  return u * u * (3 - 2 * u)
+}
+
+// Address each detail by object and channel, independent of playback order.
+function hash(id, channel = 0) {
+  let n = Math.imul(id + 3741, 0x9e3779b1) ^ Math.imul(channel + 11, 0x85ebca6b)
+  n = Math.imul(n ^ (n >>> 16), 0x7feb352d)
+  n = Math.imul(n ^ (n >>> 15), 0x846ca68b)
+  return ((n ^ (n >>> 16)) >>> 0) / 4294967296
+}
+
+function gradient(x, y, x1, y1, stops) {
+  const g = ctx.createLinearGradient(x, y, x1, y1)
+  for (const [at, color] of stops) g.addColorStop(at, color)
+  return g
+}
+
+function glow(ctx, x, y, rx, ry, color, power, rotation = 0) {
+  ctx.save()
+  ctx.translate(x, y)
+  ctx.rotate(rotation)
+  ctx.scale(rx, ry)
+  const g = ctx.createRadialGradient(0, 0, 0, 0, 0, 1)
+  g.addColorStop(0, color)
+  g.addColorStop(.38, color + '83')
+  g.addColorStop(1, color + '00')
+  ctx.globalAlpha *= power
+  ctx.fillStyle = g
+  ctx.fillRect(-1, -1, 2, 2)
+  ctx.restore()
+}
+
+function dot(x, y, r, color, brush = ctx) {
+  brush.fillStyle = color
+  brush.beginPath()
+  brush.arc(x, y, r, 0, TAU)
+  brush.fill()
+}
+
+// A fixed grain breaks up the long tonal ramps in the sky and petals.
+function grainPattern() {
+  const tile = new OffscreenCanvas(191, 191)
+  const g = tile.getContext('2d')
+  for (let i = 0; i < tile.width * tile.height; i++) {
+    const value = hash(i, 80) - .5
+    g.fillStyle = value > 0 ? '#fff' : '#000'
+    g.globalAlpha = Math.abs(value) * .036
+    g.fillRect(i % tile.width, Math.floor(i / tile.width), 1, 1)
+  }
+  return ctx.createPattern(tile, 'repeat')
+}
+const grain = grainPattern()
+
+// Immutable paint, prepared before frame(0); no previous frame is sampled.
+function atmosphere() {
+  const tile = new OffscreenCanvas(W, H)
+  const ctx = tile.getContext('2d', { alpha: false })
+  ctx.fillStyle = gradient(0, 0, 0, H, [
+    [0, '#040713'], [.37, '#0b1228'], [.73, '#172443'], [.91, '#272940'], [1, '#46303b']
+  ])
+  ctx.fillRect(0, 0, W, H)
+  glow(ctx, 560, 705, 1210, 445, '#374b79', .24, -.31)
+  glow(ctx, 1280, 1140, 850, 235, '#ee8957', .25)
+  glow(ctx, 337, 1125, 520, 150, '#ffb074', .16)
+  for (let i = 0; i < 70; i++) {
+    const x = W * hash(i, 5)
+    const y = 835 - x * .28 + (hash(i, 6) - .5) * 307
+    glow(ctx, x, y, 100 + 310 * hash(i, 7), 28 + 155 * hash(i, 8),
+      i % 3 ? '#080f22' : '#616599', .04 + .07 * hash(i, 9), -.32)
+  }
+  ctx.fillStyle = grain
+  ctx.fillRect(0, 0, W, H)
+  return ctx.createPattern(tile, 'no-repeat')
+}
+const night = atmosphere()
+
+function sky(t) {
+  ctx.fillStyle = night
+  ctx.fillRect(0, 0, W, H)
+  ctx.save()
+  for (let i = 0; i < 710; i++) {
+    const x = W * hash(i, 1), y = H * hash(i, 2)
+    const light = hash(i, 3) ** 5
+    const color = i % 7 ? '#cde3ff' : '#ffe3bb'
+    ctx.globalAlpha = (.19 + .72 * light) * (1 - smooth(480, 1020, y)) *
+      (.85 + .15 * sin(t * (1 + hash(i, 4)) + i))
+    if (light > .91) glow(ctx, x, y, 9, 9, color, .25)
+    dot(x, y, .36 + hash(i) * .51 + light * .87, color)
+  }
+  ctx.restore()
+}
+
+function flight(t) {
+  const p = smooth(-.17, 3.12, t)
+  return [CX - 63 * (1 - p) + 4 * sin(TAU * p), mix(1088, CY, p)]
+}
+
+function rocket(t) {
+  if (t > BURST + .55) return
+  const [x, y] = flight(t)
+  ctx.save()
+  ctx.globalCompositeOperation = 'lighter'
+  ctx.globalAlpha = 1 - smooth(BURST, BURST + .55, t)
+  const [tx, ty] = flight(t - .86)
+  ctx.fillStyle = gradient(x, y, tx, ty + 95, [
+    [0, '#fffdec'], [.15, '#ffd071ed'], [.52, '#ff873852'], [1, '#ff642500']
+  ])
+  ctx.beginPath()
+  for (const side of [-1, 1]) {
+    for (let j = 0; j <= 24; j++) {
+      const k = side < 0 ? j / 24 : 1 - j / 24
+      const [u, v] = flight(t - .86 * k)
+      ctx.lineTo(u + side * 2.65 * (1 - k) ** 2, v + 95 * k)
+    }
+  }
+  ctx.fill()
+  for (let i = 0; i < 145; i++) {
+    const k = (hash(i, 11) + t * (.85 + .5 * hash(i, 12))) % 1
+    const [u, v] = flight(t - .86 * k)
+    const dx = (hash(i, 13) - .5) * (6 + k * 57)
+    dot(u + dx, v + 95 * k * hash(i, 14), (1 - k) * (1 + 1.6 * hash(i, 15)),
+      k < .27 ? '#ffe8ab' : '#ff9948')
+  }
+  if (t <= BURST) {
+    glow(ctx, x, y, 62, 77, '#ff7926', .25)
+    glow(ctx, x, y, 16, 23, '#ffb145', .89)
+    glow(ctx, x, y + 14, 5, 31, '#fff3af', .9, .09)
+    dot(x, y, 4, '#ffffee')
+  }
+  ctx.restore()
+}
+
+function sparks(age) {
+  if (age < 0 || age > 3.3) return
+  ctx.save()
+  ctx.globalCompositeOperation = 'lighter'
+  const flash = exp(-age * 5.6)
+  glow(ctx, 0, 0, 615, 553, '#ff913c', .48 * flash)
+  glow(ctx, 0, 0, 172, 172, '#ffbd62', flash)
+  glow(ctx, 0, 0, 52, 52, '#fffcd4', flash)
+  for (let i = 0; i < 185; i++) {
+    const a = age - .095 * hash(i, 21)
+    const end = 1.24 + hash(i, 22) * 2
+    if (a <= 0 || a >= end) continue
+    const angle = TAU * hash(i, 23)
+    const reach = 185 + 440 * hash(i, 24)
+    const vx = cos(angle) * reach, vy = sin(angle) * reach * .82
+    const gravity = 25 + hash(i, 25) * 31
+    const travel = s => 1 - exp(-s * 2.28)
+    const tail = Math.max(0, a - (.24 + hash(i, 26) * .8) * (1 - a / end))
+    const mid = (a + tail) / 2
+    const x = vx * travel(a), y = vy * travel(a) + gravity * a * a
+    const x0 = vx * travel(tail), y0 = vy * travel(tail) + gravity * tail * tail
+    const weight = .45 + 2.1 * hash(i, 27) ** 3
+    ctx.globalAlpha = (1 - smooth(.55, end, a)) * (.64 + .33 * sin(i + a * 18))
+    ctx.strokeStyle = gradient(x0, y0, x, y, [
+      [0, '#ff792000'], [.38, '#ff9a317a'], [.83, '#ffd072'], [1, '#ffffed']
+    ])
+    ctx.lineWidth = weight
+    ctx.beginPath()
+    ctx.moveTo(x0, y0)
+    ctx.quadraticCurveTo(vx * travel(mid), vy * travel(mid) + gravity * mid * mid, x, y)
+    ctx.stroke()
+    if (weight > 1.4) glow(ctx, x, y, 12, 12, '#ffae46', .58)
+    dot(x, y, .74 + weight, '#fff9dc')
+    for (let j = 0; j < 5; j++) {
+      const s = mix(tail, a, (hash(i, 28 + j) + a * 1.2) % 1)
+      dot(vx * travel(s) + 5 * sin(i * j), vy * travel(s) + gravity * s * s + 6 * cos(i + j),
+        .48 + weight * .38, '#ffc468')
+    }
+  }
+  ctx.restore()
+}
+
+// Projected lips, back to front: centre, half-width, roll (degrees), bow.
+// The near petals curl back up toward the viewer from a lower attachment.
+const guards = [
+  [-309,-153,119,-65,58], [-190,-261,141,-40,77], [122,-303,161,17,67],
+  [-53,-327,139,-13,79], [294,-188,128,54,64], [365,-36,142,76,75],
+  [-392,10,123,-94,59], [-294,167,144,-132,44], [293,174,152,121,62],
+  [-124,269,166,-164,70], [92,296,166,166,74]
+]
+const cups = [
+  [205,-210,119,38,51], [-219,-176,120,-46,42], [-89,-245,123,-22,27],
+  [67,-248,105,9,55], [279,-70,116,72,47], [-302,-45,105,-63,38],
+  [306,73,102,105,49], [-265,93,123,-107,52], [165,191,129,150,33],
+  [-67,220,156,-164,43]
+]
+const folds = [
+  [-157,-117,86,-53,34], [133,-157,100,31,28], [-35,-188,91,-16,40],
+  [211,-34,83,76,46], [-182,1,83,-85,18], [65,-133,74,37,8],
+  [-90,-88,75,-32,14], [14,-99,62,17,26], [114,-44,60,53,20],
+  [-105,-9,55,-81,25], [-48,-58,51,-46,13], [57,-52,41,49,9]
+]
+const near = [
+  [-76,29,52,-32,-10], [86,26,53,39,6], [10,46,68,9,-11],
+  [-136,48,81,-51,-19], [143,74,88,41,-9], [-36,89,97,-13,-6],
+  [-201,107,103,-42,-32], [204,114,115,32,-42], [57,146,123,9,-28],
+  [-88,178,131,-21,-30]
+]
+
+function paintPetal(shape, id, warmth, front = false) {
+  const [x, y, w, roll, bow] = shape
+  const phase = TAU * hash(id)
+  const start = .13 + warmth * .36 + .27 * hash(id, 1)
+  const end = 1.85 + hash(id, 2) * .39
+  const turn = roll * PI / 180
+  const baseX = front ? x * .49 : (hash(id, 3) - .5) * 50
+  const baseY = front ? y + w : (y > 100 ? -6 : 36)
+  const bx = (baseX - x) * cos(turn) + (baseY - y) * sin(turn)
+  const by = (baseY - y) * cos(turn) - (baseX - x) * sin(turn)
+  const ox = Math.ceil(Math.max(1.5*w, Math.abs(bx) + .74*w))
+  const oy = Math.ceil(.55*w + Math.max(0, -bow))
+  const tile = new OffscreenCanvas(2 * ox, Math.ceil(oy + by + .55*w))
+  const ctx = tile.getContext('2d')
+  ctx.translate(ox, oy)
+
+  // Sample a softly lobed rim. Larger pleats carry through to the throat.
+  const pleats = 2.1 + 1.72 * hash(id, 4)
+  const rim = []
+  for (let j = 0; j <= 96; j++) {
+    const u = -cos(PI * j / 96)
+    const s = u * PI * pleats + phase
+    const wave = .072 * sin(s) + .032 * sin(s * 2.35 + id) + .010 * sin(5.3 * s)
+    const depth = bow * u * u + w * (.24 * (1 - sqrt(1 - u * u) - u * u) + wave)
+    rim.push([w * u, depth])
+  }
+  const left = rim[0], right = rim[96]
+  const outline = new Path2D()
+  outline.moveTo(...left)
+  for (const p of rim) outline.lineTo(...p)
+  outline.bezierCurveTo(1.17*w, right[1]+by*.42, bx*.74+w*.77, by, bx, by)
+  outline.bezierCurveTo(bx*.74-w*.77, by, -1.16*w, left[1]+by*.31, ...left)
+  outline.closePath()
+
+  const pale = hash(id, 5) > .55
+  const colors = warmth > .68
+    ? ['#fff4d8cc', '#ffc09f', pale ? '#ff8c7a' : '#f76664', '#ac2948', '#4c112f']
+    : warmth > .28
+    ? ['#fff0e4d6', '#ffb4b7', pale ? '#fa758c' : '#e84d73', '#9a184c', '#3b1034']
+    : ['#ffe2e9b8', '#ed8fad', pale ? '#c44879' : '#b52d64', '#721345', '#270f32']
+  ctx.fillStyle = gradient(0, -w*.1, bx*.2, by, [
+    [0,colors[0]], [.14,colors[1]], [.41,colors[2]], [.75,colors[3]], [1,colors[4]]
+  ])
+  ctx.save()
+  ctx.shadowColor = '#290620b5'
+  ctx.shadowBlur = w * .18
+  ctx.shadowOffsetX = 8 * sin(turn)
+  ctx.shadowOffsetY = 8 * cos(turn)
+  ctx.fill(outline)
+  ctx.restore()
+  ctx.clip(outline)
+  ctx.fillStyle = gradient(-w, 0, w, 0, [
+    [0,'#47143983'], [.27,'#7d073b00'], [.43+.22*hash(id, 6),'#ffd0b42c'],
+    [.81,'#8c174c00'], [1,'#370d3596']
+  ])
+  ctx.fillRect(-w*1.2, -w, w*2.4, by+w*2)
+  for (let j = 0; j < 7; j++) {
+    const [rx, ry] = rim[10 + j * 12 + Math.floor(hash(id, j+10) * 6)]
+    const angle = Math.atan2(rx - bx, by - ry)
+    glow(ctx, rx, ry, w * (.09 + .15 * hash(id, j+20)), by * .9,
+      j % 2 ? '#58062d' : '#ffe8cc', .13 + .24 * hash(id, j+30), angle)
+    if (j % 3 === 1) {
+      ctx.beginPath()
+      ctx.moveTo(rx, ry)
+      ctx.quadraticCurveTo(rx*.86 + bx*.25, by*.34, bx, by)
+      ctx.strokeStyle = '#ffebdc24'
+      ctx.lineWidth = .88
+      ctx.stroke()
+    }
+  }
+  // A rolled, translucent lip, thick in some places and paper-thin in others.
+  ctx.beginPath()
+  for (const p of rim) ctx.lineTo(...p)
+  for (let j = 96; j >= 0; j--) {
+    const [rx, ry] = rim[j]
+    const width = w * (.016 + .097 * (.5 + .5 * sin(phase + rx / w * 6)) ** 2)
+    ctx.lineTo(rx * .98, ry + width)
+  }
+  ctx.fillStyle = gradient(-w, 0, w, 0, [
+    [0,'#ffd8bc11'], [.35,'#fff4e795'], [.67,'#ffe5cc33'], [1,'#fff7df8c']
+  ])
+  ctx.fill()
+  ctx.fillStyle = grain
+  ctx.fillRect(-ox, -oy, tile.width, tile.height)
+  const paint = ctx.createPattern(tile, 'no-repeat')
+  return { x, y, turn, phase, start, end, ox, oy, width: tile.width, height: tile.height, paint }
+}
+
+const farPetals = [
+  ...guards.map((s, i) => paintPetal(s, 100 + i, 0)),
+  ...cups.map((s, i) => paintPetal(s, 200 + i, .4)),
+  ...folds.map((s, i) => paintPetal(s, 300 + i, .53 + .043 * i))
+]
+const nearPetals = near.map((s, i) => paintPetal(s, 400 + i, .94 - i * .079, true))
+
+function unfurl(ctx, petal, age) {
+  const { x, y, turn, phase, start, end, ox, oy, width, height, paint } = petal
+  const open = smooth(start, end, age)
+  if (!open) return
+  const breathe = sin(.72 * age + phase)
+  const spread = .08 + .92 * open + .005 * breathe
+  ctx.save()
+  ctx.globalAlpha = smooth(0, .23, open)
+  ctx.rotate(.18 * sin(phase) * (1 - open) + .006 * breathe)
+  ctx.translate(x * spread, y * spread)
+  ctx.rotate(turn)
+  ctx.scale(spread * (.32 + .68 * open), spread)
+  ctx.translate(-ox, -oy)
+  ctx.fillStyle = paint
+  ctx.fillRect(0, 0, width, height)
+  ctx.restore()
+}
+
+function heart(ctx, age) {
+  const light = smooth(.76, 1.88, age)
+  ctx.save()
+  ctx.globalAlpha = light
+  ctx.scale(light, light)
+  glow(ctx, 0, 0, 105, 84, '#ff8525', .85)
+  for (let i = 0; i < 56; i++) {
+    const angle = TAU * hash(i, 40), radius = sqrt(hash(i, 41))
+    const x = radius * 57 * cos(angle) - 4
+    const y = radius * 33 * sin(angle) - 4 + 5 * sin(i) + x * .12
+    const r = 1.35 + 2.1 * hash(i, 42)
+    ctx.beginPath()
+    ctx.moveTo(x * .38 + 9 * cos(i), 45 + 6 * sin(i))
+    ctx.quadraticCurveTo(x * .68 + 8 * cos(i), y + 4, x, y)
+    ctx.lineWidth = 1.24
+    ctx.strokeStyle = '#ffcf766b'
+    ctx.stroke()
+    ctx.beginPath()
+    ctx.ellipse(x, y, r * .71, r * 1.58, angle + i, 0, TAU)
+    ctx.fillStyle = i % 3 ? '#ffbf48' : '#ffde78'
+    ctx.fill()
+    dot(x, y - 1, r * .56, '#fff7b6', ctx)
+  }
+  ctx.restore()
+}
+
+function blossom(ctx, age) {
+  ctx.save()
+  ctx.rotate(-.08)
+  for (const petal of farPetals) unfurl(ctx, petal, age)
+  heart(ctx, age)
+  for (const petal of nearPetals) unfurl(ctx, petal, age)
+  ctx.restore()
+}
+
+// The held pose is the very same drawing at 5.4 s, with live light over it.
+const HOLD = 5.4 - BURST
+function openPose() {
+  const tile = new OffscreenCanvas(960, 820)
+  const ctx = tile.getContext('2d')
+  ctx.translate(tile.width / 2, tile.height / 2)
+  blossom(ctx, HOLD)
+  return ctx.createPattern(tile, 'no-repeat')
+}
+const fullBloom = openPose()
+
+function flower(age) {
+  if (age <= 0) return
+  ctx.save()
+  const light = smooth(.15, 1.85, age)
+  glow(ctx, 0, 0, 658, 541, '#b6285b', .22 * light)
+  if (age < HOLD) {
+    blossom(ctx, age)
+  } else {
+    const settle = 1 + .026 * smooth(HOLD, 16, age)
+    ctx.scale(settle, settle)
+    ctx.save()
+    ctx.translate(-480, -410)
+    ctx.fillStyle = fullBloom
+    ctx.fillRect(0, 0, 960, 820)
+    ctx.restore()
+  }
+  ctx.globalCompositeOperation = 'lighter'
+  const ember = .17 + .025 * sin(2.4 * age) + .61 * exp(-age * 1.8)
+  glow(ctx, 0, 0, 172, 131, '#ff7427', ember)
+  glow(ctx, -4, -4, 68, 58, '#ffbe54', ember * 1.38)
+  ctx.restore()
+}
+
+function frame(t) {
+  if (canvas.width !== innerWidth || canvas.height !== innerHeight) {
+    canvas.width = innerWidth
+    canvas.height = innerHeight
+  }
+  ctx.setTransform(canvas.width / W, 0, 0, canvas.height / H, 0, 0)
+  sky(t)
+  rocket(t)
+  ctx.save()
+  ctx.translate(CX, CY)
+  sparks(t - BURST)
+  flower(t - BURST)
+  ctx.restore()
+}
+
+window.film = { duration: 20, ready: Promise.resolve(), frame }
+</script>
+</body>
+</html>

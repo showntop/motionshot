@@ -321,6 +321,8 @@ MiniMax-M4 省略时按最高档 `max` 跑,日常活降到 `low` / `medium` 能�
 要多家用同时挂着不用改代码:在 `.env` 里按 `MOTIONSHOT_LLM_PROVIDER_<ID>_BASE_URL` / `_KEY` / `_MODELS` 加一段入口
 (`<ID>` 只用大写字母与数字,`_MODELS` 逗号分隔),之后在输入框上方的模型菜单里只挑模型,
 路由按模型名选入口(选一次会把 `MOTIONSHOT_LLM_PROVIDER` 记下来);菜单里会标出每个模型走哪家。
+内置了 DeepSeek 入口:填 `MOTIONSHOT_LLM_PROVIDER_DEEPSEEK_KEY` 即可使用,地址缺省 `https://api.deepseek.com/v1`,模型缺省 `deepseek-chat` / `deepseek-reasoner`;
+把 `MOTIONSHOT_LLM_PROVIDER` 写成 `deepseek` 时也会吃通用 `MOTIONSHOT_LLM_KEY` / `_BASE_URL` / `_MODEL`,地址与模型仍可用 `_BASE_URL` / `_MODELS` 覆盖。
 走 Anthropic 协议的网关可以把 `MOTIONSHOT_LLM_PROMPT_CACHE=anthropic` 打开:给 system 消息加 `cache_control` 断点,让每一步都一样的 system 与工具定义被复用;
 缺省不发这个字段(多数 OpenAI 兼容接口自己会缓存前缀,多带字段反而可能被 400 拒掉)。
 其中 edge、MiniMax、ElevenLabs 与豆包原生返回逐词时间;OpenAI 兼容接口与 MiMo 不返回,需要配语音回查兜底。

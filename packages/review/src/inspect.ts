@@ -54,7 +54,12 @@ export interface ReviewLimits {
   stillShare?: number
   /** 且不少于这么多秒 */
   stillMinSeconds?: number
+  /** 镜头平均帧差低于它就算「几乎没在动」(见 motion.ts) */
+  motionMinEnergy?: number
 }
+
+/** 镜头平均帧差低于它就算「几乎没在动」:实测静止画面在 0.2–0.5,缓慢推拉在 1–3 */
+export const MOTION_MIN_ENERGY = 0.8
 
 export const DEFAULT_REVIEW_LIMITS: Required<ReviewLimits> = {
   loudTarget: LOUD_TARGET,
@@ -73,6 +78,7 @@ export const DEFAULT_REVIEW_LIMITS: Required<ReviewLimits> = {
   sfxRepeatMax: 3,
   stillShare: 0.6,
   stillMinSeconds: 3,
+  motionMinEnergy: MOTION_MIN_ENERGY,
 }
 
 /** 阈值合并:给了有限数字就用它,否则用缺省 */
@@ -402,4 +408,81 @@ export async function contactSheet(file: string, options: { step?: number } = {}
   ])
   if (result.code !== 0) throw new Error(`联系表生成失败:${result.err.slice(-400)}`)
   return out
+}
+
+/** 跨段一致性抽查里的一段:成片时间轴上的起止秒 */
+export interface ReviewSpan {
+  id: string
+  title?: string
+  from: number
+  until: number
+}
+
+/** 每段默认抽几帧:够看出配色、字号、字体有没有漂移,又不至于把图拼得读不出字 */
+export const CONSISTENCY_PER_SPAN = 3
+
+/**
+ * 跨段一致性抽查的取帧时刻:每段 per 帧,均匀落在段内并避开首尾各一成
+ * (段首尾常是转场、片头片尾,最容易例外,不代表这一段的常态)。
+ * 段数多到一屏放不下时减少每段的帧数,总帧数不超过 capacity。
+ */
+export function spanSamples(spans: ReviewSpan[], duration: number, per = CONSISTENCY_PER_SPAN, capacity = Number.POSITIVE_INFINITY): Array<{ id: string; at: number }> {
+  const usable = spans.filter((span) => span.until > span.from)
+  const frames = Math.max(1, Math.min(per, Math.floor(capacity / Math.max(1, usable.length))))
+  const samples: Array<{ id: string; at: number }> = []
+  for (const span of usable) {
+    const end = duration > 0 ? Math.min(span.until, duration) : span.until
+    const length = end - span.from
+    if (!(length > 0)) continue
+    for (let index = 0; index < frames; index++) {
+      const share = (index + 0.5) / frames
+      samples.push({ id: span.id, at: Math.round((span.from + length * (0.1 + 0.8 * share)) * 1000) / 1000 })
+    }
+  }
+  return samples
+}
+
+export interface ConsistencySheet {
+  /** 拼好的抽查图 */
+  image: string
+  /** 取了哪些时刻(按图里从左到右、从上到下的顺序) */
+  samples: Array<{ id: string; at: number }>
+  columns: number
+  rows: number
+}
+
+/**
+ * 跨段一致性抽查图:每段抽几帧,按段顺序拼成一张小图。
+ * 长片整片审片不拼整片联系表(每格 320 像素、1 fps,读不出东西还贵):数字体检照跑,画面只抽查跨段有没有漂移。
+ * out 不给时图落在临时目录里,由调用方负责删掉。
+ */
+export async function consistencySheet(file: string, spans: ReviewSpan[], options: { per?: number; out?: string } = {}): Promise<ConsistencySheet> {
+  const info = await probe(file)
+  const video = info.streams.video
+  const aspect = video?.width && video?.height ? video.width / video.height : 16 / 9
+  const cellHeight = Math.max(2, Math.round(SHEET_CELL_WIDTH / aspect / 2) * 2)
+  const capacity = Math.max(1, Math.floor(SHEET_MAX_EDGE / cellHeight)) * SHEET_COLUMNS
+  const samples = spanSamples(spans, info.duration, options.per ?? CONSISTENCY_PER_SPAN, capacity)
+  if (samples.length === 0) throw new Error('跨段一致性抽查:没有可取帧的段(段落的起止要在成片时长之内)')
+  const frames = mkdtempSync(join(tmpdir(), 'motionshot-consistency-'))
+  const out = options.out ?? join(frames, 'consistency.png')
+  try {
+    for (const [index, sample] of samples.entries()) {
+      // 取帧时刻夹在片长之内;probe 只做一次,不必每帧都问一遍
+      const when = Math.min(Math.max(sample.at, 0), Math.max(info.duration - 0.1, 0))
+      const frame = join(frames, `f-${String(index + 1).padStart(4, '0')}.jpg`)
+      const result = await run(ffmpegPath(), ['-v', 'error', '-y', '-ss', String(when), '-i', file, '-frames:v', '1', '-update', '1', frame])
+      if (result.code !== 0 || !existsSync(frame)) throw new Error(`跨段一致性抽查取帧失败(${sample.id} @ ${sample.at}s):${result.err.slice(-400)}`)
+    }
+    const columns = Math.min(SHEET_COLUMNS, samples.length)
+    const rows = Math.ceil(samples.length / columns)
+    const tiled = await run(ffmpegPath(), [
+      '-v', 'error', '-y', '-start_number', '1', '-i', join(frames, 'f-%04d.jpg'), '-vf', `scale=${SHEET_CELL_WIDTH}:-2,tile=${columns}x${rows}`, '-frames:v', '1', out,
+    ])
+    if (tiled.code !== 0 || !existsSync(out)) throw new Error(`跨段一致性抽查图生成失败:${tiled.err.slice(-400)}`)
+    return { image: out, samples, columns, rows }
+  } finally {
+    // 帧是中间产物:图已经拼好,临时目录里只剩它们(out 不在临时目录里时一并清掉)
+    if (options.out) rmSync(frames, { recursive: true, force: true })
+  }
 }

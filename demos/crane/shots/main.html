@@ -1,0 +1,463 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<style>
+  html, body { margin: 0; height: 100%; background: #cfc8be; overflow: hidden; }
+  canvas { display: block; width: 100%; height: 100%; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+const canvas = document.getElementById('c')
+const ctx = canvas.getContext('2d', { alpha: false })
+const TAU = Math.PI * 2
+const clamp = v => Math.max(0, Math.min(1, v))
+const lerp = (a, b, u) => a + (b - a) * u
+function ease(a, b, t) {
+  const u = clamp((t - a) / (b - a))
+  return u * u * (3 - 2 * u)
+}
+
+// 坐标散列，不消费随机序列。所有材质在设计坐标里生成一次。
+function hash(n) {
+  n = Math.imul(n ^ 0x68bc21eb, 0x7feb352d)
+  n = Math.imul(n ^ (n >>> 15), 0x846ca68b)
+  return ((n ^ (n >>> 16)) >>> 0) / 4294967296
+}
+function surface(w, h) {
+  const c = document.createElement('canvas')
+  c.width = w
+  c.height = h
+  return c.getContext('2d')
+}
+function grad(g, x, y, X, Y, ...colors) {
+  const paint = g.createLinearGradient(x, y, X, Y)
+  colors.forEach((c, i) => paint.addColorStop(i / (colors.length - 1), c))
+  return paint
+}
+function fill(g, shape, paint) {
+  g.fillStyle = paint
+  g.fill(typeof shape === 'string' ? new Path2D(shape) : shape)
+}
+function line(g, shape, paint, width) {
+  g.strokeStyle = paint
+  g.lineWidth = width
+  g.stroke(typeof shape === 'string' ? new Path2D(shape) : shape)
+}
+function dot(g, x, y, r, color) {
+  g.fillStyle = color
+  g.beginPath()
+  g.arc(x, y, r, 0, TAU)
+  g.fill()
+}
+
+// 石灰抹痕：把几个尺度的疏密叠到一起，细颗粒另做迎光面和凹坑。
+function plaster() {
+  const w = 2520, h = 1440
+  const g = surface(w, h)
+  const tone = new Float32Array(w * h)
+  for (const [size, strength] of [[281, 20], [107, 13], [37, 9], [13, 7], [4, 8], [2, 7]]) {
+    for (let y = 0; y < h; y++) {
+      const row = Math.floor(y / size) * 4096 + size * 91331
+      const v = ease(0, size, y % size)
+      const value = i => lerp(hash(row + i), hash(row + i + 4096), v)
+      let a = value(0)
+      for (let x = 0; x < w; x += size) {
+        const b = value(x / size + 1)
+        for (let i = 0; i < size && x + i < w; i++) {
+          tone[y * w + x + i] += (lerp(a, b, ease(0, size, i)) - .5) * strength
+        }
+        a = b
+      }
+    }
+  }
+  const pixels = g.createImageData(w, h)
+  const p = pixels.data
+  for (let i = 0; i < tone.length; i++) {
+    const x = i % w, y = Math.floor(i / w)
+    const light = Math.exp(-(((x - 470) / 1360) ** 2 + ((y - 270) / 950) ** 2))
+    const grain = hash(i) + hash(i + 4100371) - 1
+    const pit = hash(i + 80641) < .012 ? -30 : 0
+    const relief = i > w ? tone[i] - tone[i - w - 1] : 0
+    const k = 158 + 61 * light - 20 * x / w - 10 * y / h + tone[i] + relief * 1.5 + grain * 14 + pit
+    p[4 * i] = k + 8 + 6 * light
+    p[4 * i + 1] = k + 2 * light
+    p[4 * i + 2] = k - 10 - 4 * light
+    p[4 * i + 3] = 255
+  }
+  g.putImageData(pixels, 0, 0)
+  for (let i = 0; i < 7100; i++) {
+    const x = hash(i * 3) * w, y = hash(i * 3 + 1) * h
+    const r = .45 + 1.7 * hash(i * 3 + 2) ** 5
+    dot(g, x + .5, y + .8, r, '#fff8e738')
+    dot(g, x, y, r, '#30251c30')
+  }
+  return g.canvas
+}
+
+function fibers() {
+  const g = surface(840, 840)
+  const pixels = g.createImageData(840, 840)
+  for (let i = 0; i < 840 * 840; i++) {
+    const v = hash(i + 311)
+    pixels.data.fill(v > .5 ? 255 : 45, 4 * i, 4 * i + 3)
+    pixels.data[4 * i + 3] = Math.abs(v - .5) * 26
+  }
+  g.putImageData(pixels, 0, 0)
+  for (let i = 0; i < 32000; i++) {
+    const x = 840 * hash(i * 5), y = 840 * hash(i * 5 + 1)
+    const a = hash(i * 5 + 2) * TAU, len = 2 + hash(i * 5 + 3) ** 3 * 14
+    const dx = Math.cos(a) * len, dy = Math.sin(a) * len
+    g.beginPath()
+    g.moveTo(x, y)
+    g.quadraticCurveTo(x + dx * .55 + 1.2, y + dy * .5 - 1, x + dx, y + dy)
+    g.strokeStyle = i % 3 ? '#fffdfa6b' : '#78562722'
+    g.lineWidth = .25 + .65 * hash(i * 5 + 4)
+    g.stroke()
+  }
+  return g.canvas
+}
+const wall = plaster()
+const grain = fibers()
+const R = 340
+const edge = []
+for (let side = 0; side < 4; side++) {
+  for (let i = 0; i < 680; i++) {
+    const j = side * 680 + i
+    const a = i - R
+    const b = -R + 1.3 * Math.sin(j / 58) + .5 * Math.sin(j / 7) + (hash(j) - .5) * 2.7
+    edge.push([[a, b], [-b, a], [-a, -b], [b, -a]][side])
+  }
+}
+
+// 折痕的截面由宽缓的斜坡、谷底和背光一侧的亮唇组成。
+function crease(x, y, X, Y, progress, strength = 1) {
+  if (!progress) return
+  ctx.save()
+  ctx.translate(x, y)
+  ctx.rotate(Math.atan2(Y - y, X - x))
+  if (X - x - 1.4 * (Y - y) < 0) ctx.scale(1, -1)
+  const l = Math.hypot(X - x, Y - y) * progress
+  ctx.globalAlpha = strength * clamp(l / 70)
+  const valley = ctx.createLinearGradient(0, -42, 0, 42)
+  for (const [d, color] of [
+    [-42, '#78614900'], [-8, '#7961430c'], [-2, '#58422d29'], [-.55, '#4c3b2b69'],
+    [.15, '#8670534f'], [.55, '#fffffffe'], [2.2, '#ffffffea'], [8, '#fffefc55'], [42, '#ffffff00']
+  ]) valley.addColorStop((d + 42) / 84, color)
+  fill(ctx, `M0 0 L${l * .12} -42 H${l * .88} L${l} 0 L${l * .88} 42 H${l * .12}Z`, valley)
+  ctx.restore()
+}
+function folds(t) {
+  crease(-R, R, R, -R, ease(.7, 3.16, t))
+  crease(-R, -R, R, R, ease(3.36, 5.7, t), .86)
+  crease(-R, 0, R, 0, ease(5.75, 7.24, t), .78)
+  crease(0, -R, 0, R, ease(7.1, 8.36, t), .95)
+  const d = R * (Math.SQRT2 - 1)
+  for (const i of [-1, 1]) {
+    for (const j of [-1, 1]) {
+      const start = 8.48 + (i + 1) * .35 + (j + 1) * .18
+      crease(i * R, j * R, 0, j * d, ease(start, start + 1.4, t), .64)
+      crease(i * R, j * R, i * d, 0, ease(start + .94, start + 2.43, t), .71)
+      crease(i * d, 0, 0, j * d, ease(11.1, 12.28, t), .5)
+    }
+  }
+}
+
+function paper(t, unit) {
+  const pulse = at => ease(at - .22, at + .16, t) * (1 - ease(at + .16, at + .96, t))
+  const first = pulse(3.2), second = pulse(8.4)
+  const bend = first + second
+  // 第一声沿对角线抬右下角，第二声沿中线抬左页；投影和纸边共用轮廓。
+  const angle = first ? -Math.PI / 4 : Math.PI / 2
+  const nx = -Math.sin(angle), ny = Math.cos(angle), foreshorten = .18 * bend
+  const outline = new Path2D()
+  for (const [x, y] of edge) {
+    const d = Math.max(0, x * nx + y * ny) * foreshorten
+    outline.lineTo(x - nx * d, y - ny * d)
+  }
+  outline.closePath()
+  ctx.save()
+  for (const [dx, dy, blur, shade] of [[13, 21, 30, '#30211663'], [4, 6, 8, '#30251d66'], [1, 2, 2, '#392d2060']]) {
+    ctx.shadowColor = shade
+    ctx.shadowBlur = unit * (blur + 12 * bend)
+    ctx.shadowOffsetX = unit * dx * (1 + .8 * bend)
+    ctx.shadowOffsetY = unit * dy * (1 + .8 * bend)
+    fill(ctx, outline, '#e1d9ca')
+  }
+  ctx.restore()
+  fill(ctx, outline, grad(ctx, -230, -352, 275, 375, '#fffdf4', '#f5f1e6', '#e6dfd1'))
+  line(ctx, outline, grad(ctx, -100, -300, 200, 320, '#ffffff', '#fffdf2', '#beaf98'), 1.5)
+  ctx.save()
+  ctx.clip(outline)
+  ctx.drawImage(grain, -420, -420)
+  if (!bend) folds(t)
+  else {
+    for (const side of [-1, 1]) {
+      ctx.save()
+      ctx.rotate(angle)
+      ctx.beginPath()
+      ctx.rect(-500, 0, 1000, side * 500)
+      ctx.clip()
+      if (side > 0) {
+        ctx.scale(1, 1 - foreshorten)
+        ctx.globalAlpha = bend
+        ctx.fillStyle = grad(ctx, 0, 0, 0, 430, '#49342158', '#88715925', '#fffbeac0')
+        ctx.fillRect(-500, 0, 1000, 500)
+        ctx.globalAlpha = 1
+      }
+      ctx.rotate(-angle)
+      folds(t)
+      ctx.restore()
+    }
+  }
+  ctx.restore()
+}
+
+// 羽片按根到梢的轴裁切，纸脊两侧不同明度。外侧飞羽另覆一片墨纸。
+function feather(g, x, y, X, Y, w, ink = 0) {
+  const l = Math.hypot(X - x, Y - y)
+  g.save()
+  g.translate(x, y)
+  g.rotate(Math.atan2(Y - y, X - x))
+  g.scale(l, w)
+  const blade = new Path2D('M0 0 Q.32 -.53 .76 -.38 Q.93 -.31 1 -.13 Q.93 .14 .67 .42 Q.31 .69 0 0Z')
+  g.save()
+  g.translate(.009, .055)
+  fill(g, blade, '#55453143')
+  g.restore()
+  g.clip(blade)
+  g.fillStyle = grad(g, 0, -.44, 0, .52, '#d1cabd', '#fffdf7', '#f1eee6', '#bcb5a7')
+  g.fillRect(0, -.6, 1, 1.2)
+  if (ink) {
+    fill(g, `M${1 - ink} -.6 Q${1.14 - ink} 0 ${.88 - ink} .65 H1.1 V-.6Z`,
+      grad(g, 0, -.43, 0, .52, '#13161d', '#43464a', '#21252b', '#0d1015'))
+  }
+  fill(g, 'M0 0 Q.45 .075 1 -.13 L.7 .63 H0Z', '#493c3021')
+  line(g, 'M0 0 Q.45 .075 .96 -.12', '#ffffff67', .013)
+  g.restore()
+}
+
+// 两组静态纸羽分别铰接在肩和腕，翼尖稍晚换向。
+const tips = [[64,-332],[28,-359],[-12,-354],[-52,-340],[-88,-315],[-120,-283],[-144,-250],[-159,-217],[-164,-184]]
+function wingPaper(outer) {
+  const g = surface(560, 800)
+  g.scale(2, 2)
+  g.translate(190, 380)
+  if (outer) {
+    fill(g, 'M-96 -136 L-140 -222 L44 -273 L66 -169 L38 -119Z', '#d9d4c8')
+    tips.forEach(([x, y], i) => feather(g, 45 - 13 * i, -146 + i * 2, x, y, 46 + i, .54 - i * .028))
+    for (let i = 0; i < 9; i++) {
+      feather(g, 48 - 12 * i, -134, 62 - 25 * i, -235 + i * i * .9, 39)
+    }
+  } else {
+    fill(g, 'M32 3 Q85 -96 64 -180 L-61 -171 L-128 -88 L-74 -6Z', '#d1cabe')
+    for (let i = 0; i < 8; i++) {
+      feather(g, -11 + 2 * i, -12 - i * 19, -107 - 14 * i + i * i, -6 - i * 23, 43)
+    }
+    for (let i = 0; i < 8; i++) {
+      feather(g, 30 + 2 * i, -14 - i * 17, -77 - 15 * i + i * i * 2.5, -22 - i * 26, 45)
+    }
+    fill(g, 'M32 9 Q82 -64 64 -180 Q28 -145 -15 -152 L-4 -133 L-46 -120 L-31 -107 L-74 -85 L-46 -81 L-83 -59 L-47 -54 L-79 -35 L-43 -29 L-58 -16Z',
+      grad(g, 54, -148, -25, -5, '#fffef7', '#f4f2e9', '#d2ccbf', '#fbf9f2'))
+    fill(g, 'M32 9 L44 -100 L64 -180 Q81 -65 32 9', '#fffef7db')
+    fill(g, 'M44 -100 L-74 -85 L-46 -81Z M44 -100 L-46 -120 L-31 -107Z', '#ac9b8138')
+    line(g, 'M32 8 Q81 -65 64 -180', '#fffdf5', 2)
+  }
+  g.globalCompositeOperation = 'source-atop'
+  g.globalAlpha = .48
+  g.drawImage(grain, -190, -380, 420, 420)
+  return g.canvas
+}
+const arm = wingPaper(false)
+const primaries = wingPaper(true)
+
+// 投影面积趋零时改画纸叠的侧缘，避免掠平的一瞬整排飞羽消失。
+function wingSection(g, layer, dx, dy, roll) {
+  const face = ease(.035, .19, Math.abs(dy + dx * roll))
+  const outer = layer === primaries
+  g.save()
+  if (face < 1) {
+    g.globalAlpha = 1 - face
+    if (outer) {
+      tips.forEach(([x, y], i) => {
+        const root = 45 - 13 * i
+        feather(g, root, root * roll, x - (y + 150) * dx, x * roll + (y + 150) * dy + (i - 4) * 2, 14, .54 - i * .028)
+      })
+    } else {
+      feather(g, 28, 0, dx * 150 - 92, -dy * 150 - 92 * roll, 28)
+    }
+  }
+  if (face > 0) {
+    g.globalAlpha = face
+    g.transform(1, roll, -dx, dy, 0, 0)
+    g.drawImage(layer, -190, outer ? -230 : -380, 280, 400)
+  }
+  g.restore()
+}
+function wing(g, far, opening, flight, phase) {
+  const stroke = offset => Math.cos(phase + offset + (far ? -.13 : .1))
+  const projection = v => lerp(.16 + .75 * opening, .81 * v + (far ? .15 : -.12), flight)
+  const armY = projection(stroke(.24)), tipY = projection(stroke(-.32))
+  const sweep = lerp(far ? -.27 : -.62, far ? .44 : -.33, opening)
+  const armX = sweep - .32 * flight * (1 - armY ** 2)
+  const tipX = sweep - .22 - .36 * flight * (1 - tipY ** 2)
+  const roll = (far ? -.13 : .11) * (1 - armY ** 2)
+  g.save()
+  g.translate(10, far ? -26 : -7)
+  g.translate(armX * 150, -armY * 150)
+  wingSection(g, primaries, tipX, tipY, roll)
+  g.translate(-armX * 150, armY * 150)
+  wingSection(g, arm, armX, armY, roll)
+  g.restore()
+}
+
+function legs(g, extend, phase) {
+  g.save()
+  g.lineCap = 'round'
+  for (const side of [-1, 1]) {
+    const a = extend * (1.47 + side * .05) + .09
+    const b = extend * (1.71 + side * .025) - .18
+    const x = -42 + 18 * side, y = 32
+    const kneeX = x - 115 * Math.sin(a), kneeY = y + 115 * Math.cos(a)
+    const toeX = kneeX - 134 * Math.sin(b)
+    const toeY = kneeY + 134 * Math.cos(b) + extend * (5 * Math.sin(phase - .9) - 3 * side)
+    const tint = side < 0 ? '#545151' : '#22252a'
+    const bone = `M${x} ${y} L${kneeX} ${kneeY} L${toeX} ${toeY}`
+    line(g, bone, tint, 5)
+    dot(g, kneeX, kneeY, 3.7, tint)
+    line(g, bone, '#ede4cc65', 1)
+    g.save()
+    g.translate(toeX, toeY)
+    g.rotate(extend * 2.87)
+    line(g, 'M-10 3 L0 0 L30 4 M0 0 L21 9 M0 0 L24 -1', tint, 2.6)
+    g.restore()
+  }
+  g.restore()
+}
+
+function head(g) {
+  fill(g, 'M14 -6 L99 -1 L34 6 L17 6Z', grad(g, 40, -6, 40, 6, '#565551', '#292b2d', '#100f10'))
+  line(g, 'M23 1 L97 -1', '#bdb59d96', .9)
+  fill(g, 'M-28 -3 Q-10 -30 19 -12 L27 -5 L21 6 Q-2 21 -21 10Z', '#1c1c20')
+  fill(g, 'M-32 -7 Q-14 -28 18 -12 L22 -6 L-2 -6 Q-19 -1 -30 8Z', '#fffdf4')
+  fill(g, 'M-15 -15 Q-7 -25 9 -20 L21 -11 L7 -9Z', grad(g, -6, -22, 7, -10, '#ff5432', '#bd1913', '#951515'))
+  dot(g, 9, -2.3, 4.8, '#100f11')
+  dot(g, 9, -2.3, 3.3, '#c08843')
+  dot(g, 9, -2.3, 2.25, '#160f0c')
+  dot(g, 8.3, -3.4, .93, '#fffdec')
+}
+
+// 沿同一条三次曲线的法向切出喉、白颈和受光纸边，起飞时 S 形舒展开。
+function neck(g, stretch, nod) {
+  const x = lerp(159, 288, stretch), y = lerp(-194, -55, stretch) + nod
+  const c1 = lerp(218, 151, stretch), c2 = lerp(22, 218, stretch)
+  const y1 = lerp(-58, -9, stretch), y2 = y + lerp(23, 11, stretch)
+  const edges = [[], [], [], []]
+  for (let i = 0; i <= 48; i++) {
+    const u = i / 48, v = 1 - u
+    const X = 48 * v ** 3 + 3 * c1 * v * v * u + 3 * c2 * v * u * u + x * u ** 3
+    const Y = 3 * y1 * v * v * u + 3 * y2 * v * u * u + y * u ** 3
+    const dx = (c1 - 48) * v * v + 2 * (c2 - c1) * v * u + (x - c2) * u * u
+    const dy = y1 * v * v + 2 * (y2 - y1) * v * u + (y - y2) * u * u
+    const r = (11 + 18 * v ** 5 + 2 * u ** 6) / Math.hypot(dx, dy)
+    ;[-1, -.8, -.23 + .15 * v, 1].forEach((k, j) => edges[j].push([X - k * r * dy, Y + k * r * dx]))
+  }
+  function strip(a, b, color) {
+    const path = new Path2D()
+    for (const [X, Y] of edges[a]) path.lineTo(X, Y)
+    for (let i = 48; i >= 0; i--) path.lineTo(...edges[b][i])
+    fill(g, path, color)
+  }
+  strip(0, 3, grad(g, 59, 4, x, y, '#77716b', '#26282b', '#14171c', '#28282b'))
+  strip(0, 2, grad(g, 77, 0, x, y, '#efeade', '#cbc7bc', '#fffdf5'))
+  strip(0, 1, '#fffef7')
+  g.save()
+  g.translate(x, y)
+  g.rotate(.1 * (1 - stretch) + nod * .006)
+  head(g)
+  g.restore()
+}
+
+function body(g) {
+  for (let i = 0; i < 6; i++) feather(g, -55, -4, -186 - 22 * Math.sin(i * .63), 49 - 14 * i, 34, .64)
+  fill(g, 'M-162 -11 Q-73 -58 23 -43 L84 -30 Q113 2 73 34 Q11 78 -95 23Z',
+    grad(g, 3, -41, -19, 53, '#fffffb', '#f8f5eb', '#d9d3c6', '#91887d'))
+  fill(g, 'M-154 -10 L-19 -23 L71 34 L-93 22Z', '#f9f6ee83')
+  fill(g, 'M-96 21 L20 15 L73 34 Q23 72 -96 21Z', '#63584c23')
+  fill(g, 'M-147 -13 Q-49 -60 48 -36 L12 -11 L-39 -15 L-21 -5Z', '#fffdf4')
+  line(g, 'M-93 21 L20 15 L73 34', '#fffaea88', 1.1)
+}
+
+// 只作本帧的透明合成缓冲；每帧清空，整只鹤只投一道连续的影子。
+const bird = surface(1200, 1050)
+function crane(t, unit) {
+  const visible = ease(12.28, 13.74, t)
+  if (!visible) return
+  const opening = ease(12.48, 15.88, t)
+  const flight = ease(15.87, 16.57, t)
+  const launch = ease(15.92, 18.4, t)
+  const away = ease(17.1, 30.8, t)
+  const phase = Math.max(0, t - 15.93) * TAU / 3.52
+  const stretch = ease(15.27, 17.66, t)
+  const nod = 6 * Math.sin((t - 13) * 2.5) * (1 - stretch) + 3 * Math.sin(phase) * stretch
+  const x = 926 + 96 * launch + 532 * away
+  const y = 562 + 12 * Math.sin(opening * Math.PI) - 85 * launch - 206 * away + 17 * Math.cos(phase - .5) * flight
+  const size = .83 + .29 * visible + .06 * launch - .5 * away
+  const pitch = -.16 * ease(15.35, 16.65, t) + .1 * launch + .034 * Math.sin(phase) * flight
+
+  bird.reset()
+  bird.setTransform(1.25, 0, 0, 1.25, 600, 525)
+  wing(bird, true, opening, flight, phase)
+  bird.globalCompositeOperation = 'source-atop'
+  bird.fillStyle = '#51483754'
+  bird.fillRect(-480, -420, 960, 840)
+  bird.globalCompositeOperation = 'source-over'
+  legs(bird, ease(15.97, 17.77, t), phase)
+  neck(bird, stretch, nod)
+  body(bird)
+  wing(bird, false, opening, flight, phase)
+  bird.globalCompositeOperation = 'source-atop'
+  bird.globalAlpha = .34
+  bird.drawImage(grain, -480, -420, 960, 840)
+
+  ctx.save()
+  ctx.translate(x, y)
+  ctx.rotate(pitch)
+  ctx.scale(size, size)
+  ctx.globalAlpha = visible
+  const depth = .12 * opening + .88 * ease(16, 21, t)
+  ctx.shadowColor = `rgba(41,32,25,${.46 * (1 - depth)})`
+  ctx.shadowBlur = (5 + 87 * depth) * unit
+  ctx.shadowOffsetX = (3 + 118 * depth) * unit
+  ctx.shadowOffsetY = (6 + 189 * depth) * unit
+  ctx.drawImage(bird.canvas, -480, -420, 960, 840)
+  ctx.restore()
+}
+
+function frame(t) {
+  const w = window.innerWidth, h = window.innerHeight
+  if (canvas.width !== w || canvas.height !== h) {
+    canvas.width = w
+    canvas.height = h
+  }
+  const unit = w / 1920
+  ctx.setTransform(unit, 0, 0, h / 1080, 0, 0)
+  const close = ease(0, 13.8, t)
+  const pan = ease(16.1, 29.8, t)
+  const zoom = .98 + .17 * close - .25 * pan
+  ctx.save()
+  ctx.translate(960 - 248 * pan, 550 + 12 * close + 99 * pan)
+  ctx.scale(zoom, zoom)
+  ctx.drawImage(wall, -1080, -820)
+  ctx.rotate(-.035)
+  paper(t, unit * zoom)
+  ctx.restore()
+  crane(t, unit)
+}
+
+window.film = { duration: 30, ready: Promise.resolve(), frame }
+</script>
+</body>
+</html>

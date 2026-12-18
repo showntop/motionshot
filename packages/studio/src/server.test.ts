@@ -298,6 +298,45 @@ describe('工作台:两级库', () => {
     }
   })
 
+  it('全网热点:接口返回当天的选题与封面图,抓不到时退回离线精选', async () => {
+    const hotFetch = (async (input: string | URL | Request) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+      if (url.includes('hn.algolia.com')) {
+        return new Response(JSON.stringify({ hits: [{ objectID: '1', title: 'A tiny open-source model in the browser', points: 320, url: 'https://example.com/model' }] }), { status: 200 })
+      }
+      if (url === 'https://example.com/model') {
+        return new Response('<meta property="og:image" content="https://cdn.test/cover.png">', { status: 200, headers: { 'content-type': 'text/html' } })
+      }
+      if (url === 'https://cdn.test/cover.png') {
+        return new Response(new Uint8Array([137, 80, 78, 71]), { status: 200, headers: { 'content-type': 'image/png' } })
+      }
+      return new Response('{}', { status: 404 })
+    }) as unknown as typeof fetch
+    const withHot = await open({ hotFetch })
+    const at = `http://127.0.0.1:${withHot.url.split(':').pop()}`
+    try {
+      const data = (await (await fetch(`${at}/api/hot`)).json()) as { topics: Array<Record<string, unknown>> }
+      expect(data.topics).toEqual([expect.objectContaining({ id: 'hn-1', title: 'A tiny open-source model in the browser', cat: 'HN 热榜', image: '/api/hot/image/hn-1' })])
+      const image = await fetch(`${at}/api/hot/image/hn-1`)
+      expect(image.status).toBe(200)
+      expect(image.headers.get('content-type')).toBe('image/png')
+      expect(Buffer.from(await image.arrayBuffer())).toEqual(Buffer.from([137, 80, 78, 71]))
+      expect((await fetch(`${at}/api/hot/image/nope`)).status).toBe(404)
+      const offlineFetch = (async () => new Response('offline', { status: 502 })) as unknown as typeof fetch
+      const offline = await open({ hotFetch: offlineFetch, hotCacheMs: 0 })
+      const offlineAt = `http://127.0.0.1:${offline.url.split(':').pop()}`
+      try {
+        const result = (await (await fetch(`${offlineAt}/api/hot`)).json()) as { topics: Array<Record<string, unknown>> }
+        expect(result.topics.length).toBeGreaterThanOrEqual(4)
+        expect(result.topics[0]).toMatchObject({ cat: '热点精选' })
+      } finally {
+        await offline.close()
+      }
+    } finally {
+      await withHot.close()
+    }
+  })
+
   it('共享素材:上传后每部片子都带一份(硬链接)', async () => {
     await post('/api/workspaces', { title: 'brand', film: true })
     await post('/api/workspaces/brand/films', { title: 'teaser' })
@@ -1680,7 +1719,7 @@ describe('工作台:旁白音色与试听', () => {
 
 describe('模型选择', () => {
   const JSON_HEADERS = { 'content-type': 'application/json' }
-  const LLM_KEYS = ['MOTIONSHOT_LLM_KEY', 'MOTIONSHOT_LLM_BASE_URL', 'MOTIONSHOT_LLM_MODEL', 'MOTIONSHOT_LLM_PROVIDER', 'MOTIONSHOT_LLM_PROVIDER_GLM_BASE_URL', 'MOTIONSHOT_LLM_PROVIDER_GLM_KEY', 'MOTIONSHOT_LLM_PROVIDER_GLM_MODELS']
+  const LLM_KEYS = ['MOTIONSHOT_LLM_KEY', 'MOTIONSHOT_LLM_BASE_URL', 'MOTIONSHOT_LLM_MODEL', 'MOTIONSHOT_LLM_PROVIDER', 'MOTIONSHOT_LLM_REASONING_EFFORT', 'MOTIONSHOT_LLM_PROVIDER_GLM_BASE_URL', 'MOTIONSHOT_LLM_PROVIDER_GLM_KEY', 'MOTIONSHOT_LLM_PROVIDER_GLM_MODELS']
   const saved = Object.fromEntries(LLM_KEYS.map((key) => [key, process.env[key]]))
   const realFetch = globalThis.fetch
   afterEach(() => {
@@ -1764,6 +1803,83 @@ describe('模型选择', () => {
       expect((await api.post('/api/model', { model: 'x' })).error).toContain('密钥')
     } finally {
       await server.close()
+    }
+  })
+
+  it('思考强度:模型列表带出当前档位;改档位写进 .env 并立刻生效;非法值不落盘', async () => {
+    const envFile = join(root, '.env')
+    writeFileSync(envFile, '# 我自己的注释\nMOTIONSHOT_LLM_KEY=sk-test\nMOTIONSHOT_LLM_BASE_URL=http://provider.test/v1\nMOTIONSHOT_LLM_MODEL=my-model\n')
+    process.env.MOTIONSHOT_LLM_KEY = 'sk-test'
+    process.env.MOTIONSHOT_LLM_BASE_URL = 'http://provider.test/v1'
+    process.env.MOTIONSHOT_LLM_MODEL = 'my-model'
+    delete process.env.MOTIONSHOT_LLM_REASONING_EFFORT
+    stubProvider(() => new Response(JSON.stringify({ data: [{ id: 'my-model' }] }), { status: 200, headers: JSON_HEADERS }))
+    const server = await open({ envFile })
+    const api = room(server)
+    try {
+      expect(await api.get('/api/models')).toMatchObject({ reasoningEffort: '', reasoningEfforts: ['low', 'medium', 'high', 'xhigh', 'max'] })
+
+      expect(await api.post('/api/reasoning', { effort: ' Max ' })).toEqual({ ok: true, reasoningEffort: 'max', persisted: true })
+      expect(process.env.MOTIONSHOT_LLM_REASONING_EFFORT).toBe('max')
+      expect((await api.get('/api/models')).reasoningEffort).toBe('max')
+      let text = readFileSync(envFile, 'utf8')
+      expect(text).toContain('MOTIONSHOT_LLM_REASONING_EFFORT=max')
+      expect(text).toContain('# 我自己的注释')
+
+      expect((await api.post('/api/reasoning', { effort: 'none' })).error).toContain('思考强度只支持')
+      expect(process.env.MOTIONSHOT_LLM_REASONING_EFFORT).toBe('max')
+      expect(readFileSync(envFile, 'utf8')).toContain('MOTIONSHOT_LLM_REASONING_EFFORT=max')
+
+      expect(await api.post('/api/reasoning', { effort: '' })).toEqual({ ok: true, reasoningEffort: '', persisted: true })
+      expect(process.env.MOTIONSHOT_LLM_REASONING_EFFORT).toBeUndefined()
+      expect((await api.get('/api/models')).reasoningEffort).toBe('')
+      text = readFileSync(envFile, 'utf8')
+      expect(text).toContain('MOTIONSHOT_LLM_REASONING_EFFORT=')
+    } finally {
+      await server.close()
+    }
+  })
+
+  it('另一部片子正在进行时也能换模型与思考强度:旧轮次跑完,下一轮按新配置重建', async () => {
+    await post('/api/workspaces', { title: 'demo', film: true })
+    const envFile = join(root, '.env')
+    writeFileSync(envFile, 'MOTIONSHOT_LLM_KEY=sk-a\nMOTIONSHOT_LLM_MODEL=alpha\n')
+    process.env.MOTIONSHOT_LLM_KEY = 'sk-a'
+    process.env.MOTIONSHOT_LLM_MODEL = 'alpha'
+    delete process.env.MOTIONSHOT_LLM_BASE_URL
+    delete process.env.MOTIONSHOT_LLM_REASONING_EFFORT
+    const PAGE = '<script>window.film = { duration: 2, ready: Promise.resolve(), frame(t) {} };</script>'
+    let calls = 0
+    const scripted = new ScriptedLLM([{ role: 'assistant', content: null, tool_calls: [toolCall('w', 'write_file', { file: 'shots/one.html', content: PAGE })] }])
+    const held: LLM = {
+      model: 'alpha',
+      chat: (request) =>
+        ++calls === 1
+          ? scripted.chat(request)
+          : new Promise<LLMMessage>((_done, reject) => request.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')), { once: true })),
+    }
+    const busy = await open({ llm: held, envFile })
+    const api = room(busy)
+    const sleep = (ms: number): Promise<void> => new Promise((done) => setTimeout(done, ms))
+    try {
+      expect(await api.post('/api/workspaces/demo/films/main/agent', { message: '做个短片', stream: false })).toEqual({ ok: true, started: true })
+      let state = await api.get('/api/workspaces/demo/films/main')
+      for (let tries = 0; (state.busy !== true || calls < 2) && tries < 500; tries++) {
+        await sleep(10)
+        state = await api.get('/api/workspaces/demo/films/main')
+      }
+      expect(state.busy).toBe(true)
+
+      expect(await api.post('/api/model', { model: 'beta' })).toMatchObject({ ok: true, model: 'beta', persisted: true })
+      expect(process.env.MOTIONSHOT_LLM_MODEL).toBe('beta')
+      expect(await api.post('/api/reasoning', { effort: 'high' })).toEqual({ ok: true, reasoningEffort: 'high', persisted: true })
+      expect(process.env.MOTIONSHOT_LLM_REASONING_EFFORT).toBe('high')
+
+      expect(await api.post('/api/workspaces/demo/films/main/stop', {})).toEqual({ ok: true })
+      for (let tries = 0; (await api.get('/api/workspaces/demo/films/main')).busy && tries < 500; tries++) await sleep(10)
+      expect((await api.get('/api/workspaces/demo/films/main')).busy).toBe(false)
+    } finally {
+      await busy.close()
     }
   })
 

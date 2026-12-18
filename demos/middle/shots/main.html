@@ -1,0 +1,265 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<link rel="stylesheet" href="../assets/fonts/fonts.css">
+<style>
+  html, body { margin: 0; height: 100%; background: #07080c; overflow: hidden; }
+  canvas { display: block; width: 100%; height: 100%; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+const CARD_W = 148
+const CARD_H = 230
+const GAP = 18
+const COUNT = 9
+const ROW_W = COUNT * CARD_W + (COUNT - 1) * GAP
+const X0 = (1920 - ROW_W) / 2
+const BASE = 640
+
+const canvas = document.getElementById('c')
+const ctx = canvas.getContext('2d')
+
+function clamp(v, a, b) { return Math.max(a, Math.min(b, v)) }
+function easeOutExpo(u) { return u >= 1 ? 1 : 1 - Math.pow(2, -10 * u) }
+function easeInCubic(u) { return u * u * u }
+function shake(time, at, dur, amp) {
+  const u = (time - at) / dur
+  if (u < 0 || u >= 1) return [0, 0]
+  const a = amp * (1 - u)
+  return [Math.sin(u * 40) * a, Math.cos(u * 30) * a * 0.4]
+}
+function mulberry32(a) {
+  return function () {
+    a |= 0
+    a = (a + 0x6d2b79f5) | 0
+    let x = Math.imul(a ^ (a >>> 15), 1 | a)
+    x = (x + Math.imul(x ^ (x >>> 7), 61 | x)) ^ x
+    return ((x ^ (x >>> 14)) >>> 0) / 4294967296
+  }
+}
+
+const grain = document.createElement('canvas')
+grain.width = 160
+grain.height = 160
+const gtx = grain.getContext('2d')
+const noise = gtx.createImageData(160, 160)
+const nr = mulberry32(4)
+for (let i = 0; i < noise.data.length; i += 4) {
+  const v = nr() * 255
+  noise.data[i] = noise.data[i + 1] = noise.data[i + 2] = v
+  noise.data[i + 3] = 255
+}
+gtx.putImageData(noise, 0, 0)
+
+function begin() {
+  const w = window.innerWidth
+  const h = window.innerHeight
+  if (canvas.width !== w || canvas.height !== h) {
+    canvas.width = w
+    canvas.height = h
+  }
+  ctx.setTransform(w / 1920, 0, 0, h / 1080, 0, 0)
+}
+
+function tracked(text, x, y, size, tracking, color, align = 'center') {
+  ctx.font = `400 ${size}px Ink`
+  ctx.textAlign = 'left'
+  ctx.textBaseline = 'middle'
+  const chars = [...text]
+  const widths = chars.map((ch) => ctx.measureText(ch).width)
+  const total = widths.reduce((a, b) => a + b, 0) + tracking * Math.max(0, chars.length - 1)
+  let cursor = align === 'left' ? x : x - total / 2
+  ctx.fillStyle = color
+  for (let i = 0; i < chars.length; i++) {
+    ctx.fillText(chars[i], cursor, y)
+    ctx.fillText(chars[i], cursor + size * 0.01, y)
+    cursor += widths[i] + tracking
+  }
+}
+
+function isMiddle(index) {
+  return index >= 3 && index <= 5
+}
+
+function fallOf(index, time, startCenter, startSide) {
+  if (!isMiddle(index)) return null
+  const at = index === 4 ? startCenter : startSide
+  const age = time - at
+  if (age <= 0) return null
+  const u = clamp(age / 0.85, 0, 1)
+  const e = easeInCubic(u)
+  const dir = index === 4 ? 0 : index < 4 ? -1 : 1
+  return {
+    y: e * 920,
+    rot: dir * e * 0.55 + (index === 4 ? e * 0.15 : 0),
+    alpha: 1 - clamp((u - 0.78) / 0.22, 0, 1),
+  }
+}
+
+function card(index, time, mode) {
+  const enterAt = mode === 'glass' ? 1.7 : 9.35
+  const enter = easeOutExpo(clamp((time - enterAt - index * 0.035) / 0.32, 0, 1))
+  if (enter <= 0) return
+  const fall = mode === 'glass'
+    ? fallOf(index, time, 5.05, 5.28)
+    : fallOf(index, time, 11.85, 12.1)
+  const x = X0 + index * (CARD_W + GAP) + CARD_W / 2 + (fall ? fall.rot * 40 : 0)
+  const y = BASE - CARD_H / 2 + (1 - enter) * 70 + (fall ? fall.y : 0)
+  const stay = !isMiddle(index)
+  const lightAt = mode === 'glass' ? 3.35 : 10.55
+  const light = easeOutExpo(clamp((time - lightAt) / 0.4, 0, 1))
+  ctx.save()
+  ctx.translate(x, y)
+  ctx.rotate(fall ? fall.rot : (index - 4) * 0.012)
+  ctx.globalAlpha = (fall ? fall.alpha : 1) * enter
+  if (mode === 'glass') {
+    const lit = stay && light > 0.15
+    ctx.fillStyle = lit ? `rgba(255,186,92,${0.22 + light * 0.28})` : 'rgba(6,8,12,0.82)'
+    ctx.strokeStyle = lit ? 'rgba(255,214,150,0.95)' : 'rgba(86,98,112,0.4)'
+    ctx.lineWidth = lit ? 3 : 1.5
+    ctx.beginPath()
+    ctx.roundRect(-CARD_W / 2, -CARD_H / 2, CARD_W, CARD_H, 8)
+    ctx.fill()
+    ctx.stroke()
+    if (lit) {
+      const g = ctx.createRadialGradient(0, -20, 8, 0, 0, 130)
+      g.addColorStop(0, `rgba(255,210,140,${0.55 * light})`)
+      g.addColorStop(1, 'rgba(0,0,0,0)')
+      ctx.fillStyle = g
+      ctx.fillRect(-100, -150, 200, 300)
+    }
+  } else {
+    const lit = stay && light > 0.15
+    const dead = !stay && light > 0.15
+    ctx.fillStyle = dead ? '#cfc6b6' : '#efe6d4'
+    ctx.globalAlpha *= dead ? 0.35 : 1
+    ctx.strokeStyle = lit ? '#1c1814' : '#b7ad9e'
+    ctx.lineWidth = lit ? 3 : 2
+    ctx.beginPath()
+    ctx.roundRect(-CARD_W / 2, -CARD_H / 2, CARD_W, CARD_H, 4)
+    ctx.fill()
+    ctx.stroke()
+    if (lit) {
+      ctx.fillStyle = '#1c1814'
+      ctx.fillRect(-CARD_W / 2 + 22, -6, CARD_W - 44, 4)
+    }
+  }
+  ctx.restore()
+}
+
+function tableLine(alpha) {
+  ctx.save()
+  ctx.globalAlpha = alpha
+  ctx.strokeStyle = 'rgba(243,241,234,0.35)'
+  ctx.lineWidth = 1.5
+  ctx.beginPath()
+  ctx.moveTo(160, BASE + 8)
+  ctx.lineTo(1760, BASE + 8)
+  ctx.stroke()
+  ctx.restore()
+}
+
+function beam(warm) {
+  const g = ctx.createRadialGradient(960, 480, 40, 960, 500, 760)
+  if (warm) {
+    g.addColorStop(0, 'rgba(255,236,210,0.16)')
+    g.addColorStop(0.4, 'rgba(196,146,58,0.08)')
+  } else {
+    g.addColorStop(0, 'rgba(226,232,238,0.1)')
+    g.addColorStop(0.45, 'rgba(120,140,160,0.05)')
+  }
+  g.addColorStop(1, 'rgba(0,0,0,0)')
+  ctx.fillStyle = g
+  ctx.fillRect(0, 0, 1920, 1080)
+}
+
+function corner(text, alpha) {
+  ctx.save()
+  ctx.globalAlpha = alpha
+  tracked(text, 72, 78, 28, 2, '#f3f1ea', 'left')
+  ctx.restore()
+}
+
+function frame(time) {
+  begin()
+  ctx.fillStyle = '#07080c'
+  ctx.fillRect(0, 0, 1920, 1080)
+
+  const human = time >= 9.05
+  const pivot = time >= 7.4 && time < 9.05
+  beam(human || pivot)
+  const [sx, sy] = shake(time, human ? 12.52 : 5.72, 0.1, 5)
+  ctx.save()
+  ctx.translate(sx, sy)
+
+  if (time < 2.15) {
+    const u = easeOutExpo(clamp((time - 0.25) / 0.35, 0, 1))
+    ctx.save()
+    ctx.globalAlpha = u * (time < 1.55 ? 1 : 1 - clamp((time - 1.55) / 0.45, 0, 1))
+    tracked('2023年7月6日', 960, 500 + (1 - u) * -40, 64, 4, '#f3f1ea')
+    ctx.restore()
+  }
+
+  if (!pivot && time >= 1.7 && time < 7.15) {
+    corner('2023年7月6日', clamp((time - 1.7) / 0.3, 0, 1) * (time < 6.7 ? 0.7 : 1 - clamp((time - 6.7) / 0.4, 0, 1)))
+    tableLine(0.7)
+    for (let i = 0; i < COUNT; i++) card(i, time, 'glass')
+  }
+
+  if (pivot) {
+    const u = easeOutExpo(clamp((time - 7.45) / 0.3, 0, 1))
+    ctx.save()
+    ctx.globalAlpha = u * (time < 8.55 ? 1 : 1 - clamp((time - 8.55) / 0.4, 0, 1))
+    tracked('这件事，人干过。', 960, 520 + (1 - u) * -28, 64, 6, '#f3f1ea')
+    ctx.restore()
+  }
+
+  if (human && time < 13.7) {
+    corner('1962年11月', clamp((time - 9.15) / 0.3, 0, 1) * 0.7)
+    tableLine(0.55)
+    for (let i = 0; i < COUNT; i++) card(i, time, 'paper')
+  }
+
+  if (time >= 13.7) {
+    const u = easeOutExpo(clamp((time - 13.9) / 0.4, 0, 1))
+    ctx.save()
+    ctx.globalAlpha = clamp(u * 1.2, 0, 1)
+    tracked('中间是什么意思？', 960, 520 + (1 - u) * -30, 60, 5, '#f3f1ea')
+    ctx.restore()
+  }
+
+  ctx.restore()
+
+  const vig = ctx.createRadialGradient(960, 540, 300, 960, 540, 1000)
+  vig.addColorStop(0, 'rgba(0,0,0,0)')
+  vig.addColorStop(1, 'rgba(0,0,0,0.75)')
+  ctx.fillStyle = vig
+  ctx.fillRect(0, 0, 1920, 1080)
+
+  const pattern = ctx.createPattern(grain, 'repeat')
+  if (pattern) {
+    const ox = Math.floor((time * 16) % 160)
+    const oy = Math.floor((time * 9) % 160)
+    ctx.save()
+    ctx.globalAlpha = 0.05
+    ctx.translate(-ox, -oy)
+    ctx.fillStyle = pattern
+    ctx.fillRect(ox, oy, 2080, 1240)
+    ctx.restore()
+  }
+}
+
+window.film = {
+  duration: 16,
+  ready: Promise.all([
+    document.fonts.load('400 64px Ink'),
+    document.fonts.load('400 28px Ink'),
+  ]).then(() => document.fonts.ready),
+  frame,
+}
+</script>
+</body>
+</html>

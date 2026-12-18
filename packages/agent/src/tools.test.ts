@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -15,7 +15,8 @@ import { readMaterials, recordVideoRead, resetVideoReads, videoReadsUsed, writeM
 import type { LLM } from './llm.js'
 import { LLMTimeoutError } from './llm.js'
 import { buildCommand, executeTool, qualityProfile, readOnlyToolNames, toolDefinitions, workspaceScopeTools } from './tools/index.js'
-import { limitsFrom, sampleOut, fontFindings } from './tools/film.js'
+import { MAX_BATCH_STILLS, limitsFrom, sampleOut, fontFindings } from './tools/film.js'
+import { beatsOnTimeline } from './tools/beats.js'
 import { densityOf } from './tools/checks.js'
 import { partSpan } from './tools/parts.js'
 
@@ -1268,6 +1269,30 @@ describe('片子文件', () => {
     expect(workspace.parts().map((part) => [part.id, part.status])).toEqual([['p-01', 'making'], ['p-02', 'rendered']])
   })
 
+  it('plan_parts 按现有剪辑单复核镜头数:每段 20–40 镜,超过 40 镜点名要拆', async () => {
+    await run('write_file', { file: 'shots/one.html', content: PAGE })
+    // 50 镜,每镜 3 秒;另有一个片段与第 1 镜共用同一个 data-shot:同一镜只算一次,跨段也不重复计
+    const clips = Array.from({ length: 50 }, (_, index) => ({
+      id: `clip-${index + 1}`,
+      kind: 'page',
+      src: 'shots/one.html',
+      at: index * 3,
+      start: 0,
+      end: 3,
+      shot: `s${String(index + 1).padStart(2, '0')}`,
+    }))
+    clips.push({ id: 'clip-extra', kind: 'page', src: 'shots/one.html', at: 150, start: 0, end: 3, shot: 's01' })
+    await run('put_film', { film: { width: 1280, height: 720, lang: 'zh', css: '', tracks: [{ clips }, { id: 'sound', clips: [] }] } })
+    const planned = await run('plan_parts', { parts: [{ id: 'p-01', title: '开头', seconds: 150 }, { id: 'p-02', title: '正文', seconds: 150 }] })
+    expect(planned.result.ok, JSON.stringify(planned.result)).toBe(true)
+    expect(planned.result.shots).toEqual({ 'p-01': 50, 'p-02': 1 })
+    expect((planned.result.notes as string[]).join()).toContain('超过 40 镜')
+    // 拆开之后不再点名
+    const split = await run('plan_parts', { parts: [{ id: 'p-01a', title: '开头一', seconds: 75 }, { id: 'p-01b', title: '开头二', seconds: 75 }, { id: 'p-02', title: '正文', seconds: 150 }] })
+    expect(split.result.shots).toEqual({ 'p-01a': 25, 'p-01b': 25, 'p-02': 1 })
+    expect((split.result.notes as string[] | undefined)?.join() ?? '').not.toContain('超过 40 镜')
+  })
+
   it('段落时间轴与按段样片:段落只用于内部进度,不再作为渲染门禁', async () => {
     await run('plan_parts', { parts: [{ id: 'p-01', title: '一', seconds: 120 }, { id: 'p-02', title: '二', seconds: 120 }] })
     expect(partSpan(workspace.parts(), 'p-02')).toEqual({ from: 120, until: 240 })
@@ -1939,6 +1964,47 @@ describe('剪辑单与门禁', () => {
     expect(result.result.report).toBeTruthy()
   }, 120_000)
 
+  it('长片整片:只跑数字体检 + 跨段一致性抽查,不拼整片联系表', async () => {
+    await run('write_file', { file: 'shots/one.html', content: PAGE })
+    await run('put_film', { film: film() })
+    await run('plan_parts', { parts: [{ id: 'p-01', title: '一', seconds: 2 }, { id: 'p-02', title: '二', seconds: 2 }] })
+    const out = 'film.mp4'
+    execFileSync(ffmpegPath(), ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc=size=320x180:rate=10:duration=4', '-pix_fmt', 'yuv420p', join(dir, out)])
+    let seen = ''
+    const llm: LLM = {
+      chat: async (request) => {
+        seen = JSON.stringify(request.messages)
+        return { role: 'assistant', content: '{"verdict":"pass","issues":[],"summary":"一致"}' }
+      },
+    }
+    const result = await executeTool('review_film', { out }, { ...ctx(), llm })
+    expect(result.result.ok, JSON.stringify(result.result)).toBe(true)
+    expect(result.result.scope).toBe('film')
+    const consistency = result.result.consistency as { image: string; columns: number; parts: Array<{ id: string; frames: number }> }
+    expect(consistency.parts.map((part) => [part.id, part.frames])).toEqual([['p-01', 3], ['p-02', 3]])
+    expect(String(result.result.sheet)).toContain('-consistency')
+    // 原尺寸单帧、运动条与开头三秒是各段自审的事:整片这一轮不抽
+    expect(result.result.stills).toBeUndefined()
+    expect(result.result.hook).toBeUndefined()
+    expect(seen).toContain('只看跨段一致性')
+    expect(seen).not.toContain('开头三秒')
+    expect(String(result.result.note)).toContain('各段自审')
+    // 明确按段自审时仍然走分镜级审片包
+    const part = await executeTool('review_film', { out, scope: 'part' }, { ...ctx(), llm })
+    expect(part.result.scope).toBe('part')
+    expect(part.result.consistency).toBeUndefined()
+  }, 120_000)
+
+  it('整片审片要求拆过段:没拆段时说清原因,不去抽查不存在的东西', async () => {
+    await run('write_file', { file: 'shots/one.html', content: PAGE })
+    await run('put_film', { film: film() })
+    const out = 'film.mp4'
+    execFileSync(ffmpegPath(), ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc=size=320x180:rate=10:duration=2', '-pix_fmt', 'yuv420p', join(dir, out)])
+    const result = await executeTool('review_film', { out, scope: 'film' }, ctx())
+    expect(result.result.ok).toBe(false)
+    expect(String(result.result.error)).toContain('没有拆段')
+  }, 120_000)
+
   it('撤销一轮:这一轮新建的文件与出的成片一并撤掉;之前就有的素材留着', async () => {
     openRound()
     await run('write_file', { file: 'shots/one.html', content: PAGE })
@@ -2229,6 +2295,24 @@ describe('剪辑单与门禁', () => {
     expect(result.result.ok).toBe(false)
     expect(result.result.error).toContain('页面不存在')
   })
+
+  it('静帧批量:参数不合规时先说清,不去启动渲染器', async () => {
+    // 一页也没给
+    expect((await run('render_stills', {})).result).toMatchObject({ ok: false, code: 'invalid_args' })
+    expect(String((await run('render_stills', {})).result.retry_hint)).toContain('batch')
+    // 一页与一批同时给
+    expect((await run('render_stills', { src: 'shots/one.html', ts: [1], batch: [{ src: 'shots/one.html', ts: [1] }] })).result.error).toContain('二选一')
+    // 一批里缺 src 或缺时刻
+    expect((await run('render_stills', { batch: [{ ts: [1] }] })).result.error).toContain('缺 src')
+    expect((await run('render_stills', { batch: [{ src: 'shots/one.html' }] })).result.error).toContain('至少给一个时刻')
+    // 一批里页面不存在:整批不启动
+    expect((await run('render_stills', { batch: [{ src: 'shots/none.html', ts: [1] }] })).result.error).toContain('页面不存在')
+    // 超过上限:分几批
+    const many = Array.from({ length: MAX_BATCH_STILLS + 1 }, (_, index) => ({ src: `shots/s${index + 1}.html`, ts: [1] }))
+    const over = await run('render_stills', { batch: many })
+    expect(over.result).toMatchObject({ ok: false, code: 'invalid_args' })
+    expect(String(over.result.error)).toContain(`一次最多出 ${MAX_BATCH_STILLS} 页`)
+  })
 })
 
 describe('实拍素材检索', () => {
@@ -2460,6 +2544,50 @@ describe.skipIf(!process.env.MOTIONSHOT_NET)('真实出图', () => {
     expect(first.images[0]).toContain('.state/stills/')
     expect((await run('render_stills', { src: 'shots/red.html', ts: [1] })).result.cached).toBe(true)
     expect(workspace.images().map((image) => image.ref)).toEqual(expect.arrayContaining([first.result.image, second.result.image]))
+  }, 240_000)
+
+  it('一次出多页:回执按顺序给多张图,第二次整批命中缓存', async () => {
+    const red = PAGE.replace('document.title = String(t)', "document.body.style.background = 'red'")
+    const blue = PAGE.replace('document.title = String(t)', "document.body.style.background = 'blue'")
+    await run('write_file', { file: 'shots/red.html', content: red })
+    await run('write_file', { file: 'shots/blue.html', content: blue })
+    const batch = await run('render_stills', { batch: [{ src: 'shots/red.html', ts: [1] }, { src: 'shots/blue.html', ts: [1] }] })
+    expect(batch.result.ok, JSON.stringify(batch.result)).toBe(true)
+    const images = batch.result.images as Array<{ src: string; shot: string; image: string; cached: boolean }>
+    expect(images.map((item) => [item.src, item.shot, item.cached])).toEqual([
+      ['shots/red.html', 'red', false],
+      ['shots/blue.html', 'blue', false],
+    ])
+    expect(images[0]!.image).not.toBe(images[1]!.image)
+    expect(batch.images).toHaveLength(2)
+    // 两页的图不互相覆盖
+    expect(readFileSync(workspace.path(images[0]!.image)).equals(readFileSync(workspace.path(images[1]!.image)))).toBe(false)
+    // 第二次整批命中缓存
+    const again = await run('render_stills', { batch: [{ src: 'shots/red.html', ts: [1] }, { src: 'shots/blue.html', ts: [1] }] })
+    expect((again.result.images as Array<{ cached: boolean }>).map((item) => item.cached)).toEqual([true, true])
+  }, 240_000)
+
+  it('引擎范例页单独能渲:装上引擎脚本后出图', async () => {
+    const base = mkdtempSync(join(tmpdir(), 'motionshot-agent-engine-render-'))
+    try {
+      const filmDir = join(base, 'film')
+      mkdirSync(filmDir, { recursive: true })
+      const { workspace: ws } = filmOf(filmDir)
+      ws.ensureFilm()
+      const call = (name: string, args: unknown = {}): ReturnType<typeof executeTool> =>
+        executeTool(name, args, { workspace: ws, capabilities, references: { lemoLib: null, filmDir } })
+      await call('write_file', { file: 'common.js', content: 'window.PALETTE = { ink: "#111" };\n' })
+      const saved = await call('save_engine', { name: 'demo-kit', summary: '最小引擎' })
+      expect(saved.result.ok, JSON.stringify(saved.result)).toBe(true)
+      // 新片子带上工作区素材:这里直接把引擎目录搬进片子,等同于工作区素材的硬链接
+      mkdirSync(join(filmDir, 'assets/engine'), { recursive: true })
+      cpSync(join(base, 'assets/engine/demo-kit'), join(filmDir, 'assets/engine/demo-kit'), { recursive: true })
+      const still = await call('render_stills', { src: 'assets/engine/demo-kit/example.html', ts: [1] })
+      expect(still.result.ok, JSON.stringify(still.result)).toBe(true)
+      expect(still.images).toHaveLength(1)
+    } finally {
+      rmSync(base, { recursive: true, force: true })
+    }
   }, 240_000)
 
   it('长片的两个门禁都批准后整片渲染放行(命中缓存,不真的渲)', async () => {
@@ -2918,5 +3046,143 @@ window.film = { duration: 4, ready: Promise.resolve(), frame(t) {
     expect((await run('write_file', { file: 'shots/good.html', content: PAGE })).result.frameIssues).toBeUndefined()
     // 不是镜头页不报
     expect((await run('write_file', { file: 'treatment.md', content: '画面不要用 Math.random。' })).result.frameIssues).toBeUndefined()
+  })
+})
+
+describe('引擎沉淀', () => {
+  /** 片子放在工作区目录下(save_engine 往上一级写 assets/engine 与 .state/guides) */
+  function filmInWorkspace(): { base: string; filmDir: string; workspace: FilmWorkspace; call: (name: string, args?: unknown) => ReturnType<typeof executeTool> } {
+    const base = mkdtempSync(join(tmpdir(), 'motionshot-agent-engine-'))
+    const filmDir = join(base, 'film')
+    mkdirSync(filmDir, { recursive: true })
+    const { workspace: ws } = filmOf(filmDir)
+    ws.ensureFilm()
+    const call = (name: string, args: unknown = {}): ReturnType<typeof executeTool> =>
+      executeTool(name, args, { workspace: ws, capabilities, references: { lemoLib: null, filmDir } })
+    return { base, filmDir, workspace: ws, call }
+  }
+
+  it('把共享脚本与自写的绘图库收进工作区,写一份做法;同名不覆盖,只收脚本与样式', async () => {
+    const { base, filmDir, call } = filmInWorkspace()
+    try {
+      await call('write_file', { file: 'common.js', content: 'window.PALETTE = { ink: "#111" };\n' })
+      await call('write_file', { file: 'assets/draw.js', content: 'window.DRAW = () => {};\n', credit: { source: '自制', license: '项目自有' } })
+      // 工具落的图片素材不是引擎:点名要收它会被拒绝
+      writeFileSync(join(filmDir, 'assets/photo.png'), 'png')
+
+      const saved = await call('save_engine', { name: 'paper-kit', summary: '纸感色板、缓动与绘制原语' })
+      expect(saved.result.ok, JSON.stringify(saved.result)).toBe(true)
+      expect(saved.result.files).toEqual(['assets/draw.js', 'common.js'])
+      expect(existsSync(join(base, 'assets/engine/paper-kit/common.js'))).toBe(true)
+      expect(existsSync(join(base, 'assets/engine/paper-kit/assets/draw.js'))).toBe(true)
+      const guide = join(base, '.state/guides/engine-paper-kit.md')
+      expect(existsSync(guide)).toBe(true)
+      expect(readFileSync(guide, 'utf8')).toContain('纸感色板、缓动与绘制原语')
+      // 自带一个能单独渲的最小范例页:引擎里的脚本与样式都装上,画面是确定性的
+      expect(saved.result.example).toBe('assets/engine/paper-kit/example.html')
+      const example = readFileSync(join(base, 'assets/engine/paper-kit/example.html'), 'utf8')
+      expect(example).toContain('<script src="./common.js"></script>')
+      expect(example).toContain('<script src="./assets/draw.js"></script>')
+      expect(example).toContain('window.film')
+      expect(example).not.toContain('Math.random')
+      expect(readFileSync(guide, 'utf8')).toContain('example.html')
+
+      // 同名引擎不覆盖;名字不合规、文件不在片子里、不是脚本样式都说清原因
+      expect((await call('save_engine', { name: 'paper-kit', summary: 'x' })).result.error).toContain('已经有引擎')
+      expect((await call('save_engine', { name: 'Paper Kit', summary: 'x' })).result.ok).toBe(false)
+      expect((await call('save_engine', { name: 'ok-name', summary: 'x', files: ['../outside.js'] })).result.error).toContain('没有这个文件')
+      expect((await call('save_engine', { name: 'ok-name', summary: 'x', files: ['assets/photo.png'] })).result.error).toContain('只收脚本与样式')
+      // 覆盖要明确同意
+      expect((await call('save_engine', { name: 'paper-kit', summary: '第二版', overwrite: true })).result.ok).toBe(true)
+      expect(readFileSync(guide, 'utf8')).toContain('第二版')
+    } finally {
+      rmSync(base, { recursive: true, force: true })
+    }
+  })
+
+  it('没有可沉淀的画面代码时不假装收成功', async () => {
+    const { base, call } = filmInWorkspace()
+    try {
+      const empty = await call('save_engine', { name: 'nothing', summary: 'x' })
+      expect(empty.result.ok).toBe(false)
+      expect(String(empty.result.error)).toContain('没有可沉淀的画面代码')
+      expect(existsSync(join(base, 'assets/engine/nothing'))).toBe(false)
+    } finally {
+      rmSync(base, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('并行写镜头的委派', () => {
+  it('参数不合规与没有模型时先说清,不启动写手', async () => {
+    expect((await run('write_shots', { shots: [] })).result.error).toContain('至少给一个镜头')
+    expect((await run('write_shots', { shots: [{ id: 's1' }] })).result.error).toContain('title')
+    expect((await run('write_shots', { shots: [{ id: 'Bad Id', title: '一' }] })).result.error).toContain('小写字母')
+    // 没有模型:退回自己一页一页写,而不是报错卡住
+    const noLlm = await executeTool('write_shots', { shots: [{ id: 's1', title: '一' }] }, ctx())
+    expect(noLlm.result.ok).toBe(false)
+    expect(String(noLlm.result.error)).toContain('没有可用的模型')
+  })
+})
+
+describe('本轮改动镜头的审片包', () => {
+  it('只审本轮改动过的镜头:原尺寸帧从改动镜头里抽,提示词点名范围', async () => {
+    await run('write_file', { file: 'shots/one.html', content: PAGE })
+    await run('write_file', { file: 'shots/two.html', content: PAGE })
+    const two = { id: 'shot-two', kind: 'page', src: 'shots/two.html', at: 4, start: 0, end: 4, shot: 'two', overrides: [], extra: {} }
+    await run('put_film', { film: { width: 1280, height: 720, lang: 'zh', css: '', tracks: [{ clips: [{ ...film().tracks[0]!.clips[0]!, end: 4 }, two] }, { id: 'sound', clips: [] }] } })
+    // 新开一轮,只改第二镜
+    openRound()
+    await run('write_file', { file: 'shots/two.html', content: PAGE.replace('String(t)', "'改过的'") })
+    const out = 'film.mp4'
+    execFileSync(ffmpegPath(), ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc=size=320x180:rate=10:duration=8', '-pix_fmt', 'yuv420p', join(dir, out)])
+    let seen = ''
+    const llm: LLM = {
+      chat: async (request) => {
+        seen = JSON.stringify(request.messages)
+        return { role: 'assistant', content: '{"verdict":"pass","issues":[],"summary":"可以"}' }
+      },
+    }
+    const result = await executeTool('review_film', { out }, { ...ctx(), llm })
+    expect(result.result.ok, JSON.stringify(result.result)).toBe(true)
+    expect(result.result.changedShots).toEqual(['two'])
+    // 原尺寸帧与运动条都从改动的那一镜取,没改的那一镜不抽
+    expect(result.result.stillShots).toEqual(['two'])
+    expect(seen).toContain('这一轮只审这些镜头')
+    expect(seen).toContain('two')
+    // 没改过的镜头只有联系表:看不清不算片子的毛病
+    expect(seen).toContain('只有联系表的镜头')
+  }, 120_000)
+})
+
+describe('拍点上时间线', () => {
+  it('把缓存的拍点换算到成片时间轴:按片段起点、素材起点与速度;没量过或量不出稳定节拍的不给', () => {
+    const doc: FilmDoc = {
+      width: 1280,
+      height: 720,
+      lang: 'zh',
+      css: '',
+      tracks: [
+        { clips: [] },
+        { id: 'sound', clips: [{ id: 'music', kind: 'audio', src: 'assets/music.m4a', at: 10, start: 2, end: 12, speed: 2, overrides: [], extra: {} }] },
+      ],
+    }
+    // 没量过:不给刻度
+    expect(beatsOnTimeline(workspace, doc)).toBeNull()
+    workspace.writeJson('beats.json', {
+      items: { k: { bpm: 120, beats: [2, 2.5, 3, 20], confidence: 0.8, usable: true, note: '量到 120 BPM', src: 'assets/music.m4a', at: '2026-12-16T00:00:00.000Z' } },
+    })
+    const hit = beatsOnTimeline(workspace, doc)
+    // 成片时间 = 10 + (拍点 - 2) / 2;落在片段之外的那一拍(20 秒)不算
+    expect(hit?.at).toEqual([10, 10.25, 10.5])
+    expect(hit?.bpm).toBe(120)
+    // 量不出稳定节拍(铺底音、散板):不给刻度,免得拿假拍点误导切点
+    workspace.writeJson('beats.json', {
+      items: { k: { bpm: 0, beats: [], confidence: 0.1, usable: false, note: '没有稳定节拍', src: 'assets/music.m4a', at: '2026-12-16T00:00:00.000Z' } },
+    })
+    expect(beatsOnTimeline(workspace, doc)).toBeNull()
+    // 剪辑单里没有配乐、没有剪辑单:都不给
+    expect(beatsOnTimeline(workspace, { ...doc, tracks: [{ clips: [] }] })).toBeNull()
+    expect(beatsOnTimeline(workspace, null)).toBeNull()
   })
 })

@@ -1,0 +1,933 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<style>
+  html, body { margin: 0; height: 100%; background: #24180f; overflow: hidden; }
+  canvas { display: block; width: 100%; height: 100%; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+const LEAF = { x: 600, y: 86, w: 1140, h: 860 }
+const FLAME = { x: 1468, y: 468 }
+const CANDLE = { x: 1468, y: 760 }
+const BLANK = { x: 64, y: 608, w: 470, h: 310 }
+
+const canvas = document.getElementById('c')
+const ctx = canvas.getContext('2d')
+
+function clamp(v, a, b) { return Math.max(a, Math.min(b, v)) }
+function lerp(a, b, u) { return a + (b - a) * u }
+function ease(u) { return u < 0.5 ? 2 * u * u : 1 - Math.pow(-2 * u + 2, 2) / 2 }
+function smooth(u) { return u * u * (3 - 2 * u) }
+
+function begin() {
+  const w = window.innerWidth
+  const h = window.innerHeight
+  if (canvas.width !== w || canvas.height !== h) {
+    canvas.width = w
+    canvas.height = h
+  }
+  ctx.setTransform(w / 1920, 0, 0, h / 1080, 0, 0)
+}
+
+const fox = []
+function mulberry32(a) {
+  return function () {
+    a |= 0
+    a = (a + 0x6d2b79f5) | 0
+    let x = Math.imul(a ^ (a >>> 15), 1 | a)
+    x = (x + Math.imul(x ^ (x >>> 7), 61 | x)) ^ x
+    return ((x ^ (x >>> 14)) >>> 0) / 4294967296
+  }
+}
+const rnd = mulberry32(19)
+for (let i = 0; i < 18; i++) {
+  fox.push({ x: rnd(), y: rnd(), r: 18 + rnd() * 46, a: 0.03 + rnd() * 0.05 })
+}
+const weave = document.createElement('canvas')
+weave.width = 80
+weave.height = 80
+const wtx = weave.getContext('2d')
+wtx.fillStyle = '#efe6d4'
+wtx.fillRect(0, 0, 80, 80)
+for (let y = 0; y < 80; y += 3) {
+  wtx.fillStyle = y % 6 === 0 ? 'rgba(120,90,50,0.045)' : 'rgba(255,250,240,0.04)'
+  wtx.fillRect(0, y, 80, 1)
+}
+for (let x = 0; x < 80; x += 4) {
+  wtx.fillStyle = 'rgba(90,60,30,0.025)'
+  wtx.fillRect(x, 0, 1, 80)
+}
+
+function sample(keys, t) {
+  let i = 0
+  while (i < keys.length - 2 && t >= keys[i + 1][0]) i++
+  const a = keys[i]
+  const b = keys[Math.min(i + 1, keys.length - 1)]
+  const u = ease(clamp((t - a[0]) / Math.max(0.001, b[0] - a[0]), 0, 1))
+  return {
+    x: lerp(a[1], b[1], u),
+    y: lerp(a[2], b[2], u),
+    style: a[3],
+    sc: lerp(a[4], b[4], u),
+    mode: a[5],
+  }
+}
+
+const DESK = [
+  [0.15, 280, 420, 'ink', 1.85, 'fly'],
+  [1.4, 620, 560, 'ink', 1.8, 'fly'],
+  [2.6, 980, 640, 'ink', 1.7, 'fly'],
+  [3.5, 1240, 700, 'ink', 1.6, 'fly'],
+  [4.3, 1460, 790, 'ink', 1.45, 'perch'],
+  [5.6, 1452, 784, 'ink', 1.45, 'perch'],
+]
+const PUPPET = [
+  [6.45, 430, 620, 'leather', 0.7, 'leather'],
+  [7.35, 690, 400, 'leather', 0.74, 'leather'],
+  [8.55, 560, 470, 'leather', 0.72, 'leather'],
+  [9.7, 860, 360, 'leather', 0.8, 'leather'],
+  [10.85, 640, 520, 'leather', 0.74, 'leather'],
+  [12.05, 980, 430, 'leather', 0.86, 'leather'],
+]
+const BURN = [
+  [13.05, 620, 760, 'ink', 1.25, 'fly'],
+  [14.6, 900, 700, 'ink', 1.2, 'fly'],
+  [16.05, 1096, 650, 'ink', 1.15, 'char'],
+  [16.7, 860, 780, 'ink', 1.2, 'fly'],
+  [17.55, 1040, 680, 'ink', 1.25, 'fly'],
+]
+
+function loc(t) {
+  if (t < 6.35) return sample(DESK, t)
+  if (t < 12.95) return sample(PUPPET, t)
+  if (t < 18.2) return sample(BURN, t)
+  return { x: 270, y: 748, style: 'dust', sc: 0.96, mode: 'perch' }
+}
+
+function heading(t) {
+  const a = loc(Math.max(0, t))
+  const b = loc(t + 0.05)
+  const dx = b.x - a.x
+  const dy = b.y - a.y
+  if (dx * dx + dy * dy < 4) return a.mode === 'perch' ? -0.6 : -0.2
+  return Math.atan2(dy, dx)
+}
+
+function flapOf(t, mode) {
+  if (mode === 'perch') return Math.sin(t * 4.2) * 0.18
+  if (mode === 'leather') return Math.sin(t * 10) * 0.8
+  if (mode === 'char') return Math.sin(t * 20) * 0.55
+  return Math.sin(t * 24) * 0.92
+}
+
+function charOf(t) {
+  if (t < 16.05) return 0
+  if (t < 16.7) return smooth(clamp((t - 16.05) / 0.45, 0, 1)) * 0.85
+  return 0.85
+}
+
+function wipeAt(t) {
+  const spans = [5.85, 12.45, 17.65]
+  for (const t0 of spans) {
+    const u = (t - t0) / 0.5
+    if (u >= 0 && u <= 1) return { u, cover: u < 0.5 ? u * 2 : (1 - u) * 2, style: t0 < 8 ? 'ink' : t0 < 15 ? 'leather' : 'ink' }
+  }
+  return null
+}
+
+function wingPoints(side, spread) {
+  const s = side
+  const k = 0.18 + spread * 0.82
+  return [
+    [18, 10 * s],
+    [36, 34 * s * k],
+    [48, 22 * s * k],
+    [62, 58 * s * k],
+    [78, 30 * s * k],
+    [96, 72 * s * k],
+    [118, 36 * s * k],
+    [136, 18 * s * k],
+    [108, 8 * s * k],
+    [70, 6 * s],
+  ]
+}
+
+function hindPoints(side, spread) {
+  const s = side
+  const k = 0.22 + spread * 0.78
+  return [
+    [2, 8 * s],
+    [-8, 28 * s * k],
+    [6, 62 * s * k],
+    [28, 70 * s * k],
+    [46, 40 * s * k],
+    [30, 12 * s * k],
+  ]
+}
+
+function trace(pts) {
+  ctx.beginPath()
+  ctx.moveTo(pts[0][0], pts[0][1])
+  for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1])
+  ctx.closePath()
+}
+
+function fringe(pts, style) {
+  ctx.strokeStyle = style === 'ink' ? 'rgba(20,14,10,0.75)' : style === 'leather' ? '#1a100c' : '#4a3828'
+  ctx.lineWidth = style === 'leather' ? 1.6 : 1
+  for (let i = 1; i < pts.length - 1; i++) {
+    const a = pts[i - 1]
+    const b = pts[i]
+    const mx = (a[0] + b[0]) / 2
+    const my = (a[1] + b[1]) / 2
+    const outward = Math.sign(my) || 1
+    ctx.beginPath()
+    ctx.moveTo(mx, my)
+    ctx.lineTo(mx - 2, my + outward * 8)
+    ctx.stroke()
+  }
+}
+
+function fillWing(style, which) {
+  if (style === 'dust') ctx.fillStyle = which === 'fore' ? 'rgba(214,198,170,0.94)' : 'rgba(176,148,116,0.92)'
+  else if (style === 'ink') ctx.fillStyle = which === 'fore' ? 'rgba(42,36,30,0.38)' : 'rgba(28,24,20,0.48)'
+  else ctx.fillStyle = which === 'fore' ? '#9c2a22' : '#1c6846'
+  ctx.fill()
+  ctx.lineWidth = style === 'leather' ? 3.5 : 1.25
+  ctx.strokeStyle = style === 'dust' ? 'rgba(90,68,46,0.45)' : style === 'ink' ? 'rgba(18,14,12,0.8)' : '#140e0c'
+  ctx.stroke()
+}
+
+function drawMoth(p, t, scMul = 1) {
+  const spreadBase = 1 - Math.abs(flapOf(t, p.mode)) * 0.62
+  const sc = p.sc * scMul
+  ctx.save()
+  ctx.translate(p.x, p.y)
+  ctx.rotate(heading(t))
+  ctx.scale(sc, sc)
+  if (p.style === 'dust' && sc < 2.4) {
+    ctx.fillStyle = 'rgba(30,16,8,0.25)'
+    ctx.beginPath()
+    ctx.ellipse(16, 26, 90, 22, 0, 0, Math.PI * 2)
+    ctx.fill()
+  }
+  for (const side of [-1, 1]) {
+    const hind = hindPoints(side, spreadBase)
+    trace(hind)
+    fillWing(p.style, 'hind')
+    fringe(hind, p.style)
+    const fore = wingPoints(side, spreadBase)
+    trace(fore)
+    fillWing(p.style, 'fore')
+    ctx.save()
+    ctx.clip()
+    ctx.strokeStyle = p.style === 'ink' ? 'rgba(12,10,8,0.8)' : p.style === 'leather' ? 'rgba(20,10,8,0.7)' : 'rgba(70,48,30,0.7)'
+    ctx.lineWidth = 1.1
+    ctx.beginPath()
+    ctx.moveTo(22, 8 * side)
+    ctx.quadraticCurveTo(70, 28 * side * spreadBase, 128, 20 * side * spreadBase)
+    ctx.moveTo(24, 8 * side)
+    ctx.quadraticCurveTo(64, 48 * side * spreadBase, 100, 36 * side * spreadBase)
+    ctx.stroke()
+    if (p.style === 'leather') {
+      ctx.fillStyle = '#e7b15c'
+      ctx.beginPath()
+      ctx.arc(78, 34 * side * spreadBase, 7, 0, Math.PI * 2)
+      ctx.arc(108, 22 * side * spreadBase, 4, 0, Math.PI * 2)
+      ctx.fill()
+    } else {
+      ctx.fillStyle = p.style === 'ink' ? 'rgba(10,8,6,0.8)' : 'rgba(62,36,24,0.72)'
+      ctx.beginPath()
+      ctx.ellipse(86, 32 * side * spreadBase, 8, 6, 0.3, 0, Math.PI * 2)
+      ctx.fill()
+      ctx.strokeStyle = p.style === 'ink' ? 'rgba(20,16,12,0.9)' : 'rgba(245,236,220,0.8)'
+      ctx.lineWidth = 1.2
+      ctx.beginPath()
+      ctx.arc(86, 32 * side * spreadBase, 3.2, 0, Math.PI * 2)
+      ctx.stroke()
+    }
+    if (side === 1 && charOf(t) > 0) {
+      ctx.fillStyle = `rgba(42,24,16,${0.4 + charOf(t) * 0.55})`
+      ctx.beginPath()
+      ctx.ellipse(124, 24 * spreadBase, 16, 12, 0.5, 0, Math.PI * 2)
+      ctx.fill()
+    }
+    ctx.restore()
+    fringe(fore, p.style)
+  }
+  ctx.fillStyle = p.style === 'dust' ? '#6a503c' : p.style === 'ink' ? '#14110e' : '#120e0c'
+  ctx.beginPath()
+  ctx.ellipse(34, 0, 13, 15, 0, 0, Math.PI * 2)
+  ctx.fill()
+  ctx.beginPath()
+  ctx.ellipse(8, 0, 22, 9, 0, 0, Math.PI * 2)
+  ctx.fill()
+  if (p.style === 'dust') {
+    ctx.strokeStyle = 'rgba(90,64,44,0.45)'
+    ctx.lineWidth = 2
+    for (const yy of [-6, 0, 6]) {
+      ctx.beginPath()
+      ctx.moveTo(24, yy)
+      ctx.lineTo(40, yy * 1.4)
+      ctx.stroke()
+    }
+  }
+  ctx.strokeStyle = p.style === 'ink' ? '#16120e' : '#3a2a1e'
+  ctx.lineWidth = 1.4
+  for (const side of [-1, 1]) {
+    ctx.beginPath()
+    ctx.moveTo(42, side * 3)
+    ctx.quadraticCurveTo(78, side * 22, 112, side * 8)
+    ctx.stroke()
+    for (let i = 0; i < 7; i++) {
+      const u = i / 6
+      const x = 48 + u * 58
+      const y = side * (6 + Math.sin(u * Math.PI) * 16)
+      ctx.beginPath()
+      ctx.moveTo(x, y)
+      ctx.lineTo(x + 8, y + side * 7)
+      ctx.stroke()
+    }
+  }
+  ctx.fillStyle = p.style === 'ink' ? '#0e0c0a' : '#2a2018'
+  ctx.beginPath()
+  ctx.arc(46, -4, 2.4, 0, Math.PI * 2)
+  ctx.arc(46, 4, 2.4, 0, Math.PI * 2)
+  ctx.fill()
+  ctx.restore()
+}
+
+function drawSplitMoth(t) {
+  const p = loc(t)
+  const edge = LEAF.x
+  const near = p.x > edge - 160 && p.x < edge + 220 && t < 5.8
+  if (!near) {
+    drawMoth(p, t)
+    return
+  }
+  ctx.save()
+  ctx.beginPath()
+  ctx.rect(edge, 0, 1920 - edge, 1080)
+  ctx.clip()
+  drawMoth({ ...p, style: 'ink' }, t)
+  ctx.restore()
+  ctx.save()
+  ctx.beginPath()
+  ctx.rect(0, 0, edge, 1080)
+  ctx.clip()
+  drawMoth({ ...p, style: 'dust' }, t)
+  ctx.restore()
+}
+
+function drawWood() {
+  const boards = ['#3b291c', '#4a3423', '#342114', '#43301f', '#3a2618']
+  for (let i = 0; i < 6; i++) {
+    ctx.fillStyle = boards[i % boards.length]
+    ctx.fillRect(0, i * 190 - 20, 1920, 196)
+    ctx.fillStyle = 'rgba(16,8,4,0.35)'
+    ctx.fillRect(0, i * 190 + 168, 1920, 4)
+  }
+  for (let i = 0; i < 46; i++) {
+    const y = (i * 53) % 1120 - 20
+    ctx.strokeStyle = i % 2 === 0 ? 'rgba(92,64,38,0.28)' : 'rgba(28,18,10,0.22)'
+    ctx.lineWidth = i % 5 === 0 ? 2.2 : 1
+    ctx.beginPath()
+    ctx.moveTo(0, y)
+    ctx.bezierCurveTo(480, y + 16, 1100, y - 12, 1920, y + 8)
+    ctx.stroke()
+  }
+  const light = ctx.createRadialGradient(280, 0, 40, 640, 420, 1280)
+  light.addColorStop(0, 'rgba(255,228,196,0.2)')
+  light.addColorStop(0.45, 'rgba(255,210,170,0.05)')
+  light.addColorStop(1, 'rgba(0,0,0,0)')
+  ctx.fillStyle = light
+  ctx.fillRect(0, 0, 1920, 1080)
+  const shade = ctx.createLinearGradient(0, 760, 0, 1080)
+  shade.addColorStop(0, 'rgba(0,0,0,0)')
+  shade.addColorStop(1, 'rgba(20,10,4,0.35)')
+  ctx.fillStyle = shade
+  ctx.fillRect(0, 0, 1920, 1080)
+}
+
+function drawBlank() {
+  ctx.save()
+  ctx.translate(BLANK.x + BLANK.w / 2, BLANK.y + BLANK.h / 2)
+  ctx.rotate(0.045)
+  ctx.fillStyle = 'rgba(40,24,10,0.18)'
+  ctx.fillRect(-BLANK.w / 2 + 10, -BLANK.h / 2 + 12, BLANK.w, BLANK.h)
+  ctx.fillStyle = '#f3ead8'
+  ctx.fillRect(-BLANK.w / 2, -BLANK.h / 2, BLANK.w, BLANK.h)
+  ctx.strokeStyle = 'rgba(120,90,50,0.2)'
+  ctx.strokeRect(-BLANK.w / 2, -BLANK.h / 2, BLANK.w, BLANK.h)
+  ctx.restore()
+}
+
+function drawBrush() {
+  ctx.save()
+  ctx.translate(150, 860)
+  ctx.rotate(-0.7)
+  const wood = ctx.createLinearGradient(0, -8, 0, 8)
+  wood.addColorStop(0, '#8a5a34')
+  wood.addColorStop(0.5, '#5c3218')
+  wood.addColorStop(1, '#3a2010')
+  ctx.fillStyle = wood
+  ctx.fillRect(0, -7, 250, 14)
+  ctx.fillStyle = '#c6a15a'
+  ctx.fillRect(232, -8, 16, 16)
+  ctx.fillStyle = '#1a1410'
+  ctx.beginPath()
+  ctx.moveTo(248, -7)
+  ctx.quadraticCurveTo(300, 0, 278, 8)
+  ctx.lineTo(248, 7)
+  ctx.fill()
+  ctx.restore()
+}
+
+function drawStone() {
+  ctx.save()
+  ctx.translate(430, 930)
+  ctx.fillStyle = '#241c18'
+  ctx.beginPath()
+  ctx.roundRect(-70, -36, 150, 78, 10)
+  ctx.fill()
+  ctx.fillStyle = '#12100e'
+  ctx.beginPath()
+  ctx.ellipse(18, 4, 36, 16, 0, 0, Math.PI * 2)
+  ctx.fill()
+  ctx.fillStyle = 'rgba(210,220,230,0.35)'
+  ctx.beginPath()
+  ctx.ellipse(8, 0, 10, 4, -0.4, 0, Math.PI * 2)
+  ctx.fill()
+  ctx.fillStyle = '#1a120e'
+  ctx.fillRect(-78, -8, 22, 44)
+  ctx.restore()
+}
+
+function dryLine(x0, x1, y) {
+  let x = x0
+  let n = 0
+  while (x < x1 && n < 80) {
+    const w = 10 + ((x * 3) % 18)
+    ctx.globalAlpha = 0.28 + ((x * 5) % 10) / 28
+    ctx.fillStyle = '#241c16'
+    ctx.fillRect(x, y + Math.sin(x * 0.05) * 1.4, w, 2.2)
+    x += w + 5 + ((x * 7) % 8)
+    n++
+  }
+  ctx.globalAlpha = 1
+}
+
+function drawSeal(x, y) {
+  ctx.save()
+  ctx.translate(x, y)
+  ctx.rotate(-0.1)
+  ctx.fillStyle = 'rgba(150,36,28,0.22)'
+  ctx.fillRect(-28, -26, 62, 60)
+  ctx.fillStyle = '#9d261f'
+  ctx.fillRect(-30, -30, 60, 58)
+  ctx.strokeStyle = 'rgba(239,230,212,0.9)'
+  ctx.lineWidth = 2.5
+  ctx.strokeRect(-16, -16, 32, 30)
+  ctx.restore()
+}
+
+function drawCandle(x, y, alive, t) {
+  ctx.fillStyle = '#5c4632'
+  ctx.beginPath()
+  ctx.ellipse(x, y, 34, 12, 0, 0, Math.PI * 2)
+  ctx.fill()
+  ctx.fillStyle = alive ? '#f6f1e6' : '#f3ecdf'
+  ctx.beginPath()
+  ctx.ellipse(x, y - 10, 46, 16, 0, 0, Math.PI * 2)
+  ctx.fill()
+  ctx.fillStyle = 'rgba(210,190,160,0.7)'
+  ctx.beginPath()
+  ctx.ellipse(x - 8, y - 14, 18, 6, -0.4, 0, Math.PI * 2)
+  ctx.fill()
+  ctx.strokeStyle = '#1c140e'
+  ctx.lineWidth = 1.6
+  ctx.beginPath()
+  ctx.moveTo(x + 6, y - 16)
+  ctx.lineTo(x + 4, y - 36)
+  ctx.stroke()
+  const flick = alive ? Math.sin(t * 16) * 8 + Math.sin(t * 27) * 3 : 0
+  const tipY = y - 92 + (alive ? flick * 0.25 : 0)
+  const baseY = y - 34
+  ctx.beginPath()
+  ctx.moveTo(x + 4, tipY)
+  ctx.bezierCurveTo(x + 26 + flick * 0.25, y - 70, x + 18, baseY + 4, x + 4, baseY)
+  ctx.bezierCurveTo(x - 10, baseY + 2, x - 16 - flick * 0.2, y - 74, x + 4, tipY)
+  if (alive) {
+    const glow = ctx.createRadialGradient(x, y - 70, 6, x, y - 64, 180)
+    glow.addColorStop(0, 'rgba(255,160,60,0.5)')
+    glow.addColorStop(1, 'rgba(255,100,30,0)')
+    ctx.fillStyle = glow
+    ctx.fillRect(x - 200, y - 240, 400, 280)
+  }
+  const g = ctx.createLinearGradient(x, tipY, x, baseY)
+  if (alive) {
+    g.addColorStop(0, '#fff6dc')
+    g.addColorStop(0.4, '#ffb15a')
+    g.addColorStop(1, '#e23c16')
+  } else {
+    g.addColorStop(0, '#f0d2a4')
+    g.addColorStop(0.55, '#c85a34')
+    g.addColorStop(1, '#8e3224')
+  }
+  ctx.fillStyle = g
+  ctx.fill()
+  if (!alive) {
+    ctx.strokeStyle = 'rgba(80,36,24,0.65)'
+    ctx.lineWidth = 1.3
+    ctx.stroke()
+  }
+}
+
+function drawRock() {
+  ctx.fillStyle = 'rgba(32,26,22,0.7)'
+  ctx.beginPath()
+  ctx.moveTo(790, 804)
+  ctx.bezierCurveTo(810, 742, 870, 736, 908, 766)
+  ctx.bezierCurveTo(948, 750, 990, 792, 944, 822)
+  ctx.bezierCurveTo(900, 838, 830, 834, 790, 804)
+  ctx.fill()
+}
+
+function drawLeaf(t, alive) {
+  ctx.save()
+  ctx.fillStyle = 'rgba(30,16,8,0.28)'
+  ctx.fillRect(LEAF.x + 16, LEAF.y + 18, LEAF.w, LEAF.h)
+  ctx.fillStyle = '#efe6d4'
+  ctx.fillRect(LEAF.x, LEAF.y, LEAF.w, LEAF.h)
+  const pattern = ctx.createPattern(weave, 'repeat')
+  if (pattern) {
+    ctx.fillStyle = pattern
+    ctx.fillRect(LEAF.x, LEAF.y, LEAF.w, LEAF.h)
+  }
+  for (const spot of fox) {
+    const edge = Math.min(spot.x, spot.y, 1 - spot.x, 1 - spot.y)
+    if (edge > 0.16) continue
+    ctx.fillStyle = `rgba(120,80,40,${spot.a})`
+    ctx.beginPath()
+    ctx.ellipse(LEAF.x + spot.x * LEAF.w, LEAF.y + spot.y * LEAF.h, spot.r * 0.7, spot.r * 0.45, 0, 0, Math.PI * 2)
+    ctx.fill()
+  }
+  ctx.strokeStyle = 'rgba(120,86,48,0.28)'
+  ctx.lineWidth = 1.5
+  ctx.strokeRect(LEAF.x + 28, LEAF.y + 26, LEAF.w - 56, LEAF.h - 52)
+  drawRock()
+  dryLine(LEAF.x + 180, LEAF.x + LEAF.w - 80, CANDLE.y + 8)
+  drawCandle(CANDLE.x, CANDLE.y, alive, t)
+  drawSeal(LEAF.x + 120, LEAF.y + LEAF.h - 110)
+  ctx.restore()
+}
+
+function punch(x, y, r) {
+  ctx.beginPath()
+  ctx.arc(x, y, r, 0, Math.PI * 2)
+  ctx.fill()
+}
+
+function drawDan(t) {
+  const arm = Math.sin(t * 1.1) * 0.12
+  ctx.save()
+  ctx.translate(1120, 820)
+  ctx.scale(2.15, 2.15)
+  ctx.fillStyle = '#8a1c16'
+  ctx.strokeStyle = '#1a0e0c'
+  ctx.lineWidth = 8
+  ctx.lineJoin = 'round'
+  ctx.beginPath()
+  ctx.moveTo(-40, -150)
+  ctx.bezierCurveTo(-210, -40, -230, 120, -120, 250)
+  ctx.lineTo(90, 250)
+  ctx.bezierCurveTo(150, 80, 110, -60, 50, -150)
+  ctx.closePath()
+  ctx.fill()
+  ctx.stroke()
+  ctx.fillStyle = '#e6ac4a'
+  for (let row = 0; row < 4; row++) {
+    for (let col = 0; col < 4; col++) {
+      const px = -70 + col * 42
+      const py = -40 + row * 62
+      ctx.beginPath()
+      ctx.arc(px, py, 5, 0, Math.PI * 2)
+      ctx.moveTo(px - 9, py)
+      ctx.arc(px, py, 9, Math.PI, 0)
+      ctx.fill()
+    }
+  }
+  ctx.fillStyle = '#f3d2b0'
+  ctx.strokeStyle = '#1a0e0c'
+  ctx.lineWidth = 6
+  ctx.beginPath()
+  ctx.moveTo(30, -300)
+  ctx.bezierCurveTo(-10, -280, -20, -250, -8, -230)
+  ctx.bezierCurveTo(8, -214, -20, -208, -78, -196)
+  ctx.bezierCurveTo(-36, -176, -8, -168, 4, -156)
+  ctx.quadraticCurveTo(18, -142, 36, -156)
+  ctx.quadraticCurveTo(58, -148, 48, -190)
+  ctx.bezierCurveTo(70, -230, 64, -290, 30, -310)
+  ctx.closePath()
+  ctx.fill()
+  ctx.stroke()
+  ctx.strokeStyle = '#1a0e0c'
+  ctx.lineWidth = 3.5
+  ctx.beginPath()
+  ctx.moveTo(-28, -228)
+  ctx.quadraticCurveTo(8, -246, 24, -224)
+  ctx.stroke()
+  ctx.fillStyle = '#1a0e0c'
+  ctx.beginPath()
+  ctx.moveTo(-8, -318)
+  ctx.bezierCurveTo(70, -340, 96, -250, 40, -230)
+  ctx.bezierCurveTo(20, -270, 8, -300, -8, -318)
+  ctx.fill()
+  ctx.strokeStyle = 'rgba(30,16,10,0.55)'
+  ctx.lineWidth = 4
+  ctx.beginPath()
+  ctx.moveTo(20, -300)
+  ctx.lineTo(36, -520)
+  ctx.stroke()
+  ctx.save()
+  ctx.translate(-36, -120)
+  ctx.rotate(-0.85 + arm)
+  ctx.strokeStyle = '#1a0e0c'
+  ctx.lineWidth = 10
+  ctx.beginPath()
+  ctx.moveTo(0, 0)
+  ctx.lineTo(168, 0)
+  ctx.stroke()
+  ctx.fillStyle = '#f3d2b0'
+  ctx.fillRect(0, -7, 150, 14)
+  ctx.translate(160, 0)
+  ctx.fillStyle = '#f0c56a'
+  ctx.beginPath()
+  ctx.arc(0, 0, 28, 0, Math.PI * 2)
+  ctx.fill()
+  ctx.lineWidth = 5
+  ctx.stroke()
+  ctx.fillStyle = '#e6ac4a'
+  ctx.beginPath()
+  ctx.arc(-6, -2, 6, 0, Math.PI * 2)
+  ctx.fill()
+  ctx.strokeStyle = 'rgba(30,16,10,0.55)'
+  ctx.lineWidth = 4
+  ctx.beginPath()
+  ctx.moveTo(0, -28)
+  ctx.lineTo(20, -250)
+  ctx.stroke()
+  ctx.restore()
+  ctx.restore()
+}
+
+function drawPuppetWorld(t) {
+  ctx.fillStyle = '#e7b15c'
+  ctx.fillRect(0, 0, 1920, 1080)
+  const glow = ctx.createRadialGradient(960, 540, 80, 960, 540, 820)
+  glow.addColorStop(0, 'rgba(255,220,150,0.45)')
+  glow.addColorStop(1, 'rgba(180,90,20,0)')
+  ctx.fillStyle = glow
+  ctx.fillRect(0, 0, 1920, 1080)
+  ctx.fillStyle = '#3a2414'
+  ctx.fillRect(0, 0, 70, 1080)
+  ctx.fillRect(1850, 0, 70, 1080)
+  ctx.fillRect(0, 0, 1920, 64)
+  ctx.fillRect(0, 1016, 1920, 64)
+  drawDan(t)
+  const wipe = wipeAt(t)
+  if (!wipe || wipe.cover < 0.2) drawMoth(loc(t), t)
+}
+
+function drawFlameRoom(t) {
+  ctx.fillStyle = '#140e0c'
+  ctx.fillRect(0, 0, 1920, 1080)
+  ctx.strokeStyle = 'rgba(239,230,212,0.18)'
+  ctx.lineWidth = 12
+  ctx.strokeRect(180, 80, 1560, 920)
+  drawCandle(1180, 860, true, t)
+  const burn = charOf(t)
+  if (burn > 0.2) {
+    const p = loc(t)
+    for (let i = 0; i < 4; i++) {
+      const age = ((t * 0.35) + i * 0.28) % 1.3
+      ctx.fillStyle = `rgba(70,60,54,${(1 - age / 1.3) * 0.18})`
+      ctx.beginPath()
+      ctx.arc(p.x + 40 + Math.sin(age * 5 + i) * 10, p.y - age * 90, 5 + age * 12, 0, Math.PI * 2)
+      ctx.fill()
+    }
+  }
+  const wipe = wipeAt(t)
+  if (!wipe || wipe.cover < 0.2) drawMoth(loc(t), t)
+}
+
+function drawSilkField() {
+  ctx.fillStyle = '#efe6d4'
+  ctx.fillRect(0, 0, 1920, 1080)
+  const pattern = ctx.createPattern(weave, 'repeat')
+  if (pattern) {
+    ctx.fillStyle = pattern
+    ctx.fillRect(0, 0, 1920, 1080)
+  }
+  const wash = ctx.createRadialGradient(1500, 620, 40, 1400, 640, 900)
+  wash.addColorStop(0, 'rgba(255,248,236,0.35)')
+  wash.addColorStop(1, 'rgba(90,60,30,0.05)')
+  ctx.fillStyle = wash
+  ctx.fillRect(0, 0, 1920, 1080)
+  for (const spot of fox) {
+    const edge = Math.min(spot.x, spot.y, 1 - spot.x, 1 - spot.y)
+    if (edge > 0.12) continue
+    ctx.fillStyle = `rgba(140,100,60,${spot.a})`
+    ctx.beginPath()
+    ctx.ellipse(spot.x * 1920, spot.y * 1080, spot.r, spot.r * 0.55, 0, 0, Math.PI * 2)
+    ctx.fill()
+  }
+}
+
+function drawDesk(t, returned) {
+  drawSilkField()
+  dryLine(180, 1680, 860)
+  drawRock()
+  drawCandle(1500, 900, false, t)
+  drawSeal(220, 860)
+  const wipe = wipeAt(t)
+  if (returned) drawMoth({ ...loc(t), x: 1180, y: 760, sc: 1.7 }, t)
+  else if (!wipe || wipe.cover < 0.2) drawMoth(loc(t), t)
+}
+
+function drawWipe(t) {
+  const wipe = wipeAt(t)
+  if (!wipe || wipe.cover < 0.04) return
+  const sc = 1 + wipe.cover * 7.5
+  const p = { x: 960, y: 540, style: wipe.style, sc: 1, mode: 'fly' }
+  ctx.save()
+  ctx.globalAlpha = clamp(wipe.cover * 1.4, 0, 1)
+  drawMoth(p, t, sc)
+  ctx.restore()
+  if (wipe.cover > 0.82) {
+    ctx.fillStyle = wipe.style === 'leather' ? '#9c2a22' : 'rgba(42,36,30,0.55)'
+    ctx.globalAlpha = (wipe.cover - 0.82) / 0.18
+    ctx.fillRect(0, 0, 1920, 1080)
+    ctx.globalAlpha = 1
+  }
+}
+
+function brush(x0, y0, x1, y1, w0, w1, color) {
+  const dx = x1 - x0
+  const dy = y1 - y0
+  const len = Math.hypot(dx, dy) || 1
+  const nx = -dy / len
+  const ny = dx / len
+  ctx.fillStyle = color
+  ctx.beginPath()
+  ctx.moveTo(x0 + nx * w0, y0 + ny * w0)
+  ctx.lineTo(x1 + nx * w1, y1 + ny * w1)
+  ctx.lineTo(x1 - nx * w1, y1 - ny * w1)
+  ctx.lineTo(x0 - nx * w0, y0 - ny * w0)
+  ctx.closePath()
+  ctx.fill()
+}
+
+function wingPath(s) {
+  ctx.beginPath()
+  ctx.moveTo(10, s * 6)
+  ctx.bezierCurveTo(46, s * 14, 78, s * 58, 28, s * 112)
+  ctx.bezierCurveTo(6, s * 124, -18, s * 108, -22, s * 74)
+  ctx.bezierCurveTo(-16, s * 42, -4, s * 18, 8, s * 8)
+  ctx.closePath()
+}
+
+function hindPath(s) {
+  ctx.beginPath()
+  ctx.moveTo(-2, s * 5)
+  ctx.bezierCurveTo(-6, s * 28, -34, s * 52, -6, s * 64)
+  ctx.bezierCurveTo(10, s * 52, 12, s * 26, 2, s * 7)
+  ctx.closePath()
+}
+
+function inkMoth(vein, wash, hole) {
+  for (const s of [-1, 1]) {
+    hindPath(s)
+    ctx.fillStyle = wash
+    ctx.fill()
+    wingPath(s)
+    ctx.fill()
+    ctx.strokeStyle = vein
+    ctx.globalAlpha *= 0.55
+    ctx.lineWidth = 0.8
+    ctx.stroke()
+    ctx.globalAlpha /= 0.55
+    brush(8, s * 8, 22, s * 108, 1.15, 0.25, vein)
+    brush(6, s * 6, 46, s * 78, 0.9, 0.2, vein)
+    brush(4, s * 5, -8, s * 58, 0.7, 0.18, vein)
+    ctx.fillStyle = vein
+    ctx.beginPath()
+    ctx.arc(16, s * 72, 4.2, 0, Math.PI * 2)
+    ctx.fill()
+    ctx.fillStyle = hole
+    ctx.beginPath()
+    ctx.arc(16, s * 72, 1.7, 0, Math.PI * 2)
+    ctx.fill()
+  }
+  ctx.fillStyle = vein
+  ctx.beginPath()
+  ctx.ellipse(30, 0, 8, 7, 0, 0, Math.PI * 2)
+  ctx.fill()
+  ctx.fillStyle = wash
+  for (let i = 0; i < 4; i++) {
+    ctx.beginPath()
+    ctx.ellipse(12 - i * 11, 0, 7.2 - i * 0.7, 4.4 - i * 0.35, 0, 0, Math.PI * 2)
+    ctx.fill()
+  }
+  ctx.strokeStyle = vein
+  ctx.lineWidth = 0.9
+  ctx.lineCap = 'round'
+  for (const s of [-1, 1]) {
+    ctx.beginPath()
+    ctx.moveTo(34, s * 2)
+    ctx.quadraticCurveTo(58, s * 9, 78, s * 1.5)
+    ctx.stroke()
+    ctx.beginPath()
+    ctx.arc(79, s * 1.5, 1.35, 0, Math.PI * 2)
+    ctx.fillStyle = vein
+    ctx.fill()
+  }
+}
+
+function drawTable() {
+  const ground = ctx.createRadialGradient(680, 300, 40, 960, 620, 1180)
+  ground.addColorStop(0, '#3a342c')
+  ground.addColorStop(0.38, '#1c1916')
+  ground.addColorStop(1, '#0b0a09')
+  ctx.fillStyle = ground
+  ctx.fillRect(0, 0, 1920, 1080)
+  ctx.save()
+  ctx.strokeStyle = '#a09080'
+  ctx.lineWidth = 1
+  for (let i = 0; i < 42; i++) {
+    const y = (i * 53 + (i % 4) * 11) % 1120
+    const x0 = (i * 137) % 520
+    ctx.globalAlpha = 0.035 + (i % 5) * 0.018
+    ctx.beginPath()
+    ctx.moveTo(x0, y)
+    ctx.bezierCurveTo(x0 + 380, y + (i % 3) - 1, x0 + 900, y - 2, Math.min(1920, x0 + 1500), y + 1)
+    ctx.stroke()
+  }
+  ctx.restore()
+  const sheen = ctx.createLinearGradient(0, 0, 900, 700)
+  sheen.addColorStop(0, 'rgba(255,236,214,0.16)')
+  sheen.addColorStop(0.4, 'rgba(255,228,200,0.04)')
+  sheen.addColorStop(1, 'rgba(0,0,0,0)')
+  ctx.fillStyle = sheen
+  ctx.fillRect(0, 0, 1920, 1080)
+}
+
+function drawPlate(t) {
+  drawTable()
+  ctx.save()
+  ctx.translate(880, 540)
+  ctx.scale(1.06, 0.76)
+  const shade = ctx.createRadialGradient(24, 36, 460, 28, 48, 820)
+  shade.addColorStop(0, 'rgba(0,0,0,0)')
+  shade.addColorStop(0.72, 'rgba(0,0,0,0.28)')
+  shade.addColorStop(1, 'rgba(0,0,0,0)')
+  ctx.fillStyle = shade
+  ctx.beginPath()
+  ctx.arc(24, 42, 820, 0, Math.PI * 2)
+  ctx.fill()
+  ctx.fillStyle = '#c9bfb2'
+  ctx.beginPath()
+  ctx.arc(0, 0, 748, 0, Math.PI * 2)
+  ctx.fill()
+  const glaze = ctx.createRadialGradient(-200, -240, 30, 40, 20, 760)
+  glaze.addColorStop(0, '#f7f4ee')
+  glaze.addColorStop(0.62, '#f3efe6')
+  glaze.addColorStop(1, '#e7dccc')
+  ctx.fillStyle = glaze
+  ctx.beginPath()
+  ctx.arc(0, 0, 732, 0, Math.PI * 2)
+  ctx.fill()
+  ctx.strokeStyle = '#1e4d84'
+  ctx.lineWidth = 1.35
+  ctx.beginPath()
+  ctx.arc(0, 0, 702, 0, Math.PI * 2)
+  ctx.stroke()
+  ctx.lineWidth = 1.05
+  ctx.beginPath()
+  ctx.arc(0, 0, 548, 0, Math.PI * 2)
+  ctx.stroke()
+  ctx.strokeStyle = '#1a467c'
+  ctx.lineWidth = 1.25
+  for (const radius of [648, 612]) {
+    for (let i = 0; i < 48; i++) {
+      ctx.save()
+      ctx.rotate((i / 48) * Math.PI * 2 + (radius === 612 ? 0.06 : 0))
+      ctx.translate(radius, 0)
+      ctx.rotate(Math.PI / 2)
+      ctx.beginPath()
+      ctx.arc(0, 0, radius === 648 ? 13 : 9, 0.35, Math.PI - 0.35)
+      ctx.stroke()
+      ctx.restore()
+    }
+  }
+  ctx.save()
+  ctx.beginPath()
+  ctx.arc(0, 0, 734, 0, Math.PI * 2)
+  ctx.clip()
+  ctx.strokeStyle = 'rgba(255,255,255,0.75)'
+  ctx.lineWidth = 14
+  ctx.beginPath()
+  ctx.arc(-80, -120, 640, -2.4, -1.25)
+  ctx.stroke()
+  ctx.restore()
+  const travel = smooth(clamp((t - 6.4) / 5.6, 0, 1))
+  const beat = t > 5.35 && t < 6.5 ? Math.sin((t - 5.35) * 9) * 0.28 : 0
+  const fade = 1 - smooth(clamp((t - 11.5) / 0.7, 0, 1))
+  if (travel > 0.4) {
+    ctx.save()
+    ctx.globalAlpha = 0.16
+    ctx.scale(2.5, 2.5)
+    ctx.fillStyle = 'rgba(36,104,176,0.85)'
+    wingPath(1)
+    ctx.fill()
+    wingPath(-1)
+    ctx.fill()
+    ctx.restore()
+  }
+  if (fade > 0.02) {
+    ctx.save()
+    ctx.globalAlpha = fade
+    ctx.translate(travel * 620, travel * 10)
+    ctx.scale(2.5, 2.5 * (1 - Math.abs(beat)))
+    inkMoth('#163a66', 'rgba(30,100,176,0.2)', '#f4f0e8')
+    ctx.restore()
+  }
+  ctx.restore()
+  const out = smooth(clamp((t - 11.7) / 0.8, 0, 1))
+  if (out > 0.02) {
+    ctx.save()
+    ctx.globalAlpha = out
+    ctx.translate(1768, 520)
+    ctx.scale(0.95, 0.95)
+    inkMoth('#3c342c', 'rgba(236,230,220,0.82)', '#141210')
+    ctx.restore()
+  }
+}
+
+function frame(t) {
+  begin()
+  drawPlate(t)
+}
+
+window.film = {
+  duration: 16,
+  ready: Promise.resolve(),
+  frame,
+}
+</script>
+</body>
+</html>

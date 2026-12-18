@@ -2,8 +2,11 @@
 // 失败返回 ok:false 加可读 error(校验失败给 issues),由模型自己修,不抛异常。
 // agent 只能"申请"门禁,不能"批准":批准只能来自用户(agent.ts 在用户答复后才写检查点)。
 import { assetTools } from './assets.js'
+import { beatTools } from './beats.js'
 import { checkTools } from './checks.js'
 import { creditTools } from './credits.js'
+import { engineTools } from './engine.js'
+import { shotTools } from './shots.js'
 import { filmTools } from './film.js'
 import { fontTools } from './fonts.js'
 import { libTools } from './libs.js'
@@ -21,9 +24,10 @@ import { voiceTools } from './voice.js'
 import { fail, invalidArgs, validateArgs, type ToolContext, type ToolDefinition, type ToolRun } from './shared.js'
 
 export * from './shared.js'
+export * from './beats.js'
 export { workspaceScopeTools }
 
-const TOOLS: ToolDefinition[] = [...workspaceTools, ...referenceTools, ...videoTools, ...researchTools, ...memoryTools, ...recallTools, ...materialTools, ...assetTools, ...filmTools, ...mixTools, ...checkTools, ...creditTools, ...subtitleTools, ...libTools, ...fontTools, ...partTools, ...voiceTools, createFilmTool, updateFilmTool]
+const TOOLS: ToolDefinition[] = [...workspaceTools, ...referenceTools, ...videoTools, ...researchTools, ...memoryTools, ...recallTools, ...materialTools, ...assetTools, ...filmTools, ...mixTools, ...checkTools, ...beatTools, ...engineTools, ...shotTools, ...creditTools, ...subtitleTools, ...libTools, ...fontTools, ...partTools, ...voiceTools, createFilmTool, updateFilmTool]
 
 // 这里没有"撤销"工具:撤销只属于用户(工作台与命令行),agent 的循环里没有回头路,也就不会拿它绕过门禁。
 

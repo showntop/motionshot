@@ -9,10 +9,11 @@ import { cpus } from 'node:os'
 import { join, relative, resolve, sep } from 'node:path'
 import { ffmpegPath, normalizeLoudness, type LoudnessFix } from '@motionshot/review'
 import { filmDuration, parseFilm, STATE_DIR, type Clip, type FilmDoc } from '@motionshot/protocol'
+import { pageDependencies, voiceSliceDigest, type Dependencies, type Dependency } from './deps.js'
 import { defaultOut, renderFilm, renderSound, type RenderOptions, type RenderResult } from './render.js'
 
-/** 段的算法变了就换键 */
-const SEGMENT_VERSION = 3
+/** 段的算法变了就换键:依赖收敛之后旧键不再代表同一段画面,不能混用 */
+const SEGMENT_VERSION = 4
 /** 缺省帧率:Motionshot 不传 fps 时的渲染帧率,切点对齐到帧 */
 const DEFAULT_FPS = 30
 /** 片长不到这个秒数不切段(短片的分段启动开销大于收益) */
@@ -70,6 +71,8 @@ export function mergeSegments(segments: SegmentRange[], minSeconds: number): Seg
 
 /** 页面可能加载、但不是片段素材的文件:脚本样式与字体图片都算,换图换字体必须重渲这一段 */
 const SOURCE_EXTENSIONS = /\.(js|mjs|css|json|vtt|srt|png|jpe?g|webp|svg|gif|woff2?|ttf|otf)$/
+/** 库与字体:被很多页共享,换版本必须整片重渲,不按引用收敛 */
+const SHARED_LIBRARY = /^assets\/(?:lib|fonts)\//
 
 function walk(folder: string, root: string, out: string[]): string[] {
   let names: string[]
@@ -93,7 +96,7 @@ function digest(path: string): string {
 
 /**
  * 一段的画面缓存键:渲染器版本 + 起止 + 舞台与样式 + 这一段时间里所有画面片段(含手改)及它们素材的内容
- * + 不是片段、但页面可能加载的脚本样式。声音片段不进键:段文件是无声的,声音另混一条(renderSound),
+ * + 这一段的页面真正加载的脚本、样式、图片与字体。声音片段不进键:段文件是无声的,声音另混一条(renderSound),
  * 所以改音量、换音效、调配乐都不必重画画面。别的段变了、文档变了都不影响这一段。
  */
 export function segmentKey(filmDir: string, film: FilmDoc, segment: SegmentRange): string {
@@ -104,6 +107,7 @@ export function segmentKey(filmDir: string, film: FilmDoc, segment: SegmentRange
   const clipFiles = new Set<string>()
   /** 声音片段的文件:它们只影响音轨,而音轨是单独混的,不进画面键 */
   const soundFiles = new Set<string>()
+  const visuals: Clip[] = []
   for (const track of film.tracks) {
     const clips = track.clips.filter((clip) => {
       const span = clipSpan(clip)
@@ -122,14 +126,56 @@ export function segmentKey(filmDir: string, film: FilmDoc, segment: SegmentRange
       hash.update(`${JSON.stringify(clip)}\n`)
       const path = resolve(dir, clip.src)
       clipFiles.add(clip.src)
+      visuals.push(clip)
       if (existsSync(path) && statSync(path).isFile()) hash.update(`${digest(path)}\n`)
     }
   }
-  for (const file of walk(dir, dir, [])) {
-    if (!SOURCE_EXTENSIONS.test(file) || clipFiles.has(file) || soundFiles.has(file)) continue
-    hash.update(`+${file}:${digest(join(dir, file))}\n`)
+  const dependencies = dependencyPlan(dir, visuals)
+  if (dependencies.whole) {
+    // 读不出这一段依赖什么:整目录进键,回到「宁可多渲不可错渲」
+    for (const file of walk(dir, dir, [])) {
+      if (!SOURCE_EXTENSIONS.test(file) || clipFiles.has(file) || soundFiles.has(file)) continue
+      hash.update(`+${file}:${digest(join(dir, file))}\n`)
+    }
+  } else {
+    for (const file of walk(dir, dir, [])) {
+      if (!SHARED_LIBRARY.test(file) || soundFiles.has(file)) continue
+      hash.update(`+${file}:${digest(join(dir, file))}\n`)
+    }
+    for (const entry of dependencies.entries) {
+      if (clipFiles.has(entry.file) || soundFiles.has(entry.file)) continue
+      const path = join(dir, entry.file)
+      const present = existsSync(path) && statSync(path).isFile()
+      const sliced = entry.voiceSlice && present ? voiceSliceDigest(dir, entry.file, entry.voiceSlice) : null
+      // 引用了但还不存在的文件也进键:它出现时这一段必须重渲
+      hash.update(`+${entry.file}:${sliced ?? (present ? digest(path) : 'missing')}\n`)
+    }
   }
   return hash.digest('hex').slice(0, 24)
+}
+
+/** 这一段的页面依赖:各镜的依赖并起来;同一份文件两处口径不一致(切片与整份)就整份进键 */
+function dependencyPlan(dir: string, visuals: Clip[]): Dependencies {
+  const entries = new Map<string, Dependency>()
+  for (const clip of visuals) {
+    const deps = pageDependencies(dir, clip.src, clip.shot ?? clip.id)
+    if (deps.whole) return { entries: [], whole: true }
+    for (const entry of deps.entries) {
+      const seen = entries.get(entry.file)
+      if (!seen) {
+        entries.set(entry.file, entry)
+        continue
+      }
+      const a = seen.voiceSlice
+      const b = entry.voiceSlice
+      if (a && b && a.shotId === b.shotId) {
+        entries.set(entry.file, { file: entry.file, voiceSlice: { shotId: a.shotId, fingerprint: a.fingerprint || b.fingerprint, missing: a.missing || b.missing } })
+        continue
+      }
+      entries.set(entry.file, { file: entry.file })
+    }
+  }
+  return { entries: [...entries.values()].sort((a, b) => a.file.localeCompare(b.file)), whole: false }
 }
 
 const cacheDirOf = (filmDir: string): string => join(filmDir, STATE_DIR, 'cache', 'render')
@@ -206,17 +252,54 @@ export function minSecondsFromEnv(env: NodeJS.ProcessEnv = process.env): number 
   return Number.isFinite(asked) && asked >= 0 ? asked : DEFAULT_MIN_SECONDS
 }
 
+/** 核数只读一次:os.cpus() 在高负载的机器上要读 /proc,一次渲染里问好几遍会白白花掉几百毫秒 */
+let cores: number | null = null
+function coreCount(): number {
+  cores ??= cpus().length
+  return cores
+}
+
 /** 同时渲几段:缺省 2(4 核以上;每段渲染器自己已经开多个浏览器,再多只是互相抢 CPU),每次调用时读环境变量 */
 export function concurrencyFromEnv(env: NodeJS.ProcessEnv = process.env): number {
   const asked = Number(env.MOTIONSHOT_RENDER_CONCURRENCY)
   if (Number.isFinite(asked) && asked >= 1) return Math.floor(asked)
-  return Math.max(1, Math.min(2, Math.floor(cpus().length / 4)))
+  return Math.max(1, Math.min(2, Math.floor(coreCount() / 4)))
 }
 
 /** 段至少多长:更短的段并成一段,省掉每段另起浏览器的开销;缺省不并 */
 export function mergeSecondsFromEnv(env: NodeJS.ProcessEnv = process.env): number {
   const asked = Number(env.MOTIONSHOT_SEGMENT_MERGE_SECONDS)
   return Number.isFinite(asked) && asked > 0 ? asked : 0
+}
+
+export interface RenderTuning {
+  /** 段至少多长,更短的并成一段;0 是不并 */
+  mergeSeconds: number
+  /** 同时渲几段 */
+  concurrency: number
+  /** 渲染器自己开几个浏览器画帧;undefined 是交给渲染器定 */
+  workers?: number
+}
+
+/**
+ * 按片长给一组渲染参数:短片保住「改一镜只重渲一镜」,长片并段并多开浏览器。
+ * 依据是实测(QUALITY-PLAN 第 8 节):每段另起浏览器固定开销十几秒,24 个 10 秒镜头串行 5.7 分钟,
+ * 并段到 60 秒 + 2 段并发降到 3.1 分钟。环境变量写了就按环境变量,调用方显式给的参数更优先。
+ */
+export function tuneRender(seconds: number | null, env: NodeJS.ProcessEnv = process.env): RenderTuning {
+  const cores = coreCount()
+  const total = seconds ?? 0
+  const raw = env.MOTIONSHOT_SEGMENT_MERGE_SECONDS?.trim()
+  const asked = raw === undefined || raw === '' ? Number.NaN : Number(raw)
+  const mergeSeconds = Number.isFinite(asked) && asked >= 0 ? asked : total >= 300 ? 60 : total >= 120 ? 30 : 0
+  const askedWorkers = Number(env.MOTIONSHOT_RENDER_WORKERS)
+  const workers =
+    Number.isFinite(askedWorkers) && askedWorkers >= 1
+      ? Math.floor(askedWorkers)
+      : mergeSeconds > 0 && cores >= 8
+        ? Math.min(8, Math.max(2, Math.floor(cores / 4)))
+        : undefined
+  return { mergeSeconds, concurrency: concurrencyFromEnv(env), ...(workers === undefined ? {} : { workers }) }
 }
 
 /**
@@ -247,7 +330,8 @@ export async function renderFilmSmart(filmDir: string, options: SmartRenderOptio
   } catch (error) {
     return finish(await whole(`读不了剪辑单:${error instanceof Error ? error.message : String(error)}`))
   }
-  const segments = mergeSegments(planSegments(film, options.fps ?? DEFAULT_FPS), options.mergeSeconds ?? mergeSecondsFromEnv())
+  const tuning = tuneRender(filmDuration(film), process.env)
+  const segments = mergeSegments(planSegments(film, options.fps ?? DEFAULT_FPS), options.mergeSeconds ?? tuning.mergeSeconds)
   if (options.range || segments.length === 1 || (filmDuration(film) ?? 0) < (options.minSeconds ?? minSecondsFromEnv())) return finish(await whole())
 
   const cache = cacheDirOf(dir)
@@ -286,7 +370,13 @@ export async function renderFilmSmart(filmDir: string, options: SmartRenderOptio
       let result: RenderResult
       try {
         // 段里只要画面:声音按整片混一次接在最后,改音量/换音效就不必重画这些段
-        result = await renderFilm(dir, { ...options, silent: true, out: relative(dir, file).split(sep).join('/'), range: [Number(start), Number(end)] })
+        result = await renderFilm(dir, {
+          ...options,
+          silent: true,
+          out: relative(dir, file).split(sep).join('/'),
+          range: [Number(start), Number(end)],
+          ...(options.workers === undefined && tuning.workers !== undefined ? { workers: tuning.workers } : {}),
+        })
       } catch (error) {
         // 被中止(或超时)时渲染器可能已经写了一半:半截的缓存段不能留,否则下次会被当成有效段拼接
         rmSync(file, { force: true })
@@ -303,7 +393,7 @@ export async function renderFilmSmart(filmDir: string, options: SmartRenderOptio
       report()
     }
   }
-  const concurrency = Math.max(1, Math.min(plan.length, options.concurrency ?? concurrencyFromEnv()))
+  const concurrency = Math.max(1, Math.min(plan.length, options.concurrency ?? tuning.concurrency))
   report()
   await Promise.all(Array.from({ length: concurrency }, () => worker()))
   if (options.signal?.aborted) throw new Error('这一轮已被中止:没有开渲染')
@@ -364,29 +454,59 @@ export interface PruneSegmentCacheOptions {
   keepDays?: number
   /** 现在的时间(毫秒);缺省 Date.now() */
   now?: number
+  /** 缓存最多占多少字节,超了从最久没用的删起;缺省取环境变量 MOTIONSHOT_SEGMENT_CACHE_MAX_MB,再缺省 2 GB;0 是不限 */
+  maxBytes?: number
+}
+
+/** 分段缓存最多占多少字节:缺省 2 GB */
+const DEFAULT_MAX_BYTES = 2 * 1024 * 1024 * 1024
+
+/** 分段缓存的体积上限,每次调用时读环境变量;0 就是不限 */
+export function maxBytesFromEnv(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = env.MOTIONSHOT_SEGMENT_CACHE_MAX_MB?.trim()
+  const asked = raw ? Number(raw) : Number.NaN
+  return Number.isFinite(asked) && asked >= 0 ? Math.floor(asked) * 1024 * 1024 : DEFAULT_MAX_BYTES
 }
 
 /**
- * 淘汰分段缓存:删掉 mtime 早于 N 天没再用过的分段文件,返回删掉的文件名。
+ * 淘汰分段缓存:删掉 mtime 早于 N 天没再用过的分段文件,再把总体积压到上限以内(从最久没用的删起),返回删掉的文件名。
  * 不看当前剪辑单:换算法版本或临时改了剪辑单留下的旧分段照样能用,回退到旧剪辑单不用全部重渲。
+ * 体积上限是给长片兜底的:实测一支 7 分钟的片子缓存到过 1.4 GB,只按天数淘汰拦不住。
  */
 export function pruneSegmentCache(filmDir: string, options: PruneSegmentCacheOptions = {}): string[] {
   const cache = cacheDirOf(resolve(filmDir))
   if (!existsSync(cache)) return []
   const cutoff = (options.now ?? Date.now()) - (options.keepDays ?? keepDaysFromEnv()) * 86_400_000
   const removed: string[] = []
+  const kept: Array<{ name: string; file: string; used: number; size: number }> = []
   for (const name of readdirSync(cache)) {
     if (!name.endsWith('.mp4')) continue
     const file = join(cache, name)
     let used: number
+    let size: number
     try {
-      used = statSync(file).mtimeMs
+      const stat = statSync(file)
+      used = stat.mtimeMs
+      size = stat.size
     } catch {
       continue // 列出来之后被删掉的
     }
-    if (used >= cutoff) continue
-    rmSync(file, { force: true })
-    removed.push(name)
+    if (used < cutoff) {
+      rmSync(file, { force: true })
+      removed.push(name)
+      continue
+    }
+    kept.push({ name, file, used, size })
+  }
+  const maxBytes = options.maxBytes ?? maxBytesFromEnv()
+  if (maxBytes > 0) {
+    let total = kept.reduce((sum, item) => sum + item.size, 0)
+    for (const item of [...kept].sort((a, b) => a.used - b.used)) {
+      if (total <= maxBytes) break
+      rmSync(item.file, { force: true })
+      removed.push(item.name)
+      total -= item.size
+    }
   }
   return removed
 }

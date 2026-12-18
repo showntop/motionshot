@@ -4,10 +4,12 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { parseFilm, writeFileInProject, writeFilm, type FilmDoc } from '@motionshot/protocol'
 import { probe } from '@motionshot/review'
-import { concurrencyFromEnv, keepDaysFromEnv, mergeSecondsFromEnv, mergeSegments, planSegments, pruneSegmentCache, renderFilmSmart, segmentKey, wavFromMono } from './index.js'
+import { concurrencyFromEnv, keepDaysFromEnv, maxBytesFromEnv, mergeSecondsFromEnv, mergeSegments, planSegments, pruneSegmentCache, renderFilmSmart, segmentKey, tuneRender, wavFromMono } from './index.js'
 
 const clip = (id: string, src: string, at: number, end: number) => ({ id, kind: 'page' as const, src, at, start: 0, end, overrides: [], extra: {} })
 const two = (secondAt = 2): FilmDoc => ({ width: 640, height: 360, lang: 'zh', css: '', tracks: [{ clips: [clip('one', 'shots/one.html', 0, 2), clip('two', 'shots/two.html', secondAt, 2)] }] })
+/** 引用了 timeline.js 的页面:共享脚本变了必须重渲 */
+const page = (body: string) => `<!doctype html><html><head><script src="../timeline.js"></script></head><body>${body}</body></html>`
 
 describe('切点', () => {
   it('太短的段并成一段:每段都要另起浏览器,长片按镜头切开销比画面还贵', () => {
@@ -25,6 +27,18 @@ describe('切点', () => {
     expect(concurrencyFromEnv({})).toBeLessThanOrEqual(2)
     expect(mergeSecondsFromEnv({})).toBe(0)
     expect(mergeSecondsFromEnv({ MOTIONSHOT_SEGMENT_MERGE_SECONDS: '60' })).toBe(60)
+  })
+
+  it('长片按片长自适应:短片不并段,两分钟起并段,五分钟以上并到 60 秒;环境变量写了就按环境变量', () => {
+    expect(tuneRender(60, {}).mergeSeconds).toBe(0)
+    expect(tuneRender(150, {}).mergeSeconds).toBe(30)
+    expect(tuneRender(600, {}).mergeSeconds).toBe(60)
+    expect(tuneRender(null, {}).mergeSeconds).toBe(0)
+    // 显式写 0 也是「不并」,不能被当成没配
+    expect(tuneRender(600, { MOTIONSHOT_SEGMENT_MERGE_SECONDS: '0' }).mergeSeconds).toBe(0)
+    expect(tuneRender(60, { MOTIONSHOT_SEGMENT_MERGE_SECONDS: '45' }).mergeSeconds).toBe(45)
+    expect(tuneRender(600, { MOTIONSHOT_RENDER_WORKERS: '3' }).workers).toBe(3)
+    expect(tuneRender(60, {}).workers).toBeUndefined()
   })
 
   it('干净切点分段;交叉淡化把两镜连成一段', () => {
@@ -68,17 +82,66 @@ describe('分段缓存键', () => {
     const overridden: FilmDoc = two()
     overridden.tracks[0]!.clips[0]!.overrides = [{ fade: [0.3, 0] }]
     expect(segmentKey(dir, overridden, first!)).not.toBe(segmentKey(dir, two(), first!))
-    // 页面会读的时间线变了,每一段都要重渲
-    const before = segmentKey(dir, two(), second!)
+  })
+
+  it('页面加载的东西才进键:引用了的共享脚本与图片换键,没引用的不影响这一段', () => {
+    // late.png 开头并不存在:引用了但缺失的文件也必须进键
+    writeFileInProject(dir, 'shots/one.html', page('<img src="../assets/backdrop.png"><img src="../assets/late.png">'))
+    const [first] = planSegments(two())
+    const key = segmentKey(dir, two(), first!)
+    // 页面引用的图片:换图必须重渲这一段
+    writeFileInProject(dir, 'assets/backdrop.png', 'png v2')
+    expect(segmentKey(dir, two(), first!)).not.toBe(key)
+    // 页面引用的共享脚本:改了要重渲
+    const withScript = segmentKey(dir, two(), first!)
     writeFileInProject(dir, 'timeline.js', 'beat 2')
-    expect(segmentKey(dir, two(), second!)).not.toBe(before)
-    // 不是片段、但页面会加载的图片与字体也要进键:换图换字体不能复用旧段
-    const withAssets = segmentKey(dir, two(), first!)
-    writeFileInProject(dir, 'assets/backdrop.png', 'png')
-    expect(segmentKey(dir, two(), first!)).not.toBe(withAssets)
-    const withFont = segmentKey(dir, two(), first!)
+    expect(segmentKey(dir, two(), first!)).not.toBe(withScript)
+    // 引用了但还不存在的文件:它出现时这一段必须重渲,不能拿旧段去拼
+    const missing = segmentKey(dir, two(), first!)
+    writeFileInProject(dir, 'assets/late.png', 'png')
+    expect(segmentKey(dir, two(), first!)).not.toBe(missing)
+    // 别的镜头才用的图:这一段不用重渲(以前整目录进键,改一张图全片重渲)
+    const scoped = segmentKey(dir, two(), first!)
+    writeFileInProject(dir, 'assets/only-two.png', 'png')
+    expect(segmentKey(dir, two(), first!)).toBe(scoped)
+  })
+
+  it('库与字体永远进键:换版本必须整片重渲,不按引用收敛', () => {
+    const [first] = planSegments(two())
+    const key = segmentKey(dir, two(), first!)
     writeFileInProject(dir, 'assets/lib/katex/fonts/katex-main.woff2', 'font')
-    expect(segmentKey(dir, two(), first!)).not.toBe(withFont)
+    expect(segmentKey(dir, two(), first!)).not.toBe(key)
+  })
+
+  it('旁白锚点表按镜切片:别的镜的词时间变了不重渲这一段,本镜的变了才重渲', () => {
+    const voice = (one: number, two: number, fingerprint: string) =>
+      `window.VOICE = { "fingerprint": "${fingerprint}", "shots": { "one": { "words": [${one}] }, "two": { "words": [${two}] } }, "missing": [] };`
+    writeFileInProject(dir, 'voice.js', voice(1, 2, 'a'))
+    writeFileInProject(dir, 'shots/one.html', '<script src="../voice.js"></script><script>const w = window.VOICE.shots["one"].words</script>')
+    writeFileInProject(dir, 'shots/two.html', '<script src="../voice.js"></script><script>const w = window.VOICE.shots["two"].words</script>')
+    const [first] = planSegments(two())
+    const key = segmentKey(dir, two(), first!)
+    // 另一镜的词时间与整份指纹都变了:这一段的画面不变
+    writeFileInProject(dir, 'voice.js', voice(1, 9, 'b'))
+    expect(segmentKey(dir, two(), first!)).toBe(key)
+    // 本镜的词时间变了:必须重渲
+    writeFileInProject(dir, 'voice.js', voice(7, 9, 'c'))
+    expect(segmentKey(dir, two(), first!)).not.toBe(key)
+  })
+
+  it('页面读了整张锚点表或用了读不出路径的动态加载:退回整目录进键', () => {
+    const [first] = planSegments(two())
+    // 读了别的镜:不能切片,整份进键
+    writeFileInProject(dir, 'voice.js', 'window.VOICE = { "fingerprint": "a", "shots": { "one": { "words": [1] }, "two": { "words": [2] } }, "missing": [] };')
+    writeFileInProject(dir, 'shots/one.html', '<script src="../voice.js"></script><script>const all = window.VOICE.shots; const w = all["one"].words</script>')
+    const scoped = segmentKey(dir, two(), first!)
+    writeFileInProject(dir, 'voice.js', 'window.VOICE = { "fingerprint": "b", "shots": { "one": { "words": [1] }, "two": { "words": [9] } }, "missing": [] };')
+    expect(segmentKey(dir, two(), first!)).not.toBe(scoped)
+    // 路径在运行时拼出来:静态读不出,整目录进键
+    writeFileInProject(dir, 'shots/one.html', '<script>const img = new Image(); img.src = "assets/" + name + ".png";</script>')
+    const whole = segmentKey(dir, two(), first!)
+    writeFileInProject(dir, 'assets/unrelated.png', 'png')
+    expect(segmentKey(dir, two(), first!)).not.toBe(whole)
   })
 
   it('声音不进画面键:改音量、换音效文件、静音一条轨都不重画;画面变了才换键', () => {
@@ -155,6 +218,27 @@ describe('分段缓存淘汰', () => {
 
   it('没有缓存目录时什么都不做', () => {
     expect(pruneSegmentCache(dir)).toEqual([])
+  })
+
+  it('体积超上限:从最久没用的删起直到回到上限以内;0 是不限', () => {
+    const big = (name: string, daysAgo: number, size: number): void => {
+      mkdirSync(cache(), { recursive: true })
+      const file = join(cache(), name)
+      writeFileSync(file, Buffer.alloc(size, 1))
+      const at = new Date(Date.now() - daysAgo * 86_400_000)
+      utimesSync(file, at, at)
+    }
+    big('oldest.mp4', 3, 600)
+    big('middle.mp4', 2, 600)
+    big('newest.mp4', 1, 600)
+    expect(maxBytesFromEnv({})).toBe(2 * 1024 * 1024 * 1024)
+    expect(maxBytesFromEnv({ MOTIONSHOT_SEGMENT_CACHE_MAX_MB: '1' })).toBe(1024 * 1024)
+    expect(maxBytesFromEnv({ MOTIONSHOT_SEGMENT_CACHE_MAX_MB: '0' })).toBe(0)
+    // 不限:三段都留着
+    expect(pruneSegmentCache(dir, { keepDays: 14, maxBytes: 0 })).toEqual([])
+    // 上限 1000 字节:三段各 600,删掉最久用的两段才回到上限以内
+    expect(pruneSegmentCache(dir, { keepDays: 14, maxBytes: 1000 }).sort()).toEqual(['middle.mp4', 'oldest.mp4'])
+    expect(readdirSync(cache())).toEqual(['newest.mp4'])
   })
 })
 

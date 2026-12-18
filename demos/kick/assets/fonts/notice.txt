@@ -1,0 +1,4 @@
+Droid Sans、Droid Sans Fallback
+Copyright Google
+Apache License 2.0
+本片只带用到的字形。

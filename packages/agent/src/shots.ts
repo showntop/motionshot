@@ -3,7 +3,7 @@
 // 仍由主对话在写手收工之后统一做。同一批的轮次带同一个批次号:用户撤销「这一轮」时整批一起撤。
 import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import type { Capabilities } from '@motionshot/capabilities'
 import { lemoPackInfo, listReferences, type ReferenceOptions } from '@motionshot/guides'
 import type { PlanShot } from '@motionshot/protocol'
@@ -39,6 +39,8 @@ export interface RunShotsOptions {
   maxSteps?: number
   /** 这一批的批次号;缺省随机生成。同一批的轮次撤销时一起撤 */
   batchId?: string
+  /** 用户中止这一轮时传入:还在跑的写手跟着停下,已经写好的页面留着 */
+  signal?: AbortSignal
   onEvent?: (worker: { key: string; shots: string[] }, event: AgentEvent) => void
 }
 
@@ -125,7 +127,7 @@ export async function runShots(options: RunShotsOptions): Promise<RunShotsResult
     choice: `${groups.length} 个写手写 ${ids.length} 个镜头`,
     reason: groups.map((group) => group.map((shot) => shot.id).join('+')).join(' | '),
   })
-  const references = { ...options.references }
+  const references = { ...options.references, workspaceDir: options.references?.workspaceDir ?? resolve(options.filmDir, '..') }
   const prompt = (): string => {
     const listed = listReferences({ ...references, filmDir: options.filmDir }, '').map(({ id, kind, title, description, source }) => ({ id, kind, title, description, source }))
     const pack = lemoPackInfo(references)
@@ -165,12 +167,17 @@ export async function runShots(options: RunShotsOptions): Promise<RunShotsResult
           if (used > budget) agent.abort()
         },
       })
+      // 用户中止这一轮:写手跟着停(已经写好的页面留着,撤销整批一起撤)
+      const onAbort = (): void => agent.abort()
+      options.signal?.addEventListener('abort', onAbort)
       try {
         const outcome = await agent.send(brief(group))
         return { key, shots: shotsOf, status: outcome.status, text: outcome.text, used: mine }
       } catch (error) {
         // 一个写手出错不影响别的:这一轮已经记进分片,改动留在片子里
         return { key, shots: shotsOf, status: 'error', used: mine, error: error instanceof Error ? error.message : String(error) }
+      } finally {
+        options.signal?.removeEventListener('abort', onAbort)
       }
     }),
   )
