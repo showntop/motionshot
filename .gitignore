@@ -38,3 +38,6 @@ examples/
 
 # 编辑器与 agent 的个人本地配置
 .claude/settings.local.json
+
+# 本地 git worktree,不入库
+.worktrees/
