@@ -97,7 +97,7 @@ function brief(shots: ShotSpec[]): string {
     return `${index + 1}. id=${shot.id} 《${shot.title}》${seconds}${shot.say ? ` —— ${shot.say}` : ''}`
   })
   return `这是并行写镜头:你负责其中 ${shots.length} 个镜头页,别的不归你管。页面写在 shots/<id>.html,只写这几个 id。
-片子目录里已有 treatment.md(策划),可能还有别的镜头页与共享文件:先读 treatment.md 和一个已有的镜头页,沿用配色、字体、版式与节奏;共享文件只读不写。
+片子目录里已有 treatment.md(方案)与执行文档(文案驱动是 script.md,画面驱动是 storyboard.md),可能还有别的镜头页与共享文件:先读这两份和你分到的拍,再读一个已有的镜头页,沿用配色、字体、版式与节奏;共享文件只读不写。
 
 你分到的镜头:
 ${lines.join('\n')}

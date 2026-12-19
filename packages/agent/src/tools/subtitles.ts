@@ -139,7 +139,7 @@ export const subtitleTools: ToolDefinition[] = [
   {
     name: 'export_subtitles',
     description:
-      '把各句旁白的逐词时间按成片时间轴汇总成一份 .srt 字幕文件(交付物之一)。文字用旁白原文(带标点,行尾的逗号句号按字幕规范去掉),时间取自逐词对齐:画面里的字幕照着这份文案写,两边标点才一致。每句旁白一条;给了 maxChars 就把长句按字数拆成几条。旁白没有逐词时间(.vtt)的片段会报出来。',
+      '把各句旁白的逐词时间按成片时间轴汇总成一份 .srt 字幕文件(交付物之一;只有文案驱动、有旁白的片子才需要,画面驱动无旁白片跳过)。文字用旁白原文(带标点,行尾的逗号句号按字幕规范去掉),时间取自逐词对齐:画面里的字幕照着这份文案写,两边标点才一致。每句旁白一条;给了 maxChars 就把长句按字数拆成几条。旁白没有逐词时间(.vtt)的片段会报出来。',
     parameters: schema({ out: str('输出文件名,缺省 <片名>.srt'), maxChars: num('每条最多字数;不给就每句一条') }),
     async run(args, ctx) {
       const { workspace } = ctx
@@ -150,7 +150,7 @@ export const subtitleTools: ToolDefinition[] = [
         .flatMap((track) => track.clips)
         .filter((clip) => clip.kind === 'audio' && clip.shot)
         .sort((a, b) => a.at - b.at)
-      if (voice.length === 0) return fail('剪辑单里没有旁白,没有字幕可导')
+      if (voice.length === 0) return fail('剪辑单里没有旁白,没有字幕可导(画面驱动无旁白片不用导字幕,跳过即可)')
       const index = readVoiceIndex(workspace)
       const cues: Cue[] = []
       const skipped: Array<Record<string, unknown>> = []

@@ -116,7 +116,11 @@ export async function critiqueFilm(options: {
   signal?: AbortSignal
 }): Promise<Critique> {
   const treatmentFile = join(options.filmDir, 'treatment.md')
-  const treatment = existsSync(treatmentFile) ? readFileSync(treatmentFile, 'utf8').slice(0, 6000) : '(没有策划)'
+  const treatment = existsSync(treatmentFile) ? readFileSync(treatmentFile, 'utf8').slice(0, 6000) : '(没有方案)'
+  // 执行文档(文案或分镜表)是成片逐拍该讲的东西:审片拿它对照画面有没有兑现
+  const executionFile = ['script.md', 'storyboard.md'].map((name) => join(options.filmDir, name)).find((file) => existsSync(file))
+  const execution = executionFile ? readFileSync(executionFile, 'utf8').slice(0, 6000) : null
+  const executionSection = execution ? `\n\n## 执行文档${executionFile!.endsWith('script.md') ? '(文案)' : '(分镜表)'}\n${execution}` : ''
   const findings = options.report.findings.map((finding) => `- [${finding.level}] ${finding.message}`).join('\n') || '(无)'
   const image = dataUrl(options.sheet)
   const consistency = options.consistency
@@ -126,7 +130,7 @@ export async function critiqueFilm(options: {
       messages: [
         { role: 'system', content: SYSTEM_CONSISTENCY },
         visionMessage(
-          `## 策划\n${treatment}\n\n## 实测\n时长 ${options.report.duration.toFixed(2)} 秒\n${findings}\n\n## 跨段一致性抽查\n${image ? '见下图' : '(没有抽查图,只凭策划与实测判断)'}:每行 ${consistency.columns} 格,从左到右、从上到下按段顺序排——${parts}。`,
+          `## 方案\n${treatment}${executionSection}\n\n## 实测\n时长 ${options.report.duration.toFixed(2)} 秒\n${findings}\n\n## 跨段一致性抽查\n${image ? '见下图' : '(没有抽查图,只凭方案与实测判断)'}:每行 ${consistency.columns} 格,从左到右、从上到下按段顺序排——${parts}。`,
           image ? [image] : [],
         ),
       ],
@@ -152,7 +156,7 @@ export async function critiqueFilm(options: {
     messages: [
       { role: 'system', content: SYSTEM },
       visionMessage(
-        `## 策划\n${treatment}\n\n## 实测\n时长 ${options.report.duration.toFixed(2)} 秒\n${findings}\n\n## 联系表\n${image ? '见下图,每格约一秒一帧。' : '(没有联系表,只凭策划与实测判断)'}${stills.length > 0 ? `\n\n## 原始分辨率单帧\n下面 ${stills.length} 张是按镜头抽的原尺寸画面,文字与细节以它们为准。` : ''}${strips.length > 0 ? `\n\n## 运动条\n下面 ${strips.length} 行是按镜头抽的连续几帧(相邻间隔约 0.15 秒,从左到右是时间顺序):看动作是否顺、推拉是否到位、有没有卡住。` : ''}${hook.length > 0 ? `\n\n## 开头三秒\n下面 ${hook.length} 张是成片开头三秒内的画面:钩子按它们判。` : ''}${coverageLine}${scopeLine}`,
+        `## 方案\n${treatment}${executionSection}\n\n## 实测\n时长 ${options.report.duration.toFixed(2)} 秒\n${findings}\n\n## 联系表\n${image ? '见下图,每格约一秒一帧。' : '(没有联系表,只凭方案与实测判断)'}${stills.length > 0 ? `\n\n## 原始分辨率单帧\n下面 ${stills.length} 张是按镜头抽的原尺寸画面,文字与细节以它们为准。` : ''}${strips.length > 0 ? `\n\n## 运动条\n下面 ${strips.length} 行是按镜头抽的连续几帧(相邻间隔约 0.15 秒,从左到右是时间顺序):看动作是否顺、推拉是否到位、有没有卡住。` : ''}${hook.length > 0 ? `\n\n## 开头三秒\n下面 ${hook.length} 张是成片开头三秒内的画面:钩子按它们判。` : ''}${coverageLine}${scopeLine}`,
         [...(image ? [image] : []), ...stills, ...strips, ...hook],
       ),
     ],

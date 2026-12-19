@@ -1,10 +1,10 @@
 // @motionshot/agent — 剪辑单与出片类工具:排剪辑单、出静帧、渲成片、体检、出海报。
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { spawn } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { dirname, extname, join } from 'node:path'
-import { clipLength, filmDuration, normalizeClip, STATE_DIR, type Clip, type FilmDoc } from '@motionshot/protocol'
+import { clipLength, filmDuration, normalizeClip, STATE_DIR, type Clip, type FilmDoc, type Track } from '@motionshot/protocol'
 import { filmKey, pruneSegmentCache, renderFilmSmart, renderStills, withProjectLock } from '@motionshot/render'
 import { DEFAULT_REVIEW_LIMITS, MAX_SHEET_BYTES, consistencySheet, contactSheet, ffmpegPath, grabFrame, motionFindings, motionProfile, motionStrip, probe, review, reviewTracks, shotMotion, stillShots, type Finding, type ReviewLimits, type ReviewSpan, type ShotMotion } from '@motionshot/review'
 import { textSimilarity, type SttCapability } from '@motionshot/capabilities'
@@ -18,6 +18,7 @@ import { partSpan } from './parts.js'
 import { densityOf, localScripts } from './checks.js'
 import { POSTER, clipProblems, commitFilm, done, fail, fileHash, fillOpenClips, filmProblems, guardedOut, mediaIssues, num, numbers, qualityProfile, schema, str, text, tryRead, type ToolDefinition } from './shared.js'
 import type { FilmWorkspace } from '../film-workspace.js'
+import { modeOf, scriptStatus } from '../script.js'
 
 /** 数值收成数字:filmProblems 已经保证它是数字或数字字符串;缺的字段原样留着,由序列化与解析按缺省处理 */
 function toNumber(value: unknown): number {
@@ -149,7 +150,7 @@ export const filmTools: ToolDefinition[] = [
   {
     name: 'put_film',
     description:
-      '整体写入剪辑单 film.html:舞台尺寸、样式与轨道。每镜一个页面片段;旁白片段标同一个 data-shot;配乐/音效放 id="sound" 的轨道;转场用相邻轨道重叠加双方淡变。每个片段都要写 start 和 end(素材自身的起止秒);没写的片段由工具按素材时长补全,补不了的会报错让你写明。用户的手改 overrides 会自动保留,不要手写它们。写入前校验,不合规则回退并返回 issues。',
+      '整体写入剪辑单 film.html:舞台尺寸、样式与轨道。每镜一个页面片段;旁白片段标同一个 data-shot;配乐/音效放在只放声音的轨道里(常用 id="sound";同一轨道的片段不能重叠——铺在配乐上的音效另开一条音频轨道,如 id="sfx");转场用相邻轨道重叠加双方淡变。每个片段都要写 start 和 end(素材自身的起止秒);没写的片段由工具按素材时长补全,补不了的会报错让你写明。用户的手改 overrides 会自动保留,不要手写它们。写入前校验,不合规则回退并返回 issues。',
     parameters: schema(
       {
         film: {
@@ -209,7 +210,7 @@ export const filmTools: ToolDefinition[] = [
           items: { type: 'object' },
           description:
             '要新增或替换的片段:每项 { id, kind, src, at, start, end, speed?, volume?, class?, style?, shot?, track? }。' +
-            'id 已存在就整条替换(不传的字段按缺省,不是保留旧值——要保留就把那一项一起写上);track 缺省放第一条轨道。',
+            'id 已存在就整条替换(不传的字段按缺省,不是保留旧值——要保留就把那一项一起写上);track 是轨道 id:没有这条轨道就新建一条;替换已有片段时不给 track 留在原轨道,给了不同的 track 就挪过去;新片段不给 track 放第一条轨道。',
         },
         remove: {
           type: 'array',
@@ -249,6 +250,13 @@ export const filmTools: ToolDefinition[] = [
       }
       const added: string[] = []
       const replaced: string[] = []
+      const trackFor = (id: string): Track => {
+        const found = tracks.find((track) => track.id === id)
+        if (found) return found
+        const made: Track = { id, clips: [] }
+        tracks.push(made)
+        return made
+      }
       for (const raw of upsert) {
         const id = typeof raw.id === 'string' ? raw.id.trim() : ''
         if (!id) return fail('upsert 里每一项都要有 id')
@@ -261,14 +269,21 @@ export const filmTools: ToolDefinition[] = [
           extra: (raw.extra as Record<string, string>) ?? {},
           overrides: Array.isArray(raw.overrides) ? raw.overrides : [],
         })
-        const holder = tracks.find((track) => track.clips.some((item) => item.id === id)) ?? (wanted ? tracks.find((track) => track.id === wanted) : undefined) ?? tracks[0]
-        if (!holder) return fail('现有剪辑单没有轨道:先用 put_film 排一份完整的')
-        const index = holder.clips.findIndex((item) => item.id === id)
-        if (index >= 0) {
-          // 整条替换:留在原来的位置与轨道上,不让片段在轨道间跳
-          holder.clips[index] = clip
+        const owner = tracks.find((track) => track.clips.some((item) => item.id === id))
+        if (owner) {
+          // 整条替换:没指定轨道(或指定了原轨道)时留在原位置;明确指定另一条轨道就挪过去
+          if (wanted && wanted !== owner.id) {
+            const target = trackFor(wanted)
+            owner.clips = owner.clips.filter((item) => item.id !== id)
+            target.clips.push(clip)
+          } else {
+            const index = owner.clips.findIndex((item) => item.id === id)
+            owner.clips[index] = clip
+          }
           replaced.push(id)
         } else {
+          const holder = wanted ? trackFor(wanted) : tracks[0]
+          if (!holder) return fail('现有剪辑单没有轨道:先用 put_film 排一份完整的')
           holder.clips.push(clip)
           added.push(id)
         }
@@ -396,7 +411,7 @@ export const filmTools: ToolDefinition[] = [
   {
     name: 'render_film',
     description:
-      '渲染成片。整片渲染要求 look(分镜与关键帧)已被用户批准;range 或 part 可以只渲一小段做样片(样片写在 .state/samples/,不占用交付文件名;range 盖住整片时按整片处理,门禁照常)。画面密度(单个镜头最长 10 秒、每分钟至少 8 个镜头)只是参考:不达标照样渲,数字放在 warnings 里;阈值可以用 maxShotSeconds / minShotsPerMinute 改。要不要先渲样片给用户看由你判断,长片建议先渲 10–15 秒。剪辑单与页面没变时命中缓存;声音是单独混的,只改音量、音效、配乐或让路曲线时画面一段都不重渲,重跑一次很快。成片写回 cache 后用 review_film 体检。',
+      '渲染成片。整片渲染要求文案驱动先经用户确认文案(script,改过之后要重新确认)且 look(分镜与关键帧)已被用户批准;range 或 part 可以只渲一小段做样片(样片写在 .state/samples/,不占用交付文件名;range 盖住整片时按整片处理,门禁照常)。画面密度(单个镜头最长 10 秒、每分钟至少 8 个镜头)只是参考:不达标照样渲,数字放在 warnings 里;阈值可以用 maxShotSeconds / minShotsPerMinute 改。要不要先渲样片给用户看由你判断,长片建议先渲 10–15 秒。剪辑单与页面没变时命中缓存;声音是单独混的,只改音量、音效、配乐或让路曲线时画面一段都不重渲,重跑一次很快。成片写回 cache 后用 review_film 体检。',
     parameters: schema({
       out: str('输出文件名,缺省 <片子名>.mp4'),
       range: { type: 'array', items: { type: 'number' }, description: '[起, 止] 秒,只渲一段' },
@@ -445,6 +460,15 @@ export const filmTools: ToolDefinition[] = [
       const seconds = read ? filmDuration(read.project.film) : null
       // range 盖住整片时它就是整片:门禁、缓存与输出都按整片办,不能拿 range 绕门禁
       if (range && seconds !== null && range[0]! <= 0.001 && range[1]! >= seconds - 0.05) range = undefined
+      if (!range && modeOf(workspace) === 'script') {
+        const status = scriptStatus(workspace)
+        if (!status.exists) return fail('这部片子是文案驱动,还没有 script.md:先写文案、request_approval(stage="script") 确认文案,再进入分镜与关键帧')
+        if (!status.approved) {
+          return fail(
+            `整片渲染需要用户先确认文案${status.stale ? `(确认之后又改过:${status.changed.join('、')};改动的拍要重新 generate_voice 并用实际时长回填)` : ''}:调 request_approval(stage="script") 给用户看文案并确认,确认后再渲`,
+          )
+        }
+      }
       if (!range && !workspace.approved('look')) {
         return fail('整片渲染需要用户先确认分镜与关键帧:调 request_approval(stage="look") 给用户看分镜表和关键帧,确认后再渲')
       }
@@ -527,7 +551,7 @@ export const filmTools: ToolDefinition[] = [
       '体检成片并回传联系表:黑帧、静止、静音、响度、真峰值、人声与配乐的电平差、音效压人声、镜头里长时间不动、每一镜的运动能量、时长与画幅。默认再让一个独立的审片上下文看一遍(策划 + 实测 + 联系表 + 本轮改动镜头的原尺寸帧与运动条 + 开头三秒),把问题列回来;critique=false 可以只看数字。审片默认只审本轮改动过的镜头(长片不必每轮把整片重看一遍),配了 MOTIONSHOT_LLM_REVIEW_MODEL 就换一个模型审。' +
       '长片整片(拆过段)只跑数字体检 + 跨段一致性抽查:每段抽几帧拼成一张小图,专看配色、字号、字体有没有跨段漂移,不再拼整片联系表;单镜的钩子、节奏与文字细节由各段自审负责(渲某一段的样片后审它,或传 scope="part")。阈值都只是默认建议:这部片子有理由就用 limits 覆盖(覆盖会记进决策日志),不要为了过检查去改片子。默认每轮返修最多查两轮(maxRounds 可放宽),超过后把剩余问题写进交付说明。修完必须再渲一次再看。',
     parameters: schema({
-      out: str('成片文件名;缺省用最近一次渲染的输出'),
+      out: str('成片或样片的路径(片子相对路径);缺省用最近一次整片渲染的输出;刚渲了样片要传 out,用 render_film 回执里的样片路径'),
       scope: str('审片范围:auto(缺省,拆过段的整片走跨段一致性抽查,样片与单段走分镜级审片包) / part(按段自审:本轮改动镜头、原尺寸帧、运动条、开头三秒) / film(整片:数字体检 + 跨段一致性抽查)', { enum: ['auto', 'part', 'film'] }),
       critique: { type: 'boolean', description: '是否让独立审片看一遍;缺省 true。传 false 会记进决策日志,交付说明里要写明这一轮没有人看过画面' },
       stills: { type: 'array', items: { type: 'string' }, description: '要抽原尺寸单帧的镜头 id(data-shot 或片段 id);缺省均匀抽最多 4 镜。审片说某镜看不清时用它定向补帧' },
@@ -552,7 +576,23 @@ export const filmTools: ToolDefinition[] = [
       if (!asked && failure) return fail(`上一次渲染失败了,现在 disk 上的是更早的成片,先修好再渲一次再来体检:\n${failure.message.slice(-800)}`)
       const out = (asked ?? workspace.rendered()?.out) ?? workspace.outName()
       const target = workspace.path(out)
-      if (!existsSync(target)) return fail(`成片不存在:${out}(先 render_film)`)
+      if (!existsSync(target)) {
+        // 刚渲了样片接着 review_film 却没传 out:默认 out 是整片,把最近一条样片路径指出来
+        let hint = ''
+        try {
+          const dir = workspace.path(`${STATE_DIR}/samples`)
+          const latest = existsSync(dir)
+            ? readdirSync(dir)
+                .filter((name) => name.endsWith('.mp4'))
+                .map((name) => ({ name, mtime: statSync(join(dir, name)).mtimeMs }))
+                .sort((a, b) => b.mtime - a.mtime)[0]
+            : undefined
+          if (latest) hint = `;要审样片就传 out="${STATE_DIR}/samples/${latest.name}"`
+        } catch {
+          // 样片目录看不了就不给提示
+        }
+        return fail(`成片不存在:${out}(先 render_film${hint})`)
+      }
       // 审片范围先定下来:整片只跑数字体检 + 跨段一致性抽查,样片与单段走分镜级审片包
       const parts = workspace.parts()
       const askedScope = args.scope === 'part' || args.scope === 'film' ? args.scope : 'auto'

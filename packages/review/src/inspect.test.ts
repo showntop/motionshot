@@ -107,6 +107,31 @@ describe('响度归一(ffmpeg)', () => {
     expect(after.truePeak).toBeLessThanOrEqual(TRUE_PEAK_CEILING + 0.3)
   })
 
+  it('峰值余量差超过限幅能补的范围时只线性提一点,并提示旁白与配乐各自的改法', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'motionshot-loud-capped-'))
+    dirs.push(dir)
+    const file = join(dir, 'main.mp4')
+    // 极轻的底噪加一下很响的瞬态:整体响度很低,峰值却已经顶到上限(峰均差远超限幅能补的 6 dB)
+    const made = spawnSync(ffmpegPath(), [
+      '-v', 'error', '-y',
+      '-f', 'lavfi', '-i', 'color=c=black:s=64x36:d=4',
+      '-f', 'lavfi', '-i', "aevalsrc='0.004*sin(2*PI*440*t)+if(lt(t,0.002),0.92*sin(2*PI*1000*t),0)':d=4:s=48000",
+      '-t', '4', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', file,
+    ])
+    expect(made.status, made.stderr?.toString()).toBe(0)
+    const before = await measureLoudness(file)
+    expect(before.truePeak).toBeGreaterThan(-3)
+    // 峰均差超过 19 dB 才会超出限幅能补的 6 dB
+    expect(before.truePeak! - before.integrated!).toBeGreaterThan(19)
+    const fix = await normalizeLoudness(file)
+    expect(fix.applied).toBe(true)
+    expect(fix.limited).toBeUndefined()
+    expect(fix.capped).toBe(true)
+    expect(fix.reason).toContain('旁白')
+    expect(fix.reason).toContain('配乐或音效')
+    expect(fix.reason).toContain('重新渲染')
+  })
+
   it('偏小的成片被线性提到 -14 LUFS,画面不动,目录里不留临时文件', async () => {
     const file = await make('-25dB')
     const fix = await normalizeLoudness(file)

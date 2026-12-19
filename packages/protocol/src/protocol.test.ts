@@ -296,11 +296,22 @@ describe('项目约定校验', () => {
     )
   })
 
-  it('不标镜头的声音不在 sound 轨道 → warning,不算 error', () => {
-    const html = TWO_SHOTS.replace('<section id="sound">', '<section>').replace(' data-shot="two"></audio>', '></audio>')
-    const project = makeProject(html, { 'shots/one.html': PAGE, 'shots/two.html': PAGE, 'assets/two.wav': 'x' })
-    const issues = readProject(project).issues
+  it('不标镜头的声音和画面混在同一条轨道 → warning;单独放在音频轨道(如 sfx)不报', () => {
+    // 和页面片段共用一条轨道:提醒
+    const mixed = TWO_SHOTS.replace(
+      '<iframe id="shot-one" src="shots/one.html#t=0,2" data-shot="one"></iframe>',
+      '<iframe id="shot-one" src="shots/one.html#t=0,2" data-shot="one"></iframe>\n  <audio id="hit" src="assets/hit.wav#t=0,0.5" at="1"></audio>',
+    )
+    const mixedProject = makeProject(mixed, { 'shots/one.html': PAGE, 'shots/two.html': PAGE, 'assets/two.wav': 'x', 'assets/hit.wav': 'x' })
+    const issues = readProject(mixedProject).issues
     expect(issues.map((issue) => issue.level)).toEqual(['warning'])
+    // 配乐与音效各占一条音频轨道(避免同一轨道重叠):不报
+    const separate = TWO_SHOTS.replace(
+      '<section id="sound">\n  <audio id="vo-two" src="assets/two.wav#t=0,1.5" at="1.6" volume="0.9" data-shot="two"></audio>\n</section>',
+      '<section id="sound">\n  <audio id="music" src="assets/music.wav#t=0,4" at="0"></audio>\n</section>\n<section id="sfx">\n  <audio id="hit" src="assets/hit.wav#t=0,0.5" at="1.6"></audio>\n</section>',
+    )
+    const separateProject = makeProject(separate, { 'shots/one.html': PAGE, 'shots/two.html': PAGE, 'assets/music.wav': 'x', 'assets/hit.wav': 'x' })
+    expect(readProject(separateProject).issues).toEqual([])
   })
 
   it('淡入淡出超过片段长度、#t= 倒置、at 为负', () => {

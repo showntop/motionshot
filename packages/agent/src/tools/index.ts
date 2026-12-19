@@ -17,6 +17,7 @@ import { partTools } from './parts.js'
 import { recallTools } from './recall.js'
 import { referenceTools } from './references.js'
 import { researchTools } from './research.js'
+import { scriptTools } from './script.js'
 import { createFilmTool, updateFilmTool, workspaceScopeTools, workspaceTools } from './workspace.js'
 import { subtitleTools } from './subtitles.js'
 import { videoTools } from './video.js'
@@ -27,7 +28,7 @@ export * from './shared.js'
 export * from './beats.js'
 export { workspaceScopeTools }
 
-const TOOLS: ToolDefinition[] = [...workspaceTools, ...referenceTools, ...videoTools, ...researchTools, ...memoryTools, ...recallTools, ...materialTools, ...assetTools, ...filmTools, ...mixTools, ...checkTools, ...beatTools, ...engineTools, ...shotTools, ...creditTools, ...subtitleTools, ...libTools, ...fontTools, ...partTools, ...voiceTools, createFilmTool, updateFilmTool]
+const TOOLS: ToolDefinition[] = [...workspaceTools, ...referenceTools, ...videoTools, ...researchTools, ...memoryTools, ...recallTools, ...materialTools, ...assetTools, ...filmTools, ...mixTools, ...checkTools, ...scriptTools, ...beatTools, ...engineTools, ...shotTools, ...creditTools, ...subtitleTools, ...libTools, ...fontTools, ...partTools, ...voiceTools, createFilmTool, updateFilmTool]
 
 // 这里没有"撤销"工具:撤销只属于用户(工作台与命令行),agent 的循环里没有回头路,也就不会拿它绕过门禁。
 

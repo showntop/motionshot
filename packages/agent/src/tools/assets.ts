@@ -5,6 +5,7 @@ import { FILM_META_FILE, readFilmMeta } from '@motionshot/protocol'
 import { MUSIC_MAX_SECONDS, MUSIC_MOODS, SFX_KINDS, SFX_SECONDS, INSTRUMENTS as MUSIC_INSTRUMENTS, isMusicMood, isSfxKind } from '@motionshot/render'
 import { probe } from '@motionshot/review'
 import { shortHash, type FilmWorkspace } from '../film-workspace.js'
+import { modeOf, readScriptDoc } from '../script.js'
 import { rememberVoice } from '../context.js'
 import { clearHealth, healthKey, healthOf, noteHealth } from '../health.js'
 import { done, fail, num, schema, stamp, str, text, tryRead, type ToolDefinition } from './shared.js'
@@ -61,15 +62,39 @@ export const assetTools: ToolDefinition[] = [
   {
     name: 'generate_voice',
     description:
-      '按一句文案合成旁白,返回真实时长与逐词时间:words 是每个词的 { text, start, end }(在这段音频里的秒),同样的时间也写进同名 .vtt。画面节点要按这些词时间取,不要自己估。同样的话、音色与供应商会命中缓存。全片用同一个音色:第一句给了 provider / voice 就记下来,之后的句子不用再给。可用音色先用 list_voices 查,不要自己编 ID。旁白不可用时如实返回,继续做默片,不要向用户索要密钥。',
+      '合成旁白并返回真实时长与逐词时间:words 是每个词的 { text, start, end }(在这段音频里的秒),同样的时间也写进同名 .vtt。文案驱动(script.md)按拍合成:传 beat(拍编号),文本取自 script.md 这一拍的「口播」,不要另传 text——改了文案先用 patch_script 改 script.md,再只重配改过口的拍。画面驱动没有逐拍口播:传 text 给要念的话(只在用户确实要旁白时用)。画面节点要按这些词时间取,不要自己估。同样的话、音色与供应商会命中缓存。全片用同一个音色:第一句给了 provider / voice 就记下来,之后不用再给。可用音色先用 list_voices 查,不要自己编 ID。旁白不可用时如实返回,继续做默片,不要向用户索要密钥。',
     parameters: schema({
-      text: str('这一镜要说的话'),
+      beat: str('文案驱动必填:script.md 里的拍编号(如 03);文本取自这一拍的口播'),
+      text: str('要念的话;画面驱动传它;文案驱动不传(用 beat)'),
       provider: str('旁白入口 id(内置协议名或配置里另起的入口),可空;只能在片子第一句换,之后沿用'),
       voice: str('音色 ID,可空;只能在片子第一句换,之后沿用'),
       speed: num('语速 0.5-2'),
       language: str('语音回查的语种(如 zh / en),可空;第一句给了就沿用,缺省按文案判断'),
-    }, ['text']),
+    }),
     async run(args, ctx) {
+      const mode = modeOf(ctx.workspace)
+      const beatId = typeof args.beat === 'string' ? args.beat.trim() : ''
+      const askedText = typeof args.text === 'string' ? args.text.trim() : ''
+      let speech: string
+      let beat: string | undefined
+      if (mode === 'script') {
+        if (!beatId) return fail('这部片子是文案驱动:用 generate_voice(beat="03") 按拍合成,文本取自 script.md 这一拍的口播,不要传 text')
+        const view = readScriptDoc(ctx.workspace, mode)
+        if (!view.exists) return fail('还没有 script.md:先把逐拍文案写出来(文案确认后再合成旁白)')
+        const found = view.doc.beats.find((item) => item.id === beatId)
+        if (!found) return fail(`script.md 里没有第 ${beatId} 拍:拍编号清单在【当前状态】里,不要猜`)
+        const say = found.fields.say?.trim() ?? ''
+        if (!say) return fail(`script.md 第 ${beatId} 拍没有「口播」:先在 patch_script 里补上这一拍要念的话`)
+        if (askedText && askedText.replace(/\s+/g, '') !== say.replace(/\s+/g, '')) {
+          return fail(`text 与 script.md 第 ${beatId} 拍的口播不一致:文案驱动按拍合成,不要另传 text;要改这句话先用 patch_script 改 script.md 这一拍`)
+        }
+        speech = say
+        beat = beatId
+      } else {
+        if (beatId) return fail('这部片子是画面驱动,没有逐拍口播:generate_voice 用 text 直接给要念的话')
+        if (!askedText) return fail('画面驱动没有逐拍文案:generate_voice 需要 text(要念的话)')
+        speech = askedText
+      }
       const registry = ctx.capabilities.tts
       const meta = readFilmMeta(ctx.workspace.home)
       const askedProvider = typeof args.provider === 'string' ? args.provider.trim().toLowerCase() : ''
@@ -85,7 +110,6 @@ export const assetTools: ToolDefinition[] = [
           retry_hint: '换一家:list_voices 看还有哪些入口可用。额度或配置恢复后这条记录会在第一次成功时自动清掉。',
         })
       }
-      const speech = text(args, 'text')
       // 音色全片一致:换了供应商就不能沿用上一家的音色 ID
       const asked = typeof args.voice === 'string' ? args.voice.trim() : ''
       const stored = meta.voiceProvider && meta.voiceProvider !== provider ? undefined : meta.voice
@@ -140,8 +164,9 @@ export const assetTools: ToolDefinition[] = [
         ctx.workspace.write(vtt, lines.join('\n'))
       }
       // 事实落盘:上下文被折叠后靠这份索引知道"这段旁白已经生成过、时长多少",不会整段重做
-      rememberVoice(ctx.workspace, { ref, text: speech, duration: Math.round(duration * 1000) / 1000, ...(spoken ? { voice: spoken } : {}), provider })
+      rememberVoice(ctx.workspace, { ref, text: speech, duration: Math.round(duration * 1000) / 1000, ...(beat ? { beat } : {}), ...(spoken ? { voice: spoken } : {}), provider })
       return done({
+        ...(beat ? { beat } : {}),
         ref,
         duration: Math.round(duration * 1000) / 1000,
         words: words.map((word) => ({ text: word.text, start: Math.round(word.start * 1000) / 1000, end: Math.round(word.end * 1000) / 1000 })),

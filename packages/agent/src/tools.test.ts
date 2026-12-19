@@ -497,16 +497,16 @@ describe('片子文件', () => {
       ],
     })
 
-    // 人声比配乐低 8 dB 左右:要拉到高 14 dB,得再压 22 dB(约 0.08 倍),不是固定的 0.4
+    // 人声比配乐低 8 dB 左右:要拉到高 16 dB,得再压 24 dB(约 0.06 倍),不是固定的 0.4
     expect((await run('put_film', { film: withMusic('assets/vo.wav', 'assets/music.wav') })).result.ok).toBe(true)
     const mixed = await run('mix_audio')
     expect(mixed.result.ok, JSON.stringify(mixed.result)).toBe(true)
     const ducked = mixed.result.ducked as Array<{ clip: string; depth: number; voiceOverMusicDb: number; targetDb: number }>
     expect(ducked).toHaveLength(1)
-    expect(ducked[0]!.targetDb).toBe(14)
+    expect(ducked[0]!.targetDb).toBe(16)
     const gap = ducked[0]!.voiceOverMusicDb
     expect(gap).toBeLessThan(0)
-    expect(ducked[0]!.depth).toBeCloseTo(Math.min(1, Math.max(0.02, 10 ** (-(14 - gap) / 20))), 2)
+    expect(ducked[0]!.depth).toBeCloseTo(Math.min(1, Math.max(0.02, 10 ** (-(16 - gap) / 20))), 2)
     expect(ducked[0]!.depth).toBeLessThan(0.2)
     expect(mixed.result.tooLoud).toEqual([])
     // 压低量真的写进了剪辑单
@@ -552,25 +552,50 @@ describe('片子文件', () => {
     expect(clip.overrides[0]!.volume!.some(([, gain]) => Math.abs(gain - ducked[0]!.depth) < 0.001)).toBe(true)
   })
 
-  it('check_plan:时长相加、旁白按语速够不够说、30 分钟上限与 5 分钟拆段提示', async () => {
-    const plan = await run('check_plan', {
-      target: 30,
-      segments: [
-        { id: '钩子', seconds: 5, narration: '一句话说清它是什么' },
-        { id: '正文', seconds: 20, narration: '字'.repeat(100) },
-        { id: '落版', seconds: 5 },
-      ],
+  it('check_script:逐拍核对口播字数与秒数、合计与目标、上限与拆段提示', async () => {
+    writeFileSync(join(dir, 'script.md'), [
+      '## 01 · 钩子 · 5s',
+      `口播:${'字'.repeat(20)}`,
+      '',
+      '## 02 · 正文 · 10s',
+      `口播:${'字'.repeat(40)}`,
+      '',
+      '## 03 · 落版 · 5s',
+      `口播:${'字'.repeat(20)}`,
+    ].join('\n'))
+    const clean = await run('check_script', { target: 20 })
+    expect(clean.result).toMatchObject({
+      file: 'script.md',
+      mode: 'script',
+      beats: 3,
+      total: 20,
+      target: 20,
+      diff: 0,
+      onTarget: true,
+      narrationChars: 80,
+      narrationSeconds: 20,
+      overBeats: [],
+      badBeats: [],
+      passes: true,
     })
-    expect(plan.result).toMatchObject({ total: 30, diff: 0, onTarget: true, narrationChars: 109, overSegments: ['正文'] })
-    expect((plan.result.notes as string[] | undefined) ?? []).toEqual([])
-    const tooLong = await run('check_plan', { target: 2000, segments: [{ id: 'a', seconds: 2000 }] })
-    expect((tooLong.result.notes as string[]).join()).toContain('30 分钟')
-    const fiveMin = await run('check_plan', { target: 300, segments: [{ id: 'a', seconds: 300 }] })
-    expect((fiveMin.result.notes as string[] | undefined) ?? []).toEqual([])
-    const oneBlock = await run('check_plan', { target: 360, segments: [{ id: 'a', seconds: 360 }] })
-    expect((oneBlock.result.notes as string[]).join()).toContain('拆段')
-    expect((await run('check_plan', { target: 30, segments: 'x' })).result.ok).toBe(false)
-    expect((await run('check_plan', { target: 0, segments: [] })).result.ok).toBe(false)
+    // 口播超出这一拍的长度:报 over 与 bad，但不拦
+    writeFileSync(join(dir, 'script.md'), `## 01 · 钩子 · 5s\n口播:${'字'.repeat(40)}\n`)
+    const over = await run('check_script', { target: 30 })
+    expect(over.result).toMatchObject({ total: 5, diff: -25, onTarget: false, overBeats: ['01'], badBeats: ['01'], passes: false })
+    expect(String(over.result.note)).toContain('口播 40 字')
+    // 文案驱动缺口播
+    writeFileSync(join(dir, 'script.md'), '## 01 · 钩子 · 5s\n画面:黑底\n')
+    const missing = await run('check_script', {})
+    expect(missing.result).toMatchObject({ badBeats: ['01'], passes: false })
+    expect(String(missing.result.note)).toContain('缺口播')
+    // 超过 30 分钟上限与 5 分钟拆段
+    const tooLong = await run('check_script', { target: 2000 })
+    expect(String(tooLong.result.note)).toContain('30 分钟')
+    expect(String(tooLong.result.note)).toContain('拆段')
+    expect((await run('check_script', { target: 0 })).result.ok).toBe(false)
+    // 还没有执行文档:直接说清楚
+    rmSync(join(dir, 'script.md'))
+    expect((await run('check_script', {})).result.error).toContain('还没有')
   })
 
   it('check_subtitles:每行字数与停留时长', async () => {
@@ -896,6 +921,10 @@ describe('片子文件', () => {
       const aligned = await inFilm('check_film', { aspect: 'sync' })
       expect(aligned.result.problems).toEqual([])
       expect(aligned.result.passes).toBe(true)
+      // 只改配乐音效(音量/让路曲线、加音轨)不该把锚点表判成过期:词时间没变
+      writeFileSync(join(home, 'assets/bg.wav'), 'x')
+      expect((await inFilm('patch_film', { upsert: [{ id: 'bg', kind: 'audio', src: 'assets/bg.wav', at: 0, start: 0, end: 4, volume: 0.3, track: 'sound' }] })).result.ok).toBe(true)
+      expect((await inFilm('check_film', { aspect: 'sync' })).result.passes).toBe(true)
       // 旁白往后挪了半秒:起点不一致 + 锚点表过期
       expect((await inFilm('put_film', { film: { ...film(4), tracks: [picture, voiceAt(0.5)] } })).result.ok).toBe(true)
       const moved = await inFilm('check_film', { aspect: 'sync' })
@@ -1371,11 +1400,11 @@ describe('片子文件', () => {
 
   it('只读名单:读文件、查清单、算一算在里面;会写片子的一个都不在', () => {
     const readOnly = readOnlyToolNames()
-    for (const name of ['get_workspace', 'read_file', 'list_files', 'list_references', 'read_reference', 'read_video', 'read_research', 'check_facts', 'read_memory', 'recall', 'check_plan', 'check_film', 'check_subtitles', 'check_cues', 'list_voices', 'find_audio']) {
+    for (const name of ['get_workspace', 'read_file', 'list_files', 'list_references', 'read_reference', 'read_video', 'read_research', 'check_facts', 'read_memory', 'recall', 'check_script', 'check_film', 'check_subtitles', 'check_cues', 'list_voices', 'find_audio']) {
       expect(readOnly.has(name), name).toBe(true)
     }
     // 落盘、生成、渲染、合成、申请门禁:重发同一个调用有副作用,必须按次数熔断
-    for (const name of ['write_file', 'edit_file', 'delete_file', 'put_film', 'patch_film', 'generate_voice', 'voice_cues', 'get_media', 'make_music', 'make_sfx', 'use_audio', 'use_lib', 'use_font', 'mix_audio', 'render_stills', 'render_film', 'review_film', 'make_poster', 'export_subtitles', 'add_memory', 'add_research', 'log_decision', 'request_approval']) {
+    for (const name of ['write_file', 'edit_file', 'delete_file', 'patch_script', 'put_film', 'patch_film', 'generate_voice', 'voice_cues', 'get_media', 'make_music', 'make_sfx', 'use_audio', 'use_lib', 'use_font', 'mix_audio', 'render_stills', 'render_film', 'review_film', 'make_poster', 'export_subtitles', 'add_memory', 'add_research', 'log_decision', 'request_approval']) {
       expect(readOnly.has(name), name).toBe(false)
     }
   })
@@ -3095,6 +3124,41 @@ describe('引擎沉淀', () => {
       // 覆盖要明确同意
       expect((await call('save_engine', { name: 'paper-kit', summary: '第二版', overwrite: true })).result.ok).toBe(true)
       expect(readFileSync(guide, 'utf8')).toContain('第二版')
+    } finally {
+      rmSync(base, { recursive: true, force: true })
+    }
+  })
+
+  it('不把第三方库与字体收进引擎:自动收集跳过,点名收被拒绝,依赖与许可写进做法', async () => {
+    const { base, filmDir, call } = filmInWorkspace()
+    try {
+      await call('write_file', { file: 'common.js', content: 'window.PALETTE = { ink: "#111" };\n' })
+      const lib = await call('use_lib', { name: 'katex' })
+      expect(lib.result.ok, JSON.stringify(lib.result)).toBe(true)
+      mkdirSync(join(filmDir, 'assets/fonts/noto'), { recursive: true })
+      writeFileSync(join(filmDir, 'assets/fonts/noto/font.woff2'), 'font')
+      mkdirSync(join(filmDir, 'assets/engine/old'), { recursive: true })
+      writeFileSync(join(filmDir, 'assets/engine/old/old.js'), 'old')
+
+      const saved = await call('save_engine', { name: 'clean-kit', summary: '只收自写代码' })
+      expect(saved.result.ok, JSON.stringify(saved.result)).toBe(true)
+      expect(saved.result.files).toEqual(['common.js'])
+      expect(existsSync(join(base, 'assets/engine/clean-kit/assets/lib'))).toBe(false)
+      expect(existsSync(join(base, 'assets/engine/clean-kit/assets/fonts'))).toBe(false)
+      const guide = readFileSync(join(base, '.state/guides/engine-clean-kit.md'), 'utf8')
+      expect(guide).toContain('assets/lib/katex')
+      expect(guide).toContain('MIT')
+      expect(guide).toContain('https://katex.org')
+
+      // 点名收第三方库、字体或工作区已有引擎的文件都说清原因
+      expect((await call('save_engine', { name: 'bad-lib', summary: 'x', files: ['assets/lib/katex/katex.min.js'] })).result.error).toContain('第三方库与字体不进引擎')
+      expect((await call('save_engine', { name: 'bad-font', summary: 'x', files: ['assets/fonts/noto/font.woff2'] })).result.error).toContain('第三方库与字体不进引擎')
+      expect((await call('save_engine', { name: 'bad-old', summary: 'x', files: ['assets/engine/old/old.js'] })).result.error).toContain('已有引擎')
+
+      // 带 ../ 的写法只能落在引擎目录内,不能写到引擎目录外面
+      expect((await call('save_engine', { name: 'traversal', summary: 'x', files: ['assets/../common.js'] })).result.ok).toBe(true)
+      expect(existsSync(join(base, 'assets/engine/traversal/common.js'))).toBe(true)
+      expect(existsSync(join(base, 'assets/engine/common.js'))).toBe(false)
     } finally {
       rmSync(base, { recursive: true, force: true })
     }

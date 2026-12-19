@@ -26,6 +26,8 @@ export interface CaseInfo {
   /** 案例目录里的海报与示例片文件名 */
   poster?: string
   film?: string
+  /** 首页排序,小的在前;缺省按 id */
+  order?: number
 }
 
 export function readCase(casesDir: string, id: string): CaseInfo | null {
@@ -50,6 +52,7 @@ export function readCase(casesDir: string, id: string): CaseInfo | null {
       ...(raw.style ? { style: raw.style } : {}),
       ...(raw.poster ? { poster: raw.poster } : {}),
       ...(raw.film ? { film: raw.film } : {}),
+      ...(typeof raw.order === 'number' ? { order: raw.order } : {}),
     }
   } catch {
     return null
@@ -61,9 +64,9 @@ export function listCases(casesDir: string): CaseInfo[] {
   if (!existsSync(casesDir)) return []
   return readdirSync(casesDir)
     .filter((id) => existsSync(join(casesDir, id, 'case.json')))
-    .sort()
     .map((id) => readCase(casesDir, id))
     .filter((info): info is CaseInfo => info !== null)
+    .sort((a, b) => (a.order ?? Number.MAX_SAFE_INTEGER) - (b.order ?? Number.MAX_SAFE_INTEGER) || a.id.localeCompare(b.id))
 }
 
 /** 案例里片子文件夹的位置 */

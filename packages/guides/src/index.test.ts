@@ -16,7 +16,7 @@ describe('参考注册表', () => {
   it('内置的方法与风格都在,能读出全文', () => {
     const refs = listReferences({ home, lemoLib: null })
     expect(refs.map((ref) => ref.id)).toEqual([
-      'guide:director', 'guide:technique', 'guide:audio', 'guide:pacing', 'guide:subtitle',
+      'guide:director', 'guide:script', 'guide:storyboard', 'guide:technique', 'guide:audio', 'guide:pacing', 'guide:subtitle',
       'guide:style-keynote', 'guide:style-paper-notes', 'guide:style-blueprint-diagram', 'guide:style-chalkboard', 'guide:style-printmaking', 'guide:style-big-caption', 'guide:style-numbers', 'guide:style-documentary',
     ])
     expect(refs.filter((ref) => ref.kind === 'style')).toHaveLength(8)

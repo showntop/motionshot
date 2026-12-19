@@ -347,4 +347,14 @@ describe('配乐让路', () => {
     // 片段时长未知:没有曲线可写
     expect(duckCurve({ at: 0, start: null, end: null }, [{ from: 0, until: 1 }], 0.4, 0.25, 0.6)).toEqual([])
   })
+
+  it('旁白压到片段结尾时保持 depth:释放点不会覆盖保持点变成整段斜坡', () => {
+    // 旁白从 0 铺到片尾:结尾没有余量回升,最后一点必须还是 depth
+    const full = duckCurve({ at: 0, start: 0, end: 10 }, [{ from: 0, until: 10 }], 0.3, 0.25, 0.6)
+    expect(full).toEqual([[0, 0.3], [10, 0.3]])
+    // 片尾只剩 0.3 秒、回升要 0.6 秒:最后一点按实际回升到一半算,不直接写 1
+    const tail = duckCurve({ at: 0, start: 0, end: 12 }, [{ from: 0, until: 11.7 }], 0.3, 0.25, 0.6)
+    expect(tail.at(-1)![0]).toBe(12)
+    expect(tail.at(-1)![1]).toBeCloseTo(0.65, 2)
+  })
 })

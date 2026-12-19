@@ -7,7 +7,7 @@ import { spawn } from 'node:child_process'
 import { copyFileSync, createReadStream, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { dirname, extname, join, resolve } from 'node:path'
-import { Agent, FilmWorkspace, MAX_ATTACHMENTS, REASONING_EFFORTS, audioSources, beatsOnTimeline, fillOpenClips, llmFromEnv, llmProviders, materialsReport, normalizeReasoningEffort, providerBaseUrl, readPending, readViews, resolveLLMProvider, roundLabel, runParts, runShots, shardFile, shotLlmFromEnv, storeAttachments, usageLabel, workspaceScopeTools, workspaceSystemPrompt, type AgentEvent, type AgentOutcome, type ConversationItem, type LLM, type Pause, type RoundUsage, type StoredAttachment } from '@motionshot/agent'
+import { Agent, FilmWorkspace, MAX_ATTACHMENTS, NOTES_FILE, REASONING_EFFORTS, SCRIPT_STATE_FILE, approvalDecisionOf, audioSources, beatsOnTimeline, fillOpenClips, llmFromEnv, llmProviders, materialsReport, modeOf, normalizeReasoningEffort, providerBaseUrl, readAgentBefore, readPending, readScriptDoc, readScriptLocks, readScriptNotes, readViews, resolveLLMProvider, roundLabel, runParts, runShots, scriptStatus, shardFile, shotLlmFromEnv, storeAttachments, usageLabel, voicesByBeat, workspaceScopeTools, workspaceSystemPrompt, type AgentEvent, type AgentOutcome, type ConversationItem, type LLM, type Pause, type RoundUsage, type ScriptNote, type StoredAttachment } from '@motionshot/agent'
 import { capabilitySummary, createCapabilities, selectTts, type Capabilities } from '@motionshot/capabilities'
 import { lemoPackInfo, lemoStyleFrame, listReferences, type ReferenceOptions } from '@motionshot/guides'
 import { filmKey, pruneSegmentCache, renderFilmSmart, renderStills } from '@motionshot/render'
@@ -16,8 +16,8 @@ import { createHotFeed, listShowcase } from './inspiration.js'
 import { filmRecord, humanDecisions, libraryService, openLibraryDatabase, workspaceRecord, type FilmRow, type FilmStatus, type HumanDecisions, type WorkspaceRow } from '@motionshot/store'
 import { ffmpegPath, grabFrame, probe, review } from '@motionshot/review'
 import {
-  BRIEF_MAX, FILM_FILE, PLAN_NOTE_LOCK, STATE_DIR, cleanFilmTitle, clipLength, filmDuration, findFilm, isCapabilityQuestion, isChitchat, isPureDirective, libraryRoot, listCases, listWorkspaces, normalizePlan, parseFilm, planRowLock, prunePlanLocks, readCase, readFilmMeta, readPlan, readProject, readWorkspaceInfo, serializeFilm, slug, uniqueName, validName, writeFilmMeta, writePlan, writeWorkspaceInfo,
-  type Clip, type FilmDoc, type Override, type PlanShot, type WorkspaceEntry, type WorkspaceInfo, type WorkspacePlan,
+  BEAT_FIELDS, BEAT_ID, BRIEF_MAX, FILM_FILE, PLAN_NOTE_LOCK, STATE_DIR, autoBeatId, beatHash, cleanFilmTitle, clipLength, filmDuration, findFilm, isCapabilityQuestion, isChitchat, isPureDirective, libraryRoot, listCases, listWorkspaces, normalizePlan, parseFilm, planRowLock, prunePlanLocks, readCase, readFilmMeta, readPlan, readProject, readWorkspaceInfo, renderScriptDoc, serializeFilm, slug, uniqueName, validName, writeFilmMeta, writePlan, writeWorkspaceInfo,
+  type Beat, type BeatField, type Clip, type FilmDoc, type FilmMode, type Override, type PlanShot, type WorkspaceEntry, type WorkspaceInfo, type WorkspacePlan,
 } from '@motionshot/protocol'
 
 export interface StudioOptions {
@@ -278,6 +278,12 @@ const plusUsage = (a: RoundUsage, b: RoundUsage): RoundUsage => {
 export interface MakeProgress {
   /** treatment.md 已写 */
   treatment: boolean
+  /** 这部片子的叙事模式 */
+  mode: FilmMode
+  /** 执行文档(script.md / storyboard.md)已写 */
+  scriptDoc: boolean
+  /** 文案驱动的文案已确认且没改过;画面驱动恒为 false(分镜表随 look 确认) */
+  script: boolean
   /** 关键帧张数(不含海报) */
   stills: number
   /** 已写好的镜头页 */
@@ -458,8 +464,12 @@ const progressOf = (workspace: FilmWorkspace): MakeProgress => {
   const files = workspace.sourceFileStats().map((file) => file.ref)
   const checkpoints = workspace.checkpoints()
   const outName = workspace.rendered()?.out ?? workspace.outName()
+  const script = scriptStatus(workspace)
   return {
     treatment: files.includes('treatment.md') || Boolean(checkpoints.treatment?.decision),
+    mode: script.mode,
+    scriptDoc: script.exists,
+    script: script.mode === 'script' && script.approved,
     stills: workspace.images().filter((image) => !POSTER_REF.test(image.ref) && !REVIEW_REF.test(image.ref)).length,
     shotPages: files.filter((file) => SHOT_PAGE.test(file)).length,
     pages: pages.length,
@@ -510,6 +520,234 @@ function cuesOf(dir: string, doc: FilmDoc | null): Array<{ clipId: string; at: n
     cues.push(...own.filter((cue) => cue.at >= clip.at - 0.01 && cue.until <= clip.at + length + 0.01))
   }
   return cues
+}
+
+/** 文案页要的全部东西:逐拍内容、确认指纹、人工锁、批注、旁白与逐拍退回的可用性 */
+function scriptViewOf(workspace: FilmWorkspace) {
+  const mode = modeOf(workspace)
+  const view = readScriptDoc(workspace, mode)
+  const status = scriptStatus(workspace, mode)
+  const locks = new Set(readScriptLocks(workspace))
+  const notes = readScriptNotes(workspace)
+  const voices = voicesByBeat(workspace)
+  const before = readAgentBefore(workspace)
+  const approval = status.approval
+  const sameSay = (left: string, right: string): boolean => left.replace(/\s+/g, '') === right.replace(/\s+/g, '')
+  const beats = view.doc.beats.map((beat) => {
+    const hash = beatHash(beat)
+    const say = beat.fields.say?.trim() ?? ''
+    const voice = voices.get(beat.id) ?? null
+    const state = !approval ? 'draft' : status.changed.includes(beat.id) ? (approval.beats[beat.id] ? 'edited' : 'added') : 'approved'
+    return {
+      id: beat.id,
+      title: beat.title,
+      seconds: beat.seconds,
+      fields: beat.fields,
+      hash,
+      state,
+      locked: locks.has(beat.id),
+      revertable: Boolean(before && beat.id in before.beats),
+      notes: notes.filter((note) => note.beat === beat.id).map((note) => note.id),
+      voice: voice ? { ref: voice.ref, duration: voice.duration, text: voice.text, matches: sameSay(voice.text, say) } : null,
+    }
+  })
+  return {
+    mode,
+    file: view.file,
+    exists: view.exists,
+    preamble: view.doc.preamble,
+    beats,
+    totalSeconds: status.totalSeconds,
+    approved: status.approved,
+    stale: status.stale,
+    approvedAt: status.approvedAt,
+    changed: status.changed,
+    removed: status.removed,
+    notes,
+    locks: [...locks],
+    agentBeforeRound: before?.round ?? null,
+    quick: true,
+  }
+}
+
+type BeatEditResult = { ok: true; changed: boolean } | { ok: false; code: number; error: string }
+
+/** 工作台手改一拍:保存 / 新增 / 删除。人改过就上锁(agent 不再覆盖),并以人为准直接写文件 */
+function editScriptBeat(workspace: FilmWorkspace, body: Record<string, unknown>): BeatEditResult {
+  const mode = modeOf(workspace)
+  const view = readScriptDoc(workspace, mode)
+  const beats: Beat[] = view.doc.beats.map((beat) => ({ ...beat, fields: { ...beat.fields } }))
+  const locks = new Set(readScriptLocks(workspace))
+  const op = typeof body.op === 'string' && body.op ? body.op : 'save'
+  const pickFields = (): Partial<Record<BeatField, string>> | { error: string } => {
+    const raw = body.fields
+    if (raw === undefined || raw === null) return {}
+    if (typeof raw !== 'object' || Array.isArray(raw)) return { error: 'fields 要是对象' }
+    const out: Partial<Record<BeatField, string>> = {}
+    for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+      if (!(BEAT_FIELDS as readonly string[]).includes(key)) return { error: `未知字段:${key}` }
+      if (typeof value !== 'string') return { error: `字段 ${key} 要是字符串` }
+      if (value.trim()) out[key as BeatField] = value.trim()
+    }
+    return out
+  }
+  const hasFields = body.fields !== undefined && body.fields !== null
+  const fields = pickFields()
+  if ('error' in fields) return { ok: false, code: 400, error: fields.error }
+  const secondsOf = (value: unknown): number | null | string => {
+    if (value === undefined || value === null || value === '') return null
+    const seconds = Number(value)
+    return Number.isFinite(seconds) && seconds > 0 ? Math.round(seconds * 100) / 100 : '秒数要大于 0'
+  }
+  const write = (): void => {
+    workspace.writeHuman(view.file, renderScriptDoc({ preamble: view.doc.preamble, beats }))
+    workspace.writeHumanState(SCRIPT_STATE_FILE, { locks: [...locks] })
+  }
+  if (op === 'save') {
+    const id = typeof body.id === 'string' ? body.id.trim() : ''
+    const index = beats.findIndex((beat) => beat.id === id)
+    if (index < 0) return { ok: false, code: 404, error: `没有这一拍:${id}` }
+    const current = beats[index]!
+    const base = typeof body.baseHash === 'string' ? body.baseHash : ''
+    if (base && base !== beatHash(current)) return { ok: false, code: 409, error: `第 ${id} 拍刚被改过(可能 agent 正在改):刷新后再保存` }
+    const next: Beat = { ...current, fields: { ...current.fields } }
+    if (typeof body.title === 'string' && body.title.trim()) next.title = body.title.trim()
+    if (body.seconds !== undefined) {
+      const seconds = secondsOf(body.seconds)
+      if (typeof seconds === 'string') return { ok: false, code: 400, error: seconds }
+      next.seconds = seconds
+    }
+    for (const key of BEAT_FIELDS) next.fields[key] = hasFields ? fields[key] : current.fields[key]
+    for (const key of BEAT_FIELDS) if (!next.fields[key]?.trim()) delete next.fields[key]
+    if (beatHash(next) === beatHash(current)) return { ok: true, changed: false }
+    beats[index] = next
+    locks.add(id)
+    write()
+    return { ok: true, changed: true }
+  }
+  if (op === 'add') {
+    const used = new Set(beats.map((beat) => beat.id))
+    const after = typeof body.after === 'string' ? body.after.trim() : ''
+    let at = beats.length
+    if (after) {
+      const found = beats.findIndex((beat) => beat.id === after)
+      if (found < 0) return { ok: false, code: 404, error: `after 指向的拍不存在:${after}` }
+      at = found + 1
+    }
+    const id = typeof body.id === 'string' && body.id.trim() ? body.id.trim() : autoBeatId(beats, after)
+    if (!BEAT_ID.test(id)) return { ok: false, code: 400, error: '编号只能用小写字母、数字和连字符' }
+    if (used.has(id)) return { ok: false, code: 409, error: `拍 ${id} 已经存在` }
+    const title = typeof body.title === 'string' ? body.title.trim() : ''
+    if (!title) return { ok: false, code: 400, error: '新拍要给标题' }
+    const seconds = secondsOf(body.seconds)
+    if (typeof seconds === 'string') return { ok: false, code: 400, error: seconds }
+    beats.splice(at, 0, { id, title, seconds, fields })
+    locks.add(id)
+    write()
+    return { ok: true, changed: true }
+  }
+  if (op === 'remove') {
+    const id = typeof body.id === 'string' ? body.id.trim() : ''
+    const index = beats.findIndex((beat) => beat.id === id)
+    if (index < 0) return { ok: false, code: 404, error: `没有这一拍:${id}` }
+    beats.splice(index, 1)
+    locks.delete(id)
+    write()
+    return { ok: true, changed: true }
+  }
+  return { ok: false, code: 400, error: 'op 只能是 save / add / remove' }
+}
+
+/** 逐拍退回:把这一拍恢复到 agent 这一轮第一次改它之前的样子(新加的拍就是删掉) */
+function revertScriptBeat(workspace: FilmWorkspace, id: string): BeatEditResult {
+  const mode = modeOf(workspace)
+  const view = readScriptDoc(workspace, mode)
+  const before = readAgentBefore(workspace)
+  if (!before || !(id in before.beats)) return { ok: false, code: 404, error: `第 ${id} 拍没有可以退回的改动` }
+  const beats: Beat[] = view.doc.beats.map((beat) => ({ ...beat, fields: { ...beat.fields } }))
+  const locks = new Set(readScriptLocks(workspace))
+  const original = before.beats[id]!
+  const index = beats.findIndex((beat) => beat.id === id)
+  if (original === null) {
+    if (index >= 0) beats.splice(index, 1)
+    locks.delete(id)
+  } else {
+    const restored: Beat = { ...original, fields: { ...original.fields } }
+    if (index >= 0) beats[index] = restored
+    else beats.push(restored)
+    locks.add(id)
+  }
+  const remaining = { ...before.beats }
+  delete remaining[id]
+  workspace.writeHuman(view.file, renderScriptDoc({ preamble: view.doc.preamble, beats }))
+  workspace.writeHumanState(SCRIPT_STATE_FILE, { locks: [...locks] })
+  workspace.writeHumanState('script-agent.json', { before: { ...before, beats: remaining } })
+  return { ok: true, changed: true }
+}
+
+/** 批注的增删改与状态:用户写的批注由人这一侧直接落盘(不进变更集) */
+function editNotes(workspace: FilmWorkspace, body: Record<string, unknown>): { ok: true; notes: ScriptNote[] } | { ok: false; code: number; error: string } {
+  const items = readScriptNotes(workspace)
+  const view = readScriptDoc(workspace)
+  const op = typeof body.op === 'string' ? body.op : 'add'
+  const write = (next: ScriptNote[]): { ok: true; notes: ScriptNote[] } => {
+    workspace.writeHumanState(NOTES_FILE, { items: next })
+    return { ok: true, notes: next }
+  }
+  if (op === 'add') {
+    const beat = typeof body.beat === 'string' ? body.beat.trim() : ''
+    const note = typeof body.note === 'string' ? body.note.trim() : ''
+    const quote = typeof body.quote === 'string' ? body.quote.trim() : ''
+    if (!beat || !note) return { ok: false, code: 400, error: '批注要给拍编号与意见' }
+    if (!view.doc.beats.some((item) => item.id === beat)) return { ok: false, code: 404, error: `没有这一拍:${beat}` }
+    const max = items.reduce((acc, item) => Math.max(acc, Number(/^n(\d+)$/.exec(item.id)?.[1] ?? 0)), 0)
+    const entry: ScriptNote = { id: `n${max + 1}`, beat, quote: quote.slice(0, 200), note: note.slice(0, 500), at: new Date().toISOString(), status: 'open' }
+    return write([...items, entry])
+  }
+  const id = typeof body.id === 'string' ? body.id.trim() : ''
+  const index = items.findIndex((item) => item.id === id)
+  if (index < 0) return { ok: false, code: 404, error: `没有这条批注:${id}` }
+  if (op === 'delete') return write(items.filter((item) => item.id !== id))
+  if (op === 'update') {
+    const note = typeof body.note === 'string' ? body.note.trim() : ''
+    if (!note) return { ok: false, code: 400, error: '批注不能为空' }
+    const next = [...items]
+    next[index] = { ...items[index]!, note: note.slice(0, 500) }
+    return write(next)
+  }
+  if (op === 'resolve') {
+    const next = [...items]
+    next[index] = { ...items[index]!, status: 'resolved', outcome: 'kept', reply: '用户标记已解决' }
+    return write(next)
+  }
+  if (op === 'reopen') {
+    const next = [...items]
+    next[index] = { ...items[index]!, status: 'open' }
+    return write(next)
+  }
+  return { ok: false, code: 400, error: 'op 只能是 add / update / delete / resolve / reopen' }
+}
+
+/** 划词快改的候选:优先按 JSON 字符串数组解析,读不出来就按行拆 */
+function quickCandidates(reply: string): string[] {
+  const start = reply.indexOf('[')
+  const end = reply.lastIndexOf(']')
+  if (start >= 0 && end > start) {
+    try {
+      const parsed = JSON.parse(reply.slice(start, end + 1)) as unknown
+      if (Array.isArray(parsed)) {
+        const list = parsed.filter((item): item is string => typeof item === 'string' && item.trim() !== '').map((item) => item.trim()).slice(0, 3)
+        if (list.length > 0) return list
+      }
+    } catch {
+      // 落到按行拆
+    }
+  }
+  return reply
+    .split('\n')
+    .map((line) => line.replace(/^\s*(?:[-*]|\d+[.)、])\s*/, '').replace(/^["'“”]+|["'“”]+$/g, '').trim())
+    .filter(Boolean)
+    .slice(0, 3)
 }
 
 /** 从用户第一句话里取一个像名字的短句(去掉指挥语与体裁词,最多 24 字) */
@@ -959,9 +1197,13 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
     const meta = readFilmMeta(workspace.home)
     const images = workspace.images()
     const fileRefs = files.map((file) => file.ref)
+    const script = scriptViewOf(workspace)
     return {
       name: film,
       title: meta.label ?? film,
+      /** 叙事模式与文案/分镜表全文:文案页读它 */
+      mode: script.mode,
+      script,
       variantOf: row?.variantOf ? (library.library.findFilmById(row.variantOf)?.slug ?? null) : null,
       /** 这部片子的一句话需求、主题与叙事、旁白音色 */
       brief: meta.brief ?? null,
@@ -995,8 +1237,8 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
       attachments: attachmentsView(ws, film, workspace),
       files: fileRefs,
       savedAt,
-      /** 步骤条:定方案、看画面是否已过,做片子与交付哪一步在进行 */
-      steps: { treatment: checkpoints.treatment?.approved === true || Boolean(checkpoints.treatment?.decision) || fileRefs.includes('treatment.md'), look: checkpoints.look?.approved === true, now: delivered ? null : 'making' },
+      /** 步骤条:定方案、文案确认(文案驱动)、看画面是否已过,做片子与交付哪一步在进行 */
+      steps: { treatment: checkpoints.treatment?.approved === true || Boolean(checkpoints.treatment?.decision) || fileRefs.includes('treatment.md'), script: script.mode === 'script' ? script.approved : null, look: checkpoints.look?.approved === true, now: delivered ? null : 'making' },
       /** 用户在提案里选中的风格/结构:主区与进度读它,不再回头猜 */
       decision: workspace.decision('treatment'),
       /** 制作进度卡:每一步都按落盘的实物算 */
@@ -1738,7 +1980,7 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
         }
         return json(res, 200, { name })
       }
-      const api = /^\/api\/workspaces\/([a-z0-9-]+)\/films\/([a-z0-9-]+)(?:\/(agent|answer|attachments|events|stop|overrides|undo|render|rename|voice|thumb|direct|shots|fix-clips))?$/.exec(path)
+      const api = /^\/api\/workspaces\/([a-z0-9-]+)\/films\/([a-z0-9-]+)(?:\/(agent|answer|attachments|events|stop|overrides|undo|render|rename|voice|thumb|direct|shots|fix-clips|mode|notes|script-beat|script-revert|script-approve|script-quick))?$/.exec(path)
       if (api) {
         const [, ws, film, action] = api as unknown as [string, string, string, string | undefined]
         const session = sessionOf(ws, film)
@@ -1827,6 +2069,12 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
           const text = message || '看看这些附件'
           const attachmentNames = attached.map((item) => item.name)
           const shown = attachmentNames.length > 0 ? `${text}\n附件：${attachmentNames.join('、')}` : text
+          // 随消息发出去的是文案批注:标成已发出,agent 在 patch_script 里逐条回执
+          const noteIds = Array.isArray(body.noteIds) ? body.noteIds.filter((id): id is string => typeof id === 'string' && id !== '') : []
+          if (noteIds.length > 0) {
+            const items = readScriptNotes(session.workspace).map((note) => (noteIds.includes(note.id) && note.status !== 'resolved' ? { ...note, status: 'sent' as const } : note))
+            session.workspace.writeHumanState(NOTES_FILE, { items })
+          }
           // 工作区交接过来的第一句:片名与需求已经在 create_film 里定过,别拿交接语再做一次取名/需求
           const handoff = body.handoff === true
           // stream:false 时立刻回"已开始",事件走订阅接口(前端用能自动重连的 EventSource)
@@ -1970,7 +2218,76 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
             })
           return json(res, 202, { started: true, shots: shots.length })
         }
+        if (action === 'notes') {
+          // 批注是人的意见:agent 跑着时也能继续写、改、删、标记已解决;发出去时才标成已发出
+          const result = editNotes(session.workspace, body)
+          if (!result.ok) return json(res, result.code, { error: result.error })
+          return json(res, 200, { ok: true, notes: result.notes, state: stateOf(ws, film) })
+        }
         if (session.busy) return json(res, 409, { error: '这一轮还在进行,等它结束再操作' })
+        if (action === 'mode') {
+          const mode = body.mode === 'script' ? 'script' : body.mode === 'visual' ? 'visual' : ''
+          if (!mode) return json(res, 400, { error: 'mode 只能是 script 或 visual' })
+          const meta = readFilmMeta(session.workspace.home)
+          if (mode !== modeOf(session.workspace) && (existsSync(session.workspace.path('script.md')) || existsSync(session.workspace.path('storyboard.md')))) {
+            return json(res, 409, { error: '执行文档已经写出来了:叙事模式不能再切。要换模式得先把已经写出的文档删掉重来' })
+          }
+          writeFilmMeta(session.workspace.home, { ...meta, mode })
+          return json(res, 200, { ok: true, state: stateOf(ws, film) })
+        }
+        if (action === 'script-beat') {
+          const result = editScriptBeat(session.workspace, body)
+          if (!result.ok) return json(res, result.code, { error: result.error })
+          return json(res, 200, { ok: true, changed: result.changed, state: stateOf(ws, film) })
+        }
+        if (action === 'script-revert') {
+          const result = revertScriptBeat(session.workspace, String(body.id ?? '').trim())
+          if (!result.ok) return json(res, result.code, { error: result.error })
+          return json(res, 200, { ok: true, state: stateOf(ws, film) })
+        }
+        if (action === 'script-approve') {
+          const mode = modeOf(session.workspace)
+          if (mode !== 'script') return json(res, 400, { error: '画面驱动没有逐句文案:分镜表随分镜确认一起确认' })
+          if (session.agent?.pending?.pause.kind === 'approval' && session.agent.pending.pause.stage === 'script') {
+            return json(res, 409, { error: 'agent 正在等你确认文案:请在对话里点「批准」,它会接着往下做' })
+          }
+          const view = readScriptDoc(session.workspace, mode)
+          if (!view.exists || view.doc.beats.length === 0) return json(res, 400, { error: '还没有文案:先让 agent 把逐拍文案写出来' })
+          const missing = view.doc.beats.filter((beat) => !beat.fields.say?.trim()).map((beat) => beat.id)
+          if (missing.length > 0) return json(res, 400, { error: `这些拍还没有口播,补齐再确认:${missing.join('、')}` })
+          if (!session.human) return json(res, 500, { error: '没有接上人的决定通道:文案确认只能由人来做' })
+          session.human.approve('script', { summary: typeof body.summary === 'string' && body.summary.trim() ? body.summary.trim() : '文案已确认', decision: approvalDecisionOf(view.doc.beats) })
+          session.workspace.appendDecision({ category: 'approval', subject: 'script', choice: '批准', reason: '工作台文案页确认' })
+          return json(res, 200, { ok: true, state: stateOf(ws, film) })
+        }
+        if (action === 'script-quick') {
+          // 划词快改:只改一段话,不走 agent 循环;不看事实台账,替换后界面标「待核事实」
+          if (!llm) return json(res, 409, { error: '没有配置模型,不能快改' })
+          const selected = String(body.text ?? '').trim()
+          if (!selected) return json(res, 400, { error: '要先选中一段文字' })
+          if (selected.length > 600) return json(res, 400, { error: '一次最多改 600 字' })
+          const actionKind = String(body.action ?? 'rephrase')
+          const presets: Record<string, string> = {
+            shorter: '改得更短、更利落,不丢信息',
+            spoken: '改得更口语、更像对人说话,短句,一口气说得完',
+            stronger: '改得更有力、更有记忆点,不夸张、不喊口号',
+            rephrase: '换一种说法,意思不变',
+          }
+          const instruction = actionKind === 'custom' ? String(body.instruction ?? '').trim().slice(0, 200) : presets[actionKind]
+          if (!instruction) return json(res, 400, { error: '快改要给一个动作或要求' })
+          const context = String(body.context ?? '').trim().slice(0, 400)
+          const reply = await llm.chat({
+            messages: [
+              { role: 'system', content: '你是文案编辑。只输出一个 JSON 字符串数组,给 3 个候选,不要编号,不要解释。保持原意,数字、人名、专有名词与事实一个都不能改;用原文的语言。' },
+              { role: 'user', content: `${context ? `所在段落(只作语境,不要一起改):\n${context}\n\n` : ''}要改的文字:\n${selected}\n\n要求:${instruction}` },
+            ],
+            tools: [],
+          })
+          const raw = typeof reply.content === 'string' ? reply.content : ''
+          const candidates = quickCandidates(raw)
+          if (candidates.length === 0) return json(res, 502, { error: '模型没有给出可用的候选,再试一次' })
+          return json(res, 200, { ok: true, candidates })
+        }
         if (action === 'overrides') {
           const saved = setOverrides(ws, film, session, String(body.clipId ?? ''), body.overrides as Override[])
           return json(res, saved.code, saved.body)

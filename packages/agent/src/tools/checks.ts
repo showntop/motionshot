@@ -11,36 +11,16 @@ import { checkFilm } from '@motionshot/render'
 import type { FilmWorkspace } from '../film-workspace.js'
 import { materialsReport } from '../materials.js'
 import { musicRecordOf } from './assets.js'
-import { PART_FILM_SECONDS } from './parts.js'
 import { fontSubsetReport } from './fonts.js'
 import { done, fail, fileHash, num, schema, str, tryRead, type ToolDefinition, type ToolRun } from './shared.js'
 import { musicClipOf, readBeats } from './beats.js'
 import { VOICE_FILE, anchorDriftMs, computeVoiceAnchors, pairOf, parseVoiceFile } from './voice.js'
-
-/** 单片上限:30 分钟 */
-const MAX_FILM_SECONDS = 1800
 
 const round2 = (value: number): number => Math.round(value * 100) / 100
 
 /** 旁白的字数:只数要念出来的字符(汉字、字母、数字),标点和空白不算 */
 function spokenChars(text: string): number {
   return (text.match(/[\p{L}\p{N}]/gu) ?? []).length
-}
-
-interface PlanSegment {
-  id?: unknown
-  seconds?: unknown
-  narration?: unknown
-}
-
-function planSegments(value: unknown): Array<{ id: string; seconds: number; narration: string }> {
-  if (!Array.isArray(value)) throw new Error('segments 要是数组:每段 { id, seconds, narration? }')
-  return value.map((raw, index) => {
-    const item = (raw ?? {}) as PlanSegment
-    const seconds = Number(item.seconds)
-    if (!Number.isFinite(seconds) || seconds < 0) throw new Error(`第 ${index + 1} 段的 seconds 要是非负数字`)
-    return { id: typeof item.id === 'string' ? item.id : `第 ${index + 1} 段`, seconds, narration: typeof item.narration === 'string' ? item.narration : '' }
-  })
 }
 
 interface SubtitleLine {
@@ -170,51 +150,6 @@ export function densityOf(film: FilmDoc | null | undefined, limits: { maxShotSec
 }
 
 export const checkTools: ToolDefinition[] = [
-  {
-    name: 'check_plan',
-    readOnly: true,
-    description:
-      '核对策划:把各段的秒数(和要念的旁白)传进来,工具返回合计、与目标差多少、每段旁白按语速够不够说。写完 treatment.md 后调一次,不要自己心算。',
-    parameters: schema({
-      target: num('目标总秒数'),
-      segments: { type: 'array', items: { type: 'object' }, description: '每段 { id, seconds, narration? };narration 是这段要念的话' },
-      rate: num('语速:每秒念多少个字;缺省 4(中文)'),
-    }, ['target', 'segments']),
-    async run(args) {
-      const target = Number(args.target)
-      if (!Number.isFinite(target) || target <= 0) return fail('target 要大于 0')
-      const rate = typeof args.rate === 'number' && args.rate > 0 ? args.rate : 4
-      let segments: Array<{ id: string; seconds: number; narration: string }>
-      try {
-        segments = planSegments(args.segments)
-      } catch (error) {
-        return fail(error)
-      }
-      const total = round2(segments.reduce((sum, segment) => sum + segment.seconds, 0))
-      const notes: string[] = []
-      if (target > MAX_FILM_SECONDS) notes.push(`目标 ${target} 秒超过单片上限 ${MAX_FILM_SECONDS} 秒(30 分钟)`)
-      if (target > PART_FILM_SECONDS && segments.length < 2) notes.push(`超过 ${PART_FILM_SECONDS} 秒的片子可以在内部拆段:每段 2–5 分钟,不需要请用户确认`)
-      const rows = segments.map((segment) => {
-        const chars = spokenChars(segment.narration)
-        const needs = round2(chars / rate)
-        return { id: segment.id, seconds: segment.seconds, chars, needsSeconds: needs, over: needs > segment.seconds }
-      })
-      const narrationSeconds = round2(rows.reduce((sum, row) => sum + row.needsSeconds, 0))
-      return done({
-        target,
-        total,
-        diff: round2(total - target),
-        onTarget: Math.abs(total - target) <= Math.max(1, target * 0.05),
-        narrationChars: rows.reduce((sum, row) => sum + row.chars, 0),
-        narrationSeconds,
-        // 旁白说完至少要占七成时间,不然画面只能干等
-        narrationShare: total > 0 ? round2(narrationSeconds / total) : 0,
-        overSegments: rows.filter((row) => row.over).map((row) => row.id),
-        segments: rows,
-        ...(notes.length > 0 ? { notes } : {}),
-      })
-    },
-  },
   {
     name: 'check_film',
     readOnly: true,
@@ -579,7 +514,7 @@ async function checkSync(ctx: { workspace: FilmWorkspace }, detail: boolean): Pr
         else problems.push(`${VOICE_FILE} 读不出来(被手改坏了?):重新跑 voice_cues`)
       } else if (saved.fingerprint !== anchors.fingerprint) {
         driftMs = anchorDriftMs(saved, anchors)
-        problems.push(`${VOICE_FILE} 过期了(剪辑单或旁白变过)${driftMs === null ? '' : `,和现在的词时间最多差 ${driftMs} 毫秒`}:重新跑 voice_cues,页面里的节点才会跟着新的词时间走`)
+        problems.push(`${VOICE_FILE} 过期了(旁白或画面片段的时间变过)${driftMs === null ? '' : `,和现在的词时间最多差 ${driftMs} 毫秒`}:重新跑 voice_cues,页面里的节点才会跟着新的词时间走`)
       }
       // 页面有没有真的按词取时间:读了锚点表但取法不对,和没读一样会漂开。
       // 当数组用是运行期必然失败,算问题;只是没直接下标取(先赋给变量再取)证明不了,只提醒

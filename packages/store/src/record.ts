@@ -76,8 +76,8 @@ export interface LibraryRecord {
 
 /** 只能由人写的决定:门禁批准、提案里的选择、手改补丁 */
 export interface HumanDecisions {
-  /** 批准一个阶段;之前选中的那一版与说明保留 */
-  approve(stage: string, input?: { summary?: string }): CheckpointRow
+  /** 批准一个阶段;之前选中的那一版与说明保留。decision 给出时一并记下(如文案确认时各拍的指纹) */
+  approve(stage: string, input?: { summary?: string; decision?: unknown }): CheckpointRow
   /** 用户在提案里选了一版:记成这一阶段的决定;invalidate 里的阶段之前确认过的不再作数 */
   choose(stage: string, decision: unknown, input?: { summary?: string; invalidate?: string[] }): CheckpointRow
   /** 整个片段的手改换成这一份;空数组就是清掉 */

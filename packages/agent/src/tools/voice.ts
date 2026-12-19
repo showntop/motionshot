@@ -101,8 +101,20 @@ export function computeVoiceAnchors(workspace: FilmWorkspace, film: FilmDoc): Vo
       words: placed,
     })
   }
-  const filmHtml = readFileSync(workspace.path('film.html'), 'utf8')
-  return { fingerprint: shortHash('voice', filmHtml, ...parts), shots, missing }
+  // 指纹只看会改变词时间的东西:旁白与配对画面片段的起止/偏移、逐词表、缺词条目。
+  // 不拿整份 film.html 算:配乐/音效的音量与让路曲线、其它轨道的改动不该把锚点表判成过期
+  const timing = shots.map((shot) => ({
+    shot: shot.shot,
+    audio: shot.audio,
+    page: shot.page,
+    film: shot.film,
+    pageSpan: shot.pageSpan,
+  }))
+  return {
+    fingerprint: shortHash('voice', JSON.stringify(timing), JSON.stringify(missing), ...parts),
+    shots,
+    missing,
+  }
 }
 
 export function renderVoiceFile(anchors: VoiceAnchors): string {

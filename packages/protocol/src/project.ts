@@ -150,6 +150,8 @@ export function readProject(projectDir: string): ReadResult {
   }
 
   for (const track of doc.tracks) {
+    // 只放声音的轨道(配乐、音效各一条或合在一起)可以放不标镜头的音频;和画面混在同一条轨道才提醒
+    const audioOnly = track.clips.every((clip) => clip.kind === 'audio')
     for (const clip of track.clips) {
       const tag = `片段 ${clip.id}`
       if (resolve(dir, clip.src) !== dir && !resolve(dir, clip.src).startsWith(dir + sep)) {
@@ -202,11 +204,11 @@ export function readProject(projectDir: string): ReadResult {
           clipId: clip.id,
         })
       }
-      if (clip.kind === 'audio' && !clip.shot && track.id !== SOUND_TRACK) {
+      if (clip.kind === 'audio' && !clip.shot && !audioOnly) {
         issues.push({
           level: 'warning',
           code: 'unlabeled_audio',
-          message: `声音片段 ${clip.id} 没有标镜头 id;配乐/音效请放在 id="${SOUND_TRACK}" 的轨道里`,
+          message: `声音片段 ${clip.id} 没有标镜头 id,和画面片段放在同一条轨道里;配乐/音效请放在只放声音的轨道里(常用 id="${SOUND_TRACK}";和别的声音重叠时另开一条,如 id="sfx")`,
           clipId: clip.id,
         })
       }

@@ -9,7 +9,8 @@ import { measureSegmentLoudness, probe } from '@motionshot/review'
 import { commitFilm, done, fail, num, schema, tryRead, type ToolDefinition } from './shared.js'
 
 /** 旁白段内,人声至少要比配乐高这么多 dB(缺省目标) */
-export const DEFAULT_VOICE_OVER_MUSIC_DB = 14
+// 体检的下限是 12 dB:旁白段内逐段量、配乐起伏与片段音量都算进去,比整段中位数口径低 2–3 dB,留 4 dB 余量
+export const DEFAULT_VOICE_OVER_MUSIC_DB = 16
 /** 压低量有下限:再响的配乐也不能压到听不见,压到底还差得多就该重新生成配乐 */
 const MIN_DEPTH = 0.02
 
@@ -46,7 +47,7 @@ export const mixTools: ToolDefinition[] = [
   {
     name: 'mix_audio',
     description:
-      '按旁白给配乐让路:先量旁白与配乐的实际电平,再按目标信噪比(缺省旁白段内人声比配乐高 14 dB)算出每段配乐要压到多少,写进剪辑单的 volume 覆盖(打开 film.html 就能看到,也能手改;用户手改过或锁定的片段不动)。配乐本身太响、压到底也够不着时会报出来,这时要重新生成配乐或给配乐片段加静态 volume。同时报出旁白比画面长的镜头。排好剪辑单、配好旁白之后调一次。',
+      '按旁白给配乐让路:先量旁白与配乐的实际电平,再按目标信噪比(缺省旁白段内人声比配乐高 16 dB)算出每段配乐要压到多少,写进剪辑单的 volume 覆盖(打开 film.html 就能看到,也能手改;用户手改过或锁定的片段不动)。配乐本身太响、压到底也够不着时会报出来,这时要重新生成配乐或给配乐片段加静态 volume。同时报出旁白比画面长的镜头。排好剪辑单、配好旁白之后调一次。',
     parameters: schema({
       clips: { type: 'array', items: { type: 'string' }, description: '要压低的配乐片段 id;缺省:所有没标 data-shot、时长超过 4 秒的音频片段(短的是音效,不压)' },
       targetDb: num(`旁白段内人声比配乐高多少 dB;缺省 ${DEFAULT_VOICE_OVER_MUSIC_DB}`),

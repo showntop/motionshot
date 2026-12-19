@@ -148,6 +148,13 @@ describe('回执进对话前缩短', () => {
     expect(projected.images).toEqual([])
   })
 
+  it('review_film 失败时保留 error 等字段,不拼联系表提示', () => {
+    const projected = projectForModel('review_film', { ok: false, code: 'tool_error', error: '成片不存在:main.mp4(先 render_film)' }, [])
+    const body = JSON.parse(projected.content) as Record<string, unknown>
+    expect(body).toMatchObject({ ok: false, code: 'tool_error', error: '成片不存在:main.mp4(先 render_film)' })
+    expect(String(body.note ?? '')).not.toContain('联系表')
+  })
+
   it('review_film 的结论按严重程度排:音轨结论与 error 不被黑帧、静止挤掉', () => {
     // 真实片子:92 条里前 20 条全是黑帧与静止,音轨和谐(人声/配乐/音效)排在后面,按生成顺序截断就全丢了
     const findings = [

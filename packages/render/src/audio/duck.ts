@@ -53,13 +53,29 @@ export function duckCurve(clip: DuckClip, regions: DuckSpan[], depth: number, at
   }
   const length = clip.end !== null && clip.start !== null ? (clip.end - clip.start) / speed : null
   if (length === null) return points
+  const clipEnd = clip.at + length
   push(clip.at, 1)
   for (const region of regions) {
-    if (region.until + release <= clip.at || region.from - attack >= clip.at + length) continue
-    push(region.from - attack, 1)
-    push(region.from, depth)
+    if (region.until + release <= clip.at || region.from - attack >= clipEnd) continue
+    if (region.from <= clip.at) {
+      // 片段开始时已经在压低段里:第一点直接是 depth,不能先写 1
+      push(clip.at, depth)
+    } else {
+      push(region.from - attack, 1)
+      push(region.from, depth)
+    }
     push(region.until, depth)
-    push(region.until + release, 1)
+    // 只有人声结束后片段里还有时间才回升;没有余量就不写释放点——
+    // 否则释放点会被夹到片段结尾,和保持点同一时刻、覆盖成 1,整条曲线从 depth 一路斜坡升回 1
+    if (region.until < clipEnd - 1e-3) {
+      if (release <= 0) {
+        push(region.until + 0.001, 1)
+      } else {
+        const releaseEnd = Math.min(region.until + release, clipEnd)
+        const fraction = Math.min(1, (releaseEnd - region.until) / release)
+        push(releaseEnd, depth + (1 - depth) * fraction)
+      }
+    }
   }
   return points
 }
