@@ -2161,8 +2161,16 @@ describe('工作台:文案页接口', () => {
     expect(approved.state.script).toMatchObject({ approved: true, stale: false })
     expect(approved.state.steps.look).toBe(true)
     expect(approved.state.progress.look).toBe(true)
-    // 改文案:文案与 look 都过期(脚本页显示文案改动,确认页显示 look 改动)
-    const beat02 = approved.state.script.beats[1]
+    // 只改画面/屏显等分镜字段:文案确认保持有效,只有 look 过期
+    const beat01 = approved.state.script.beats[0]
+    const visualEdit = await post('/api/workspaces/demo/films/main/script-beat', { op: 'save', id: '01', baseHash: beat01.hash, fields: { say: '一句话说清它是什么', visual: '改成暖色底', screen: '改编后的开场' } })
+    expect(visualEdit.state.script).toMatchObject({ approved: true, stale: false })
+    expect(visualEdit.state.look).toMatchObject({ approved: false, stale: true, changed: ['01'] })
+    expect(visualEdit.state.progress.look).toBe(false)
+    const reapproved = await post('/api/workspaces/demo/films/main/look-approve', {})
+    expect(reapproved.ok).toBe(true)
+    // 改口播:文案与 look 都过期(脚本页显示文案改动,确认页显示 look 改动)
+    const beat02 = reapproved.state.script.beats[1]
     const edited = await post('/api/workspaces/demo/films/main/script-beat', { op: 'save', id: '02', baseHash: beat02.hash, fields: { say: '换一句再看。' } })
     expect(edited.state.script).toMatchObject({ approved: false, stale: true, changed: ['02'] })
     expect(edited.state.look).toMatchObject({ approved: false, stale: true, changed: ['02'] })

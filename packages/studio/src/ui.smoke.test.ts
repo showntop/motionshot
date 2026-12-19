@@ -373,9 +373,11 @@ describe.skipIf(!enabled)('工作台 UI 冒烟', () => {
     page.on('pageerror', (error) => pageErrors.push(error.message))
     await page.addInitScript(() => localStorage.setItem('motionshot.selection', JSON.stringify({ workspace: 'demo', film: 'main' })))
     await page.goto(studio.url, { waitUntil: 'domcontentloaded' })
-    // 默认落在分镜页:页头读 look 状态并给确认页入口;对话栏里是逐镜确认卡
-    await page.waitForSelector('#scriptView:not([hidden]) .sc-beat', { timeout: 20_000 })
-    expect(await page.textContent('#scriptView .sc-top')).toContain('待你确认')
+    // 画面驱动:顶栏只留「关键帧」页签,默认就落在这一页;分镜表从页头的「改分镜」进
+    await page.waitForSelector('#lookView:not([hidden]) .lk-stage', { timeout: 20_000 })
+    expect(await page.locator('#viewScript').isHidden()).toBe(true)
+    expect(await page.textContent('#lookView .lk-top')).toContain('待你确认')
+    expect(await page.locator('#lookView [data-look-script]').count()).toBe(1)
     await page.waitForSelector('#msgs .lk-ask .lk-ask-row')
     expect(await page.locator('#msgs .lk-ask .lk-ask-row').count()).toBe(2)
     // 确认卡里每镜带关键帧缩略图,能直接看效果;缺关键帧不会误报「已齐」
@@ -454,15 +456,27 @@ describe.skipIf(!enabled)('工作台 UI 冒烟', () => {
       body: JSON.stringify({ op: 'save', id: '01', baseHash: beat.hash, fields: { visual: '改成暖色底', screen: '开场', keyframe: '2s 出字' } }),
     })
     await page.reload({ waitUntil: 'domcontentloaded' })
-    await page.waitForSelector('#viewScript:not([hidden])', { timeout: 20_000 })
-    await page.click('#viewScript')
-    await page.waitForSelector('#scriptView:not([hidden]) .sc-beat', { timeout: 20_000 })
-    expect(await page.textContent('#scriptView .sc-top')).toContain('已确认 · 有改动')
+    await page.waitForSelector('#viewReview:not([hidden])', { timeout: 20_000 })
+    expect(await page.locator('#viewScript').isHidden()).toBe(true)
     await page.click('#viewReview')
     await page.waitForSelector('#lookView:not([hidden]) .lk-stage')
     expect(await page.textContent('#lookView .lk-top')).toContain('有改动')
     expect(await page.textContent('#lookView .lk-stage-head')).toContain('确认后改过')
     expect(await page.textContent('#lookView .lk-top [data-look-approve]')).toContain('重新确认')
+    // 字段行可点:跳到分镜表并直接进入这一镜的字段编辑,页头再回关键帧页
+    await page.click('#lookView [data-look-edit="visual"]')
+    await page.waitForSelector('#scriptView:not([hidden]) .sc-beat', { timeout: 20_000 })
+    expect(await page.textContent('#scriptView .sc-top')).toContain('已确认 · 有改动')
+    const visualArea = page.locator('#scriptView [data-beat="01"] [data-doc-field="visual"]')
+    await visualArea.waitFor({ state: 'visible', timeout: 5_000 })
+    expect(await visualArea.evaluate((el) => (el as unknown as { ownerDocument: { activeElement: unknown } }).ownerDocument.activeElement === el)).toBe(true)
+    await page.click('#scriptView .sc-top [data-open-look]')
+    await page.waitForSelector('#lookView:not([hidden]) .lk-stage')
+    // 页头的「改分镜」同样进得去,出来还是回到关键帧页
+    await page.click('#lookView [data-look-script]')
+    await page.waitForSelector('#scriptView:not([hidden]) .sc-beat')
+    await page.click('#scriptView .sc-top [data-open-look]')
+    await page.waitForSelector('#lookView:not([hidden]) .lk-stage')
     // 不满意:当前镜点右下角按钮写意见、确认添加,再发给 agent 改
     await page.click('#lookView [data-look-opinion-toggle]')
     await page.fill('#lookView [data-look-opinion="01"]', '画面再亮一点')

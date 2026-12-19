@@ -443,8 +443,8 @@ h1, h2, h3, h4, p { margin: 0; }
 /* 空片子的起手页上浮层居中(没有画面可贴);有画面时贴在画面下半部。
    制作中舞台换成一张分镜纸,卡片不居中,守住底部的浮层位置 */
 .stage:has(> .start:not([hidden]):not(.canvas)) > .overlay { top: 50%; bottom: auto; transform: translateY(-50%); }
-/* 收起态就是角上的一圈进度,不跟着空画面居中 */
-.stage:has(> .start:not([hidden])) > .overlay.is-mini { top: 14px; bottom: auto; transform: none; }
+/* 收起态就是角上的一圈进度:放在右下角,不盖住分镜纸顶部的说明文字 */
+.stage:has(> .start:not([hidden])) > .overlay.is-mini { top: auto; bottom: 14px; transform: none; }
 .start-wrap { width: 100%; max-width: 920px; margin: 0 auto; min-height: 100%; display: flex; flex-direction: column; gap: 20px; padding: clamp(20px, 4vh, 40px) clamp(22px, 5vw, 48px) 28px; }
 /* 起手页内容不多:整块放在舞台中间,不在底下留一大片空 */
 .start:not(.canvas) .start-wrap { justify-content: center; }
@@ -558,10 +558,12 @@ h1, h2, h3, h4, p { margin: 0; }
 .make-stats .mk-empty { border: 1px dashed var(--line-2); background: transparent; color: var(--faint); }
 
 /* 进度卡收起:画面右上角只留一圈进度,点一下展开 */
-.make-toggle { width: 26px; height: 26px; flex: none; border-radius: 0; display: grid; place-items: center; color: var(--muted); transition: background .15s, color .15s; }
-.make-toggle:hover { background: var(--card-2); color: var(--ink); }
-.make-toggle .ic { width: 15px; height: 15px; }
+.make-toggle { width: 30px; height: 30px; flex: none; display: grid; place-items: center; border: 1px solid var(--line); background: var(--card); color: var(--ink-2); transition: border-color .15s, background .15s, color .15s; }
+.make-toggle:hover { border-color: var(--accent-line); background: var(--accent-soft); color: var(--accent-ink); }
+.make-toggle .ic { width: 16px; height: 16px; stroke-width: 1.6; }
 .overlay.is-mini { top: 14px; right: 14px; left: auto; bottom: auto; width: auto; }
+/* 分镜纸(空片子的舞台)上收在右下角,贴着刚才那张进度卡的位置,不挡顶部说明 */
+.overlay.is-mini.is-on-paper { top: auto; bottom: 14px; }
 .make.is-mini { width: auto; padding: 0; border: 0; background: none; box-shadow: none; overflow: visible; animation: none; gap: 0; }
 .make-mini { position: relative; width: 48px; height: 48px; border-radius: 0; display: grid; place-items: center; background: var(--card); border: 1px solid var(--line-2); box-shadow: var(--shadow-pop); color: var(--accent-ink); transition: border-color .18s; }
 .make-mini:hover { border-color: var(--accent-line); }
@@ -892,10 +894,11 @@ kbd { display: inline-block; min-width: 16px; padding: 0 4px; border-radius: 4px
 .wsp-film-card:hover .film-more, .film-more:focus-visible { opacity: 1; }
 .film-more:hover { background: rgb(0 0 0 / 70%); }
 .film-more .ic { width: 14px; height: 14px; }
-/* 片子菜单:改片名、删片子。浮在触发它的按钮下面 */
-.film-menu { position: fixed; z-index: 90; min-width: 138px; display: flex; flex-direction: column; gap: 1px; padding: 4px; border-radius: 10px; background: var(--card); border: 1px solid var(--line-2); box-shadow: var(--shadow-pop); }
-.film-menu button { display: flex; align-items: center; gap: 8px; width: 100%; padding: 7px 9px; border-radius: 7px; font-size: 12.5px; color: var(--ink-2); text-align: left; white-space: nowrap; }
+/* 片子菜单:改片名、删片子。浮在触发它的按钮下面,和模型菜单同一套纸面直角样式 */
+.film-menu { position: fixed; z-index: 90; min-width: 148px; display: flex; flex-direction: column; padding: 4px; border-radius: 0; background: var(--raise); border: 0; box-shadow: var(--shadow-pop); }
+.film-menu button { display: flex; align-items: center; gap: 8px; width: 100%; padding: 8px 10px; border-radius: 0; font-size: 12.5px; color: var(--ink-2); text-align: left; white-space: nowrap; }
 .film-menu button:hover { background: var(--card-2); color: var(--ink); }
+.film-menu button + button { box-shadow: inset 0 1px 0 var(--line); }
 .film-menu button.danger { color: var(--danger); }
 .film-menu button.danger:hover { background: var(--danger-soft); }
 .film-menu .ic { width: 14px; height: 14px; flex: none; }
@@ -1909,6 +1912,10 @@ kbd { display: inline-block; min-width: 16px; padding: 0 4px; border-radius: 4px
 .lk-field.lk-primary .lk-field-label { padding-top: 4px; color: rgb(244 239 230 / 66%); }
 .lk-field.lk-primary .lk-field-val { font-size: 15px; line-height: 1.65; font-weight: 500; letter-spacing: .01em; color: #fff; }
 .lk-field.lk-f-keyframe .lk-field-val { font-variant-numeric: tabular-nums; }
+.lk-field.lk-editable { margin: 0 -6px; padding: 1px 6px; cursor: pointer; transition: background .15s; }
+.lk-field.lk-editable:hover { background: rgb(244 239 230 / 10%); }
+.lk-field.lk-editable:hover .lk-field-label { color: #e9c7b9; }
+.lk-field.lk-editable:focus-visible { outline: 1px solid rgb(224 120 94 / 70%); outline-offset: 0; }
 .lk-field.lk-f-notes .lk-field-label { color: #e7c27d; }
 .lk-field.lk-f-notes .lk-field-val { color: rgb(244 239 230 / 80%); font-size: 12px; }
 .lk-empty-note { color: rgb(244 239 230 / 45%); font-size: 12px; text-shadow: 0 1px 6px rgb(0 0 0 / 90%); }

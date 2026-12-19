@@ -172,6 +172,35 @@ describe('文案驱动:patch_script 按拍写与改', () => {
     expect((await run('render_film', {})).result.error).toContain('确认之后又改过')
   })
 
+  it('文案指纹只绑定口播/秒数/标题:改画面/屏显/声音/事实只让 look 过期,不再打回文案确认', async () => {
+    await run('patch_script', {
+      add: [
+        { title: '钩子', seconds: 6, fields: { say: '一句话说清它是什么', visual: '光标自己动', screen: '开场' } },
+        { title: '拆解', seconds: 10, fields: { say: '先看它怎么动。', visual: '镜头推进', facts: '出处 A' } },
+      ],
+    })
+    human.approve('script', { summary: '文案已确认', decision: approvalDecisionOf(readScriptDoc(workspace, 'script').doc.beats) })
+    mkdirSync(join(dir, '.state/stills'), { recursive: true })
+    writeFileSync(join(dir, '.state/stills/01.png'), 'png')
+    writeFileSync(join(dir, '.state/stills/02.png'), 'png')
+    workspace.attachStill('01', '.state/stills/01.png')
+    workspace.attachStill('02', '.state/stills/02.png')
+    human.approve('look', { summary: '分镜与关键帧已确认', decision: lookDecisionOf(workspace) })
+    expect(scriptStatus(workspace)).toMatchObject({ approved: true, stale: false })
+    expect(lookStatus(workspace)).toMatchObject({ approved: true, stale: false })
+    // 只改分镜侧字段:文案确认保持有效,look 退回待确认
+    await run('patch_script', { edits: [{ id: '01', fields: { visual: '改成暖色底', screen: '改过的开场', sound: '一声轻 tick', facts: '出处 B' } }] })
+    expect(scriptStatus(workspace)).toMatchObject({ approved: true, stale: false, changed: [] })
+    expect(lookStatus(workspace)).toMatchObject({ approved: false, stale: true, changed: ['01'] })
+    // 改口播或秒数:文案确认才过期
+    await run('patch_script', { edits: [{ id: '02', fields: { say: '换了一句话。' } }] })
+    expect(scriptStatus(workspace)).toMatchObject({ approved: false, stale: true, changed: ['02'] })
+    human.approve('script', { summary: '文案已确认', decision: approvalDecisionOf(readScriptDoc(workspace, 'script').doc.beats) })
+    expect(scriptStatus(workspace).approved).toBe(true)
+    await run('patch_script', { edits: [{ id: '01', seconds: 7 }] })
+    expect(scriptStatus(workspace)).toMatchObject({ approved: false, stale: true, changed: ['01'] })
+  })
+
   it('write_file 不能整体重写执行文档;generate_voice 按拍合成,不允许另传不一致的 text', async () => {
     await run('patch_script', { add: [{ title: '钩子', seconds: 6, fields: { say: '一句话说清它是什么' } }] })
     expect((await run('write_file', { file: 'script.md', content: '## 01 · 乱改 · 6s' })).result.error).toContain('patch_script')

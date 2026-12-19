@@ -1705,6 +1705,9 @@ function scriptHeadHtml(st, script) {
         ? `还有 ${missing} 拍没有关键帧:先去确认页看分镜,缺的关键帧让 agent 补`
         : look?.stale ? '确认之后又改过分镜或关键帧:去确认页核对并重新确认' : '逐镜核对分镜与关键帧并确认'
       confirm = `<button class="btn btn-accent" type="button" data-open-look title="${esc(tip)}">看确认页</button>`
+    } else {
+      // 画面驱动顶栏只有「关键帧」页签:从分镜表改完要能直接回到关键帧页
+      confirm = '<button class="btn btn-compact" type="button" data-open-look title="回到关键帧页逐镜核对">看关键帧</button>'
     }
   }
   const seconds = Math.round((script.totalSeconds ?? 0) * 10) / 10
@@ -2751,6 +2754,7 @@ function renderLook() {
       <span class="sc-sum">${beats.length} 镜 · ${seconds} 秒 · 关键帧 ${have}/${beats.length}</span>
     </div>
     <div class="lk-top-right">
+      ${mode === 'visual' && beats.length ? '<button class="btn btn-compact" type="button" data-look-script title="去改这一部的分镜表">改分镜</button>' : ''}
       ${beats.length ? barActs : ''}
     </div>
   </div>`
@@ -2794,7 +2798,9 @@ function renderLook() {
     const label = scFieldLabel(field, mode)
     const shown = field === 'keyframe' && /^\d+(?:\.\d+)?$/.test(value) ? `${value}s` : value
     const primary = field === 'visual'
-    return `<div class="lk-field lk-f-${esc(field)}${primary ? ' lk-primary' : ''}"><span class="lk-field-label">${esc(label)}</span><span class="lk-field-val">${esc(shown)}</span></div>`
+    // 画面驱动:字段可点,跳到分镜表改这一镜的同一字段
+    const editable = mode === 'visual' ? ` lk-editable" data-look-edit="${esc(field)}" role="button" tabindex="0" title="点这一行去改第 ${esc(beat.id)} 镜的${esc(label)}` : ''
+    return `<div class="lk-field lk-f-${esc(field)}${primary ? ' lk-primary' : ''}${editable}"><span class="lk-field-label">${esc(label)}</span><span class="lk-field-val">${esc(shown)}</span></div>`
   }).join('')
   const openNotes = (script.notes ?? []).filter((note) => note.beat === beat.id && note.status === 'open')
   const notesHtml = openNotes.length
@@ -2966,6 +2972,13 @@ function rejectLook() {
   void run(S.state?.pending ? 'answer' : 'agent', { message, autopilot: autopilotOn() })
 }
 
+/** 从关键帧页跳到分镜表改这一镜(可指定字段):顶栏在画面驱动下不再单独摆分镜页签 */
+function openDocBeat(beatId, field) {
+  if (!beatId) return setView('script')
+  setView('script')
+  selectDocBeat(beatId, field ? { field } : {})
+}
+
 /** 打开/收起这一镜的修改意见输入框(只切显隐,不重建页面) */
 function setLookOpinionOpen(open) {
   const view = $('lookView')
@@ -3017,7 +3030,9 @@ function initLook() {
   const view = $('lookView')
   view.onclick = (event) => {
     const script = event.target.closest('[data-look-script]')
-    if (script) return setView('script')
+    if (script) return openDocBeat(currentLookBeat()?.id)
+    const edit = event.target.closest('[data-look-edit]')
+    if (edit) return openDocBeat(currentLookBeat()?.id, edit.dataset.lookEdit)
     const zoom = event.target.closest('[data-look-zoom]')
     if (zoom) return lightbox(zoom.dataset.lookZoom)
     const step = event.target.closest('[data-look-step]')
@@ -3065,6 +3080,14 @@ function initLook() {
       return pendingLookOf(pause) ? approveLookByAnswer() : void approveLookDirect()
     }
     if (event.target.closest('[data-look-reject]')) return rejectLook()
+  }
+  // 画面驱动的字段行是「跳去分镜表改这一镜」的假按钮:键盘也要能激活
+  view.onkeydown = (event) => {
+    if (event.key !== 'Enter' && event.key !== ' ') return
+    const edit = event.target.closest?.('[data-look-edit]')
+    if (!edit) return
+    event.preventDefault()
+    openDocBeat(currentLookBeat()?.id, edit.dataset.lookEdit)
   }
   document.addEventListener('keydown', (event) => {
     if (S.view !== 'look' || S.home || S.scope !== 'film') return
@@ -3483,17 +3506,6 @@ const EMPTY_PROGRESS = {
 const makeFacts = () => S.progress ?? S.state?.progress ?? EMPTY_PROGRESS
 
 /**
- * 这一轮是不是真的在动手做片子:本轮调用过会产出东西的工具(写文件、渲图、合成、渲染…)。
- * 只读文件、查指南、提问、确认这些都不算——所以随手一句 "hi" 不会摆出制作进度。
- * 模型正把这种工具的参数写出来时也算开工:一次长写入可能要好几分钟,别让人一直看不到进度。
- */
-const productionStarted = () => {
-  if (makeTools().length > 0) return true
-  const writing = S.inflight?.kind === 'model' ? S.inflight.stream?.tool?.name : null
-  return Boolean(writing && !INTERNAL_TOOLS.has(writing))
-}
-
-/**
  * 阶段:方案 → 画面 → (长片的样片)→ 镜头 → 剪辑 → 成片。
  * 长片多一步"看样片",因为样片是渲染整片前的硬门禁;短片没有这一步。
  */
@@ -3742,7 +3754,7 @@ function makePanelHtml() {
     <div class="make-top">
       <span class="make-orb"><svg class="ic"><use href="#i-clap"/></svg></span>
       <div class="make-title"><b>agent 正在制作</b><small>已运行 <span id="makeElapsed" class="mono">${elapsed}</span><span id="makeMeta">${makeMetaText(tools)}</span></small></div>
-      <button class="make-toggle" data-make-toggle title="收起进度" aria-label="收起进度" aria-expanded="true">${ic('i-down', 'ic')}</button>
+      <button class="make-toggle" data-make-toggle title="收起进度" aria-label="收起进度" aria-expanded="true">${ic('i-fold', 'ic')}</button>
       <button class="btn btn-compact make-stop" data-stop title="停下这一轮:做完的改动留在片子里,撤销这一轮可以收回去">停下</button>
     </div>
     <ol class="make-rail">${makeRailHtml(plan)}</ol>
@@ -3818,8 +3830,8 @@ function renderStart() {
   const st = S.state
   // 工作区页没有起手页
   const pause = S.streaming ? S.livePause : st?.pending
-  // 只在真的开始动手时才让开:聊一句"hi"不该把例子页收走
-  const making = Boolean(st?.busy || S.streaming) && productionStarted()
+  // 只要 agent 在跑,舞台就换成等填的分镜纸;闲聊一句"hi"结束后会回到例子页
+  const making = Boolean(st?.busy || S.streaming)
   const onFilm = !S.home && S.scope === 'film'
   // 制作中:舞台换成一张等填的分镜纸(卡片仍浮在上面);等你拍板:整页让开,只留确认卡
   const canvas = Boolean(onFilm && making)
@@ -3914,11 +3926,11 @@ function watchDock() {
   syncDockHeight()
 }
 
-/** 开工后把进度面板补上:只在它还没浮出来时做一次,之后由 updateMake 增量刷新 */
+/** 进度卡只在真的开始动手后才出现:这一轮开工后补上,之后交给 updateMake 增量更新;
+ * 起手页同时让开,别让例子盖在进度下面 */
 function ensureMakePanel() {
   if (S.home || S.scope !== 'film' || !S.state) return
-  if (S.view === 'overview' || S.view === 'script' || S.view === 'look' || (S.streaming ? S.livePause : S.state.pending)) return
-  if (!$('overlay').hidden || !productionStarted()) return
+  if (!$('overlay').hidden || !makingNow()) return
   renderOverlay()
   renderStart()
 }
@@ -3933,21 +3945,22 @@ function renderOverlay() {
     return box.replaceChildren()
   }
   const pause = S.streaming ? S.livePause : st.pending
-  const making = Boolean(st.busy || S.streaming) && productionStarted()
+  // 只要 agent 这一轮还在跑就摆进度卡:不再等第一个产出工具出现,也不分页面视图
+  const running = Boolean(S.streaming || st.busy)
   // 窄屏对话栏是浮层:有确认卡或候选方案时打开它,不然用户看不到要拍板的东西
   if (pause && window.matchMedia('(max-width: 980px)').matches) app.classList.add('chat-open')
-  // 文案/分镜页与确认页整页是逐拍文档:不摆浮层(确认卡与进度都在对话栏与页面顶部)
+  // 文案/分镜页与确认页整页是逐拍文档:等你确认时用页面自己的确认入口,不摆浮层;制作中仍摆进度
   if (S.view === 'script' || S.view === 'look') {
+    if (!running || pause) {
+      stopMakeClock()
+      box.hidden = true
+      return box.replaceChildren()
+    }
+  } else if (pause?.plans?.length || pause?.styles?.length) {
     stopMakeClock()
     box.hidden = true
     return box.replaceChildren()
-  }
-  if (pause?.plans?.length || pause?.styles?.length) {
-    stopMakeClock()
-    box.hidden = true
-    return box.replaceChildren()
-  }
-  if (pause) {
+  } else if (pause) {
     stopMakeClock()
     box.hidden = false
     const key = askKeyOf(pause)
@@ -3962,8 +3975,7 @@ function renderOverlay() {
   }
   S.askKey = ''
   S.askCollapsed = false
-  // 概览页整页都是方案与镜头表:制作进度不摆在这里(确认卡还是要摆,不然用户没法拍板)
-  if (making && S.view !== 'overview' && S.view !== 'script' && S.view !== 'look') {
+  if (running) {
     box.hidden = false
     // 舞台上是画面还是空片的分镜纸:卡片据此决定收多紧(有画面时画面是主角)
     const onPaper = !st.out && allClips().length === 0
@@ -4220,7 +4232,10 @@ function renderViewSeg() {
   const look = S.state?.look ?? null
   const pause = S.streaming ? S.livePause : S.state?.pending
   const pendingLook = pendingLookOf(pause)
+  // 画面驱动:有拍之后顶栏只留「关键帧」,分镜表从关键帧页的「改分镜」进(两个页签同时摆着不知道该改哪个)
+  const hasBeats = Boolean(script?.exists && (script.beats?.length ?? 0) > 0)
   $('viewScript').textContent = script?.mode === 'visual' ? '分镜' : '文案'
+  $('viewScript').hidden = script?.mode === 'visual' && hasBeats
   $('viewScript').classList.toggle('on', mode === 'script')
   $('viewFilm').classList.toggle('on', mode === 'film')
   $('viewPreview').classList.toggle('on', mode === 'preview')
@@ -4267,7 +4282,8 @@ function updateScreen() {
   const empty = noMedia && !hasDoc
   // 执行文档写出了但还没有画面:默认落在文案/分镜页
   if (S.view === 'look' && !hasDoc) S.view = null
-  if (noMedia && hasDoc && (!S.view || S.view === 'film' || S.view === 'preview')) S.view = 'script'
+  const visualBeats = st?.script?.mode === 'visual' && (st?.script?.beats?.length ?? 0) > 0
+  if (noMedia && hasDoc && (!S.view || S.view === 'film' || S.view === 'preview')) S.view = visualBeats ? 'look' : 'script'
   renderViewSeg()
   const decision = st.decision ?? null
   // 还没剪辑时,主区停在已选的风格/结构上;有静帧就带在下面。用户主动看文案/概览/确认页时让开

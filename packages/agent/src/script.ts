@@ -5,7 +5,7 @@
 //   .state/script-agent.json  agent 这一轮改拍之前的样子:工作台可以逐拍退回
 //   .state/notes.json         工作台上的文案批注:待处理、已发出、已处理(改了 / 没改及理由)
 import { existsSync, readFileSync } from 'node:fs'
-import { SCRIPT_FILE, beatHash, fingerprintBeats, parseScriptDoc, readFilmMeta, scriptFileOf, type Beat, type FilmMode, type ScriptDoc } from '@motionshot/protocol'
+import { SCRIPT_FILE, beatHash, fingerprintBeats, parseScriptDoc, readFilmMeta, scriptBeatHash, scriptFingerprintBeats, scriptFileOf, type Beat, type FilmMode, type ScriptDoc } from '@motionshot/protocol'
 import type { FilmWorkspace } from './film-workspace.js'
 
 export const SCRIPT_STATE_FILE = 'script.json'
@@ -47,6 +47,8 @@ export interface ScriptApproval {
   at: string
   /** 拍 id → 内容指纹 */
   beats: Record<string, string>
+  /** narration:指纹只算口播/秒数/标题;缺省是早期按整拍算的旧记录 */
+  basis?: 'narration'
   summary?: string
 }
 
@@ -137,12 +139,13 @@ export function scriptApproval(workspace: FilmWorkspace): ScriptApproval | null 
   if (!raw || typeof raw.at !== 'string' || !raw.beats || typeof raw.beats !== 'object' || Array.isArray(raw.beats)) return null
   const beats: Record<string, string> = {}
   for (const [id, hash] of Object.entries(raw.beats)) if (typeof hash === 'string') beats[id] = hash
-  return { at: raw.at, beats, ...(row.summary ? { summary: row.summary } : {}) }
+  const basis = raw.basis === 'narration' ? 'narration' as const : undefined
+  return { at: raw.at, beats, ...(basis ? { basis } : {}), ...(row.summary ? { summary: row.summary } : {}) }
 }
 
-/** 审批时写进库里的决定:确认那一刻各拍的指纹 */
+/** 审批时写进库里的决定:确认那一刻各拍的文案指纹(只算口播/秒数/标题) */
 export function approvalDecisionOf(beats: Beat[]): ScriptApproval {
-  return { at: new Date().toISOString(), beats: fingerprintBeats(beats) }
+  return { at: new Date().toISOString(), basis: 'narration', beats: scriptFingerprintBeats(beats) }
 }
 
 /** 分镜与关键帧确认记录:必须同时带逐拍文档指纹与每个镜头的关键帧 */
@@ -245,7 +248,7 @@ export function scriptStatus(workspace: FilmWorkspace, mode: FilmMode = modeOf(w
   const current = new Set<string>()
   for (const beat of beats) {
     current.add(beat.id)
-    const hash = beatHash(beat)
+    const hash = approval.basis === 'narration' ? scriptBeatHash(beat) : beatHash(beat)
     if (!(beat.id in approval.beats) || approval.beats[beat.id] !== hash) changed.push(beat.id)
   }
   const removed = Object.keys(approval.beats).filter((id) => !current.has(id))

@@ -213,6 +213,24 @@ export function fingerprintBeats(beats: Beat[]): Record<string, string> {
   return out
 }
 
+/**
+ * 文案指纹:只算要念出来的口播、秒数与标题。
+ * 画面/屏显/声音/事实等属于分镜与关键帧(look)的确认范围,改了它们不该把文案确认打回过期。
+ */
+export function scriptBeatHash(beat: Beat): string {
+  return createHash('sha256')
+    .update(JSON.stringify([beat.id, beat.title.trim(), beat.seconds, beat.fields.say?.trim() ?? '']))
+    .digest('hex')
+    .slice(0, 16)
+}
+
+/** 全部拍的文案指纹表 */
+export function scriptFingerprintBeats(beats: Beat[]): Record<string, string> {
+  const out: Record<string, string> = {}
+  for (const beat of beats) out[beat.id] = scriptBeatHash(beat)
+  return out
+}
+
 /** 只数要念出来的字符(汉字、字母、数字):口播按语速算时长用 */
 export function spokenChars(text: string): number {
   return (text.match(/[\p{L}\p{N}]/gu) ?? []).length
