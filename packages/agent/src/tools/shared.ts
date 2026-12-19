@@ -4,7 +4,8 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { join, resolve, sep } from 'node:path'
 import type { Capabilities } from '@motionshot/capabilities'
 import { listReferences, type Reference, type ReferenceOptions } from '@motionshot/guides'
-import { FILM_FILE, parseFilm, workspaceOf, readFilmMeta, readPage, readPlan, readProject, readWorkspaceInfo, serializeFilm, validName, VOICE_FILE, type Clip, type FilmDoc, type Issue, type Override, type PlanOption, type StyleOption } from '@motionshot/protocol'
+import { FILM_FILE, SCRIPT_FILE, STORYBOARD_FILE, parseFilm, workspaceOf, readFilmMeta, readPage, readPlan, readProject, readWorkspaceInfo, serializeFilm, validName, VOICE_FILE, type Clip, type FilmDoc, type Issue, type Override, type PlanOption, type StyleOption } from '@motionshot/protocol'
+import { modeOf, scriptStatus } from '../script.js'
 import { probe } from '@motionshot/review'
 import { overrideEntry, overrideField } from '@motionshot/store'
 import { FilmWorkspace, type Stage } from '../film-workspace.js'
@@ -561,6 +562,12 @@ export function buildCommand(filmDir: string, options: { installed?: boolean } =
   return installed ? `npx motionshot render --dir ${resolve(filmDir)}` : `cd ${root} && pnpm render --dir ${resolve(filmDir)}`
 }
 
+/** 执行文档的一句话现状:哪份文件、几拍、合多少秒、确认没有(或确认之后改过没有) */
+function scriptBrief(workspace: FilmWorkspace): { file: string; exists: boolean; beats: number; seconds: number; approved: boolean; stale: boolean } {
+  const status = scriptStatus(workspace)
+  return { file: status.file, exists: status.exists, beats: status.beats.length, seconds: status.totalSeconds, approved: status.approved, stale: status.stale }
+}
+
 /** 这部片子所属的工作区(工作区层的共同约束、同工作区的其它片子)与本片自己的信息(需求、音色、变体来源) */
 export function workspaceSummary(workspace: FilmWorkspace) {
   const entry = workspaceOf(workspace.home)
@@ -588,6 +595,8 @@ export function workspaceSummary(workspace: FilmWorkspace) {
       brief: meta.brief ?? null,
       topic: meta.topic ?? null,
       narrative: meta.narrative ?? null,
+      mode: modeOf(workspace),
+      script: scriptBrief(workspace),
       voiceProvider: meta.voiceProvider ?? null,
       voice: meta.voice ?? null,
       variantOf: meta.variantOf ?? null,
@@ -648,6 +657,7 @@ export function guardedFile(workspace: FilmWorkspace, file: string): string | nu
   if (rel === FILM_FILE) return '剪辑单 film.html 只能用 put_film 写入(它会把人工手改合并回剪辑单)'
   if (rel === VOICE_FILE) return '锚点表 voice.js 只能由 voice_cues 生成(建片时已有一份空表,合成旁白后跑一次它就会写入逐词时间);手写的表页面读不到,音画会漂开'
   if (rel === 'credits.md') return 'credits.md 由 write_credits 按登记生成(素材、许可与未入片的附件),不要手写'
+  if (rel === SCRIPT_FILE || rel === STORYBOARD_FILE) return `${rel} 只能用 patch_script 按拍写和改(它尊重用户手改过的拍与批注,并记下逐拍改动);write_file / edit_file 整体重写会覆盖用户的手改`
   if (usageOf(workspace, rel) !== null) return `${rel} 是用户附件:只能引用,不能改写或覆盖。要换内容就让用户重新附一份。`
   if (parts[0] === 'assets' && (parts[1] === 'lib' || parts[1] === 'fonts')) {
     return 'assets/lib 与 assets/fonts 由 use_lib / use_font 维护(版本与许可登记在它们那里),不要手写'

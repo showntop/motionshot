@@ -363,7 +363,7 @@ export async function normalizeLoudness(file: string): Promise<LoudnessFix> {
     ...(capped
       ? {
           capped: true,
-          reason: `真峰值已到上限(${TRUE_PEAK_CEILING} dBFS),只提到 ${after.integrated ?? before.integrated} LUFS,离目标 ${LOUD_TARGET} 还差 ${Math.round((wanted - gain) * 10) / 10} dB,超过限幅能补的 ${MAX_LIMIT_DB} dB:峰值被配乐或音效占满了,给它们加静态 volume 让出峰值,或重新生成配乐。`,
+          reason: `真峰值已到上限(${TRUE_PEAK_CEILING} dBFS),只提到 ${after.integrated ?? before.integrated} LUFS,离目标 ${LOUD_TARGET} 还差 ${Math.round((wanted - gain) * 10) / 10} dB,超过限幅能补的 ${MAX_LIMIT_DB} dB:某一轨的峰值占满了峰值余量。峰值来自旁白(人声),就压低旁白片段的 volume(或重新生成旁白)再混音;来自配乐或音效,就给它们加静态 volume 让出峰值或重新生成配乐;改完重新渲染。`,
         }
       : {}),
   }

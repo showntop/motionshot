@@ -18,6 +18,7 @@ import { partSpan } from './parts.js'
 import { densityOf, localScripts } from './checks.js'
 import { POSTER, clipProblems, commitFilm, done, fail, fileHash, fillOpenClips, filmProblems, guardedOut, mediaIssues, num, numbers, qualityProfile, schema, str, text, tryRead, type ToolDefinition } from './shared.js'
 import type { FilmWorkspace } from '../film-workspace.js'
+import { modeOf, scriptStatus } from '../script.js'
 
 /** 数值收成数字:filmProblems 已经保证它是数字或数字字符串;缺的字段原样留着,由序列化与解析按缺省处理 */
 function toNumber(value: unknown): number {
@@ -396,7 +397,7 @@ export const filmTools: ToolDefinition[] = [
   {
     name: 'render_film',
     description:
-      '渲染成片。整片渲染要求 look(分镜与关键帧)已被用户批准;range 或 part 可以只渲一小段做样片(样片写在 .state/samples/,不占用交付文件名;range 盖住整片时按整片处理,门禁照常)。画面密度(单个镜头最长 10 秒、每分钟至少 8 个镜头)只是参考:不达标照样渲,数字放在 warnings 里;阈值可以用 maxShotSeconds / minShotsPerMinute 改。要不要先渲样片给用户看由你判断,长片建议先渲 10–15 秒。剪辑单与页面没变时命中缓存;声音是单独混的,只改音量、音效、配乐或让路曲线时画面一段都不重渲,重跑一次很快。成片写回 cache 后用 review_film 体检。',
+      '渲染成片。整片渲染要求文案驱动先经用户确认文案(script,改过之后要重新确认)且 look(分镜与关键帧)已被用户批准;range 或 part 可以只渲一小段做样片(样片写在 .state/samples/,不占用交付文件名;range 盖住整片时按整片处理,门禁照常)。画面密度(单个镜头最长 10 秒、每分钟至少 8 个镜头)只是参考:不达标照样渲,数字放在 warnings 里;阈值可以用 maxShotSeconds / minShotsPerMinute 改。要不要先渲样片给用户看由你判断,长片建议先渲 10–15 秒。剪辑单与页面没变时命中缓存;声音是单独混的,只改音量、音效、配乐或让路曲线时画面一段都不重渲,重跑一次很快。成片写回 cache 后用 review_film 体检。',
     parameters: schema({
       out: str('输出文件名,缺省 <片子名>.mp4'),
       range: { type: 'array', items: { type: 'number' }, description: '[起, 止] 秒,只渲一段' },
@@ -445,6 +446,15 @@ export const filmTools: ToolDefinition[] = [
       const seconds = read ? filmDuration(read.project.film) : null
       // range 盖住整片时它就是整片:门禁、缓存与输出都按整片办,不能拿 range 绕门禁
       if (range && seconds !== null && range[0]! <= 0.001 && range[1]! >= seconds - 0.05) range = undefined
+      if (!range && modeOf(workspace) === 'script') {
+        const status = scriptStatus(workspace)
+        if (!status.exists) return fail('这部片子是文案驱动,还没有 script.md:先写文案、request_approval(stage="script") 确认文案,再进入分镜与关键帧')
+        if (!status.approved) {
+          return fail(
+            `整片渲染需要用户先确认文案${status.stale ? `(确认之后又改过:${status.changed.join('、')};改动的拍要重新 generate_voice 并用实际时长回填)` : ''}:调 request_approval(stage="script") 给用户看文案并确认,确认后再渲`,
+          )
+        }
+      }
       if (!range && !workspace.approved('look')) {
         return fail('整片渲染需要用户先确认分镜与关键帧:调 request_approval(stage="look") 给用户看分镜表和关键帧,确认后再渲')
       }

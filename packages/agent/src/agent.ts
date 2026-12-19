@@ -19,6 +19,7 @@ import { systemPrompt } from './prompt.js'
 import { audioSources } from './audio.js'
 import { budgetVerdict, costBudgetFromEnv, currencyFromEnv, estimateCost, formatCost, paidToolThresholdFromEnv, pricesFromEnv, toolCostsFromEnv, type CostBudget } from './cost.js'
 import { FilmWorkspace } from './film-workspace.js'
+import { approvalDecisionOf, modeOf, readScriptDoc } from './script.js'
 
 export type AgentEvent =
   | { type: 'assistant'; text: string }
@@ -550,7 +551,11 @@ export class Agent {
       const stage = pending.pause.stage!
       // 界面上的批准/不批准是结构化结果;CLI 仍然可以从文字判断
       const approved = choice === 'approve' ? true : choice === 'reject' ? false : isApproval(text)
-      if (approved) this.human().approve(stage, { summary: pending.pause.question })
+      if (approved) {
+        // 文案确认记下确认那一刻每一拍的内容指纹:之后改哪一拍,只有那一拍过期
+        const decision = stage === 'script' ? approvalDecisionOf(readScriptDoc(this.workspace, modeOf(this.workspace)).doc.beats) : undefined
+        this.human().approve(stage, { summary: pending.pause.question, ...(decision ? { decision } : {}) })
+      }
       this.workspace.appendDecision({
         category: 'approval',
         subject: stage,

@@ -40,6 +40,10 @@ const S = {
   homeAll: false,
   /** 左侧栏是否收起 */
   sbCollapsed: false,
+  /** 侧栏展开了哪些工作区。和当前打开的页面分开,首页也能把树打开看看 */
+  openTrees: new Set(),
+  /** 对话里展开了哪些工具记录。刷新消息时按同一组的位置还原 */
+  openTools: new Set(),
   /** 方案选择页当前看的是第几个方案 */
   planIndex: 0,
   /** 空片子的起手页当前展示哪一批例子 */
@@ -78,12 +82,16 @@ const S = {
   markMode: false,
   /** 「返修怎么用」说明卡开着 */
   markTip: false,
+  /** 文案页划词后的浮条/面板:批注、快改或选候选 */
+  docFloat: null,
+  /** 快改替换过的拍:拍 id → 替换时的内容指纹;用来标「待核事实」,agent 或人手改后自动失效 */
+  factCheck: new Map(),
 }
 const clock = { t: 0, total: 0, playing: false }
 const STATUS = { busy: '进行中', waiting: '待你确认', ready: '已成片', cut: '已排剪辑单 · 未渲染', empty: '还没开始' }
 /** 片子条上的一行状态,比大段状态短,免得把标签撑宽 */
 const FILM_STATUS = { busy: '进行中', waiting: '待你确认', ready: '已成片', cut: '已排单 · 未渲染', empty: '还没开始' }
-const STAGE = { treatment: '风格与叙事', look: '分镜与关键帧', sample: '样片' }
+const STAGE = { treatment: '风格与叙事', script: '文案', look: '分镜与关键帧', sample: '样片' }
 
 async function api(path, body, method) {
   const init = body === undefined
@@ -156,16 +164,20 @@ async function open(workspace, film, options = {}) {
   S.home = false
   S.scope = 'film'
   S.workspace = workspace
+  S.openTrees.add(workspace)
   S.film = target
   S.wstate = null
   S.targets = []
   S.refs = []
+  S.openTools.clear()
   S.live = []
   S.inflight = null
   S.roundStart = null
   S.makeCollapsed = false
   S.pendingFilm = null
   S.pendingFilmKickoff = false
+  S.docFloat = null
+  S.factCheck.clear()
   pausePlayback()
   // 返修态是某一部片子的:换片或回工作区就退出,免得在新片子上误加返修位置
   if (S.markMode) setMarkMode(false)
@@ -221,17 +233,21 @@ async function openWorkspace(workspace) {
   S.home = false
   S.scope = 'workspace'
   S.workspace = workspace
+  S.openTrees.add(workspace)
   S.film = null
   S.state = null
   S.progress = null
   S.targets = []
   S.refs = []
+  S.openTools.clear()
   S.live = []
   S.inflight = null
   S.roundStart = null
   S.makeCollapsed = false
   S.pendingFilm = null
   S.pendingFilmKickoff = false
+  S.docFloat = null
+  S.factCheck.clear()
   pausePlayback()
   // 返修态属于刚才那部片子:回到工作区就退出
   if (S.markMode) setMarkMode(false)
@@ -301,6 +317,7 @@ async function refresh() {
  * 再回到这部片子时,attach() 会按落盘的状态把这一轮重新接上(服务端会补发漏掉的事件)。
  */
 function goHome() {
+  if ($('reelView') && !$('reelView').hidden) closeReel()
   unsubscribe()
   // 首页上没有这一轮的位置:进行中的状态一并清掉,不然首页会摆着上一部的进度和「停下」
   S.streaming = false
@@ -323,6 +340,8 @@ function goHome() {
   S.inflight = null
   S.roundStart = null
   S.makeCollapsed = false
+  S.docFloat = null
+  S.factCheck.clear()
   pausePlayback()
   // 回首页就把上次的落点忘掉:刷新回来还是首页,而不是又跳回那部片子
   localStorage.removeItem('motionshot.selection')
@@ -403,7 +422,7 @@ function renderNav() {
   syncSbToggle()
 }
 
-/** 侧栏的工作区列表:当前工作区展开它的片子,片子在这里切换(主区不再有片子条) */
+/** 侧栏是一棵树:箭头只负责展开,名字才进入那个工作区。当前打开的会自动展开 */
 function renderSidebar() {
   const list = $('wslist')
   list.replaceChildren()
@@ -417,37 +436,67 @@ function renderSidebar() {
   }
   for (const workspace of workspaces) {
     const here = !S.home && workspace.name === S.workspace
-    const active = here && !S.settings
+    if (here) S.openTrees.add(workspace.name)
+    const expanded = S.openTrees.has(workspace.name)
+    const active = here && S.scope === 'workspace' && !S.settings
     const cover = workspace.films.find((film) => film.thumb)?.thumb
+    const tree = document.createElement('div')
+    tree.className = `tree${expanded ? ' open' : ''}`
+    const row = document.createElement('div')
+    row.className = 'tree-row'
+    const toggle = document.createElement('button')
+    toggle.type = 'button'
+    toggle.className = 'tree-toggle'
+    toggle.setAttribute('aria-expanded', String(expanded))
+    toggle.setAttribute('aria-label', expanded ? `收起${workspace.title}` : `展开${workspace.title}`)
+    toggle.innerHTML = ic('i-right')
+    toggle.onclick = () => {
+      if (S.openTrees.has(workspace.name)) S.openTrees.delete(workspace.name)
+      else S.openTrees.add(workspace.name)
+      renderSidebar()
+    }
     const item = document.createElement('button')
+    item.type = 'button'
     item.className = `wsitem${active ? ' active' : ''}`
-    // 收起后只剩缩略图:名字用原生 title(列表本身要滚动,自定义气泡会被它裁掉)
     item.title = `${workspace.title} · ${workspace.films.length} 部片子`
     item.innerHTML = `${cover ? `<img class="wsthumb" src="${esc(cover)}" alt="">` : `<span class="wsthumb ph">${ic('i-folder')}</span>`}<span class="wscopy"><b>${esc(workspace.title)}</b><small>${workspace.films.length} 部片子</small></span>`
     item.onclick = () => void openWorkspace(workspace.name).catch((error) => toast(error.message))
-    list.append(item)
-    if (!here) continue
-    for (const film of workspace.films) {
-      // 一轮还没收尾时,列表里那份状态是这一轮开始前读的:当前这部以事件流为准
-      const status = S.streaming && S.scope === 'film' && film.name === S.film ? 'busy' : film.status
-      const node = document.createElement('button')
-      node.className = `wsfilm${S.scope === 'film' && film.name === S.film && !S.settings ? ' active' : ''}`
-      node.title = `${film.title} · ${FILM_STATUS[status] ?? ''}`
-      node.innerHTML = `<i class="${esc(status)}"></i><span>${esc(film.title)}</span><small>${esc(FILM_STATUS[status] ?? '')}</small>`
-      node.onclick = () => void open(workspace.name, film.name).catch((error) => toast(error.message))
-      list.append(node)
+    row.append(toggle, item)
+    tree.append(row)
+    if (expanded) {
+      const kids = document.createElement('div')
+      kids.className = 'tree-kids'
+      for (const film of workspace.films) {
+        const status = S.streaming && S.scope === 'film' && film.name === S.film ? 'busy' : film.status
+        const node = document.createElement('button')
+        node.type = 'button'
+        node.className = `wsfilm${S.scope === 'film' && film.name === S.film && !S.settings ? ' active' : ''}`
+        node.title = `${film.title} · ${FILM_STATUS[status] ?? ''}`
+        node.innerHTML = `<i class="${esc(status)}"></i><span>${esc(film.title)}</span><small>${esc(FILM_STATUS[status] ?? '')}</small>`
+        node.onclick = () => void open(workspace.name, film.name).catch((error) => toast(error.message))
+        kids.append(node)
+      }
+      const add = document.createElement('button')
+      add.type = 'button'
+      add.className = 'wsfilm add'
+      add.innerHTML = `${ic('i-plus')}<span>加一部片子</span>`
+      add.onclick = () => {
+        if (S.workspace !== workspace.name || S.home) {
+          void openWorkspace(workspace.name).then(() => createFilm()).catch((error) => toast(error.message))
+          return
+        }
+        void createFilm()
+      }
+      kids.append(add)
+      tree.append(kids)
     }
-    const add = document.createElement('button')
-    add.className = 'wsfilm add'
-    add.innerHTML = `${ic('i-plus')}<span>加一部片子</span>`
-    add.onclick = () => void createFilm()
-    list.append(add)
+    list.append(tree)
   }
 }
 
 // ───────── 顶栏:只做定位(工作区 › 片子)与状态 ─────────
-/** 空片子:既没有成片也没有剪辑单,舞台上是起手画面 */
-const filmIsEmpty = () => !S.state?.out && allClips().length === 0
+/** 空片子:既没有成片也没有剪辑单,执行文档(script.md / storyboard.md)也还没写 */
+const filmIsEmpty = () => !S.state?.out && allClips().length === 0 && !S.state?.script?.exists
 
 function renderTop() {
   const st = scopeState()
@@ -573,13 +622,40 @@ function activeCases() {
 
 const caseCats = () => ['全部', ...new Set(activeCases().map((item) => item.cat))]
 
-/** 项目模板:建项目时点一个,把说法填进输入框 */
+/** 项目模板:建项目时点一个,把说法填进输入框。上面是结构,不是样片画面 */
 const PROJECT_TEMPLATES = [
-  { tag: '系列课程', note: '多支 3 分钟左右的课,每支只讲一件事', say: '我要做一套系列课程:每支 3 分钟左右,每支只讲一件事。先帮我把课程整体规划出来,再一支一支做。' },
-  { tag: '品牌片头 + 短片', note: '先做片头定调,再做几支知识短片', say: '我要给频道做一套片头和知识短片:先做片头把调性定下来,后面几支短片都沿用同一套光效与配色。' },
-  { tag: '产品发布', note: '主片 + 竖屏切片 + 倒计时', say: '我要给一个产品做发布物料:一支主片、一支竖屏切片、一支倒计时。先帮我规划这个项目该有哪些片子。' },
-  { tag: '活动宣传', note: '预热、主片、回顾各一支', say: '我要给一场活动做宣传:预热、主片、回顾各一支。先把整体规划聊出来。' },
+  {
+    tag: '系列课程',
+    note: '多支 3 分钟左右的课,每支只讲一件事',
+    films: '每集一个知识点,片头片尾共用',
+    board: '<span class="ps ps-series"><i class="on"><b>01</b><em>这一集</em></i><i><b>02</b><em>下一集</em></i><i><b>03</b><em>再一集</em></i><i><b>04</b><em>还能续</em></i></span>',
+    say: '我要做一套系列课程:每支 3 分钟左右,每支只讲一件事。先帮我把课程整体规划出来,再一支一支做。',
+  },
+  {
+    tag: '品牌片头 + 短片',
+    note: '先做片头定调,再做几支知识短片',
+    films: '先做片头,后面几支沿用同一套光',
+    board: '<span class="ps ps-brand"><i class="on wide"><b>片头</b><em>先定调</em></i><i><b>01</b><em>短片</em></i><i><b>02</b><em>短片</em></i><i><b>03</b><em>短片</em></i></span>',
+    say: '我要给频道做一套片头和知识短片:先做片头把调性定下来,后面几支短片都沿用同一套光效与配色。',
+  },
+  {
+    tag: '产品发布',
+    note: '主片、竖屏切片、倒计时',
+    films: '一支主片,再切竖屏和倒计时',
+    board: '<span class="ps ps-launch"><i class="on main"><b>主片</b><em>把事讲清</em></i><i class="tall"><b>竖屏</b><em>切片</em></i><i class="count"><b>3</b><em>倒计时</em></i></span>',
+    say: '我要给一个产品做发布物料:一支主片、一支竖屏切片、一支倒计时。先帮我规划这个项目该有哪些片子。',
+  },
+  {
+    tag: '活动宣传',
+    note: '预热、主片、回顾各一支',
+    films: '三支片子排在一条时间线上',
+    board: '<span class="ps ps-event"><i><b>预热</b><em>先把人请来</em></i><i class="on"><b>主片</b><em>当天这一支</em></i><i><b>回顾</b><em>结束后再发</em></i></span>',
+    say: '我要给一场活动做宣传:预热、主片、回顾各一支。先把整体规划聊出来。',
+  },
 ]
+
+/** 做片子和建项目各记各的草稿,来回切不把一句说明带过去 */
+const homeDraft = { film: '', project: '' }
 
 const HOME_COPY = {
   film: { title: '今天想做一支什么片子?', sub: '说一句就行:主题、给谁看、多长时间。agent 会开好片子带你进去。', placeholder: '说说你要的片子…' },
@@ -594,22 +670,189 @@ function renderHome() {
   $('homeAsk').placeholder = copy.placeholder
   for (const tab of $('homeTabs').children) tab.classList.toggle('on', tab.dataset.ask === mode)
   renderHomeIdeas(mode)
+  renderModelPicker()
 }
 
-/** 输入框下面的一行小卡:做片子给灵感,建项目给项目模板 */
-function renderHomeIdeas(mode) {
-  const box = $('homeIdeas')
-  box.classList.toggle('all', S.homeAll)
-  if (mode === 'project') {
-    $('homeMore').hidden = true
-    box.innerHTML = PROJECT_TEMPLATES.map((item, index) => `<button class="idea" data-tpl="${index}"><b>${esc(item.tag)}</b><small>${esc(item.note)}</small></button>`).join('')
+const SHOWCASE_RANK = ['wave', 'rain', 'koi', 'peony', 'crane', 'plane', 'moth']
+
+/** 带封面和成片的案例。服务端带 order 时听它的,否则按这张片单 */
+function showcaseFilms() {
+  const rank = (item) => {
+    if (typeof item.order === 'number') return item.order
+    const index = SHOWCASE_RANK.indexOf(item.id)
+    return index < 0 ? 1000 : index + 1
+  }
+  return [...(S.cases ?? [])]
+    .filter((item) => item.posterUrl || item.filmUrl)
+    .sort((a, b) => rank(a) - rank(b) || String(a.id).localeCompare(String(b.id)))
+}
+
+/** 样片墙:第一支铺满,接下来一宽一高并排,其余两列放大 */
+function filmCard(item, role) {
+  const tags = (item.tags ?? [])
+    .filter((tag) => tag !== item.style)
+    .slice(0, 3)
+    .map((tag) => `<span>${esc(tag)}</span>`)
+    .join('')
+  const time = item.seconds ? `${item.seconds} 秒` : ''
+  const poster = item.posterUrl ? `<img src="${esc(item.posterUrl)}" alt="" loading="lazy">` : ''
+  const kicker = item.style ? `<p class="reel-kicker">${esc(item.style)}</p>` : ''
+  return `<article class="reel is-${role}">
+    <button type="button" class="reel-stage" data-reel="${esc(item.id)}" aria-label="播放${esc(item.title)}">
+      ${poster}
+      <span class="reel-play" aria-hidden="true">${ic('i-play', 'ic')}</span>
+      ${time ? `<span class="reel-time">${esc(time)}</span>` : ''}
+    </button>
+    <div class="reel-copy">
+      ${kicker}
+      <h2>${esc(item.title)}</h2>
+      <p>${esc(item.description || '')}</p>
+      ${tags ? `<div class="reel-tags">${tags}</div>` : ''}
+    </div>
+  </article>`
+}
+
+function filmWall(films) {
+  const parts = []
+  if (films[0]) parts.push(filmCard(films[0], 'lead'))
+  if (films[1] && films[2]) parts.push(`<div class="reel-pair">${filmCard(films[1], 'wide')}${filmCard(films[2], 'side')}</div>`)
+  else if (films[1]) parts.push(filmCard(films[1], 'still'))
+  for (const item of films.slice(films[1] && films[2] ? 3 : 2)) parts.push(filmCard(item, 'still'))
+  return parts.join('')
+}
+
+function openReel(item) {
+  const view = $('reelView')
+  const video = $('reelVideo')
+  $('reelTitle').textContent = item.title
+  $('reelDesc').textContent = item.description || ''
+  $('reelTags').innerHTML = (item.tags ?? []).map((tag) => `<span>${esc(tag)}</span>`).join('')
+  $('reelUse').dataset.say = item.say
+  video.poster = item.posterUrl || ''
+  video.src = item.filmUrl || ''
+  view.hidden = false
+  view.classList.add('on')
+  if (item.filmUrl) void video.play().catch(() => {})
+}
+
+function closeReel() {
+  const view = $('reelView')
+  const video = $('reelVideo')
+  video.pause()
+  video.removeAttribute('src')
+  video.load()
+  view.classList.remove('on')
+  view.hidden = true
+}
+
+function sourceLinkLabel(cat) {
+  if (/GitHub/.test(cat)) return '仓库'
+  if (/B站/.test(cat)) return '原片'
+  return '原文'
+}
+
+function hotCard(item, index) {
+  const cat = item.cat || '热点'
+  const photo = item.image ? `<img src="${esc(item.image)}" alt="" loading="lazy" onerror="this.remove()">` : ''
+  const link = item.url
+    ? `<a class="hot-link" href="${esc(item.url)}" target="_blank" rel="noreferrer">${esc(sourceLinkLabel(cat))}</a>`
+    : ''
+  return `<article class="hot">
+    <button type="button" class="hot-main" data-hot="${index}">
+      <span class="hot-photo" data-cat="${esc(cat)}">${photo}</span>
+      <span class="hot-copy">
+        <span class="hot-cat">${esc(cat)}</span>
+        <b>${esc(item.title)}</b>
+        <small>${esc(item.note || '')}</small>
+      </span>
+    </button>
+    ${link}
+  </article>`
+}
+
+function projectCard(item, index) {
+  return `<button type="button" class="project-card" data-tpl="${index}">
+    <span class="project-board">${item.board}</span>
+    <span class="project-copy">
+      <b>${esc(item.tag)}</b>
+      <p>${esc(item.note)}</p>
+      <small>${esc(item.films || '')}</small>
+    </span>
+  </button>`
+}
+
+/** 热点横滑:封面、来源、原文链接。点卡片把说法填进输入框,点角标去看来源 */
+function renderHomeHot(mode) {
+  const block = $('homeHot')
+  const row = $('homeHotRow')
+  if (!block || !row) return
+  const topics = mode === 'project' ? [] : (S.hot ?? [])
+  const show = topics.length > 0 && showcaseFilms().length > 0
+  block.hidden = !show
+  if (!show) {
+    row.innerHTML = ''
     return
   }
-  const all = activeCases()
-  const list = S.homeAll ? all : all.slice(0, 6)
-  box.innerHTML = list.map((item, index) => `<button class="idea" data-case="${index}"><b>${esc(item.tag)}</b><small>${esc(item.note)}</small></button>`).join('')
-  $('homeMore').hidden = false
-  $('homeMore').textContent = S.homeAll ? '收起灵感' : `全部 ${all.length} 个灵感 ›`
+  const count = $('homeHotCount')
+  if (count) count.textContent = `${topics.length} 条`
+  row.innerHTML = topics.map((item, index) => hotCard(item, index)).join('')
+}
+
+/** 输入框下面:有样片时先铺画面墙;项目页用同一套宽版式换上做法 */
+function renderHomeIdeas(mode) {
+  const box = $('homeIdeas')
+  const reel = $('homeReel')
+  const ideaHead = $('homeIdeaHead')
+  const ideaBlock = $('ideaBlock')
+  const project = $('homeProject')
+  box.classList.toggle('all', S.homeAll)
+  const films = showcaseFilms()
+  $('home').classList.toggle('has-reels', mode === 'project' || films.length > 0)
+  if (mode === 'project') {
+    reel.hidden = true
+    reel.innerHTML = ''
+    renderHomeHot('project')
+    if (ideaHead) ideaHead.hidden = true
+    if (ideaBlock) ideaBlock.hidden = true
+    box.hidden = true
+    $('homeMore').hidden = true
+    if (project) {
+      project.hidden = false
+      project.innerHTML = `<div class="reel-head"><p class="reel-title">先选一种做法</p><span>${PROJECT_TEMPLATES.length} 种</span></div><div class="project-grid">${PROJECT_TEMPLATES.map(projectCard).join('')}</div>`
+    }
+    return
+  }
+  if (project) {
+    project.hidden = true
+    project.innerHTML = ''
+  }
+  renderHomeHot('film')
+  if (films.length) {
+    reel.hidden = false
+    reel.innerHTML = `<div class="reel-head"><p class="reel-title">样片</p><span>${films.length} 支</span></div><div class="reel-grid">${filmWall(films)}</div>`
+    if (ideaHead) ideaHead.hidden = true
+    if (ideaBlock) ideaBlock.hidden = true
+    box.hidden = true
+    box.innerHTML = ''
+    $('homeMore').hidden = true
+    return
+  }
+  reel.hidden = true
+  reel.innerHTML = ''
+  if (ideaBlock) ideaBlock.hidden = false
+  const ideas = activeCases().map((item, index) => ({ tag: item.tag, note: item.note, say: item.say, index }))
+  if (ideaHead) ideaHead.hidden = ideas.length === 0
+  if (!ideas.length) {
+    box.hidden = true
+    box.innerHTML = ''
+    $('homeMore').hidden = true
+    return
+  }
+  box.hidden = false
+  const list = S.homeAll ? ideas : ideas.slice(0, 6)
+  box.innerHTML = list.map((item) => `<button class="idea" data-case="${item.index}"><b>${esc(item.tag)}</b><small>${esc(item.note)}</small></button>`).join('')
+  $('homeMore').hidden = ideas.length <= 6
+  $('homeMore').textContent = S.homeAll ? '收起' : `全部 ${ideas.length} 个灵感 ›`
 }
 
 /** 首页发出去:做片子就直接开一部片子再说;建项目则进工作区层的对话(聊共同约束与规划) */
@@ -619,8 +862,10 @@ async function sendFromHome() {
   if (!S.library?.llm) return toast('没有配置模型:先在左下角「设置」里把模型配好')
   if (S.streaming) return toast('这一轮还在进行,等它结束再回首页')
   const mode = S.askMode === 'project' ? 'project' : 'film'
+  const kept = S.refs.slice()
   $('homeAsk').value = ''
   if (mode === 'project') {
+    if (kept.length) toast('项目先聊规划,附件等第一支片子再附')
     openDraftWorkspace()
     $('draft').value = text
     await send()
@@ -631,10 +876,12 @@ async function sendFromHome() {
     const made = await api(`/api/workspaces/${S.workspace}/films`, {})
     await loadLibrary()
     await open(S.workspace, made.name)
-    renderAll()
+    S.refs = kept
+    renderComposer()
     $('draft').value = text
     await send()
   } catch (error) {
+    S.refs = kept
     toast(`没能开片子:${error.message}`)
   }
 }
@@ -645,8 +892,13 @@ function initHome() {
   $('homeTabs').onclick = (event) => {
     const tab = event.target.closest('[data-ask]')
     if (!tab) return
+    if (S.askMode === tab.dataset.ask) return
+    const from = S.askMode === 'project' ? 'project' : 'film'
+    homeDraft[from] = $('homeAsk').value
     S.askMode = tab.dataset.ask
+    $('homeAsk').value = homeDraft[S.askMode === 'project' ? 'project' : 'film'] ?? ''
     renderHome()
+    $('home').scrollTo(0, 0)
   }
   $('homeMore').onclick = () => {
     S.homeAll = !S.homeAll
@@ -659,26 +911,72 @@ function initHome() {
       void sendFromHome()
     }
   }
-  $('homeIdeas').onclick = (event) => {
-    const idea = event.target.closest('[data-case], [data-tpl]')
+  const useHomeIdea = (event) => {
+    if (event.target.closest('a')) return
+    const idea = event.target.closest('[data-case], [data-tpl], [data-hot]')
     if (!idea) return
     const box = $('homeAsk')
-    box.value = idea.dataset.tpl !== undefined ? PROJECT_TEMPLATES[Number(idea.dataset.tpl)].say : activeCases()[Number(idea.dataset.case)].say
+    const say = idea.dataset.tpl !== undefined
+      ? PROJECT_TEMPLATES[Number(idea.dataset.tpl)].say
+      : idea.dataset.hot !== undefined
+        ? (S.hot ?? [])[Number(idea.dataset.hot)]?.say
+        : activeCases()[Number(idea.dataset.case)]?.say
+    if (!say) return
+    box.value = say
     box.focus()
     box.setSelectionRange(box.value.length, box.value.length)
-    toast('已经填好:改完按回车就开工')
+    $('home').scrollTo({ top: 0, behavior: 'smooth' })
+    toast('已经填好:改完按回车发送')
   }
+  $('homeIdeas').onclick = useHomeIdea
+  $('homeHot').onclick = useHomeIdea
+  $('homeProject').onclick = useHomeIdea
+  $('homeRefBtn').onclick = () => $('homeRefInput').click()
+  $('homeRefInput').onchange = (event) => {
+    addAttachments([...event.target.files])
+    event.target.value = ''
+  }
+  $('homeModelBtn').onclick = () => toggleModelMenu(undefined, $('homeModelBtn'))
+  $('homeAutopilot').addEventListener('change', () => {
+    $('autopilot').checked = $('homeAutopilot').checked
+  })
+  $('home').addEventListener('scroll', () => {
+    if ($('modelMenu')?.classList.contains('is-fixed')) closeModelMenu()
+  })
+  $('homeReel').onclick = (event) => {
+    const stage = event.target.closest('[data-reel]')
+    if (!stage) return
+    const item = showcaseFilms().find((film) => film.id === stage.dataset.reel)
+    if (item) openReel(item)
+  }
+  $('reelClose').onclick = closeReel
+  $('reelView').onclick = (event) => {
+    if (event.target === $('reelView')) closeReel()
+  }
+  $('reelUse').onclick = () => {
+    const say = $('reelUse').dataset.say
+    if (!say) return
+    closeReel()
+    const box = $('homeAsk')
+    box.value = say
+    box.focus()
+    box.setSelectionRange(box.value.length, box.value.length)
+  }
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && !$('reelView').hidden) closeReel()
+  })
   // 对话输入框:长高与发送按钮状态跟着内容走;模型菜单点外面或按 Esc 收起
   $('draft').addEventListener('input', syncDraft)
-  $('modelBtn').onclick = () => toggleModelMenu()
+  $('modelBtn').onclick = () => toggleModelMenu(undefined, $('modelBtn'))
   $('modelFilter').oninput = () => renderModelList()
   $('modelFilter').onkeydown = (event) => {
     if (event.key === 'Enter') {
       event.preventDefault()
       void chooseModel($('modelFilter').value)
     } else if (event.key === 'Escape') {
+      const fromHome = $('modelMenu').classList.contains('is-fixed')
       closeModelMenu()
-      $('modelBtn').focus()
+      ;(fromHome ? $('homeModelBtn') : $('modelBtn'))?.focus()
     }
   }
   $('effortSlider').addEventListener('input', (event) => previewEffort(Number(event.target.value)))
@@ -692,7 +990,9 @@ function initHome() {
   })
   $('effortReset').addEventListener('click', () => void chooseEffort(''))
   document.addEventListener('click', (event) => {
-    if (!$('modelPick')?.contains(event.target)) closeModelMenu()
+    const target = event.target
+    if ($('modelPick')?.contains(target) || $('modelMenu')?.contains(target) || $('homeModelBtn')?.contains(target)) return
+    closeModelMenu()
   })
 }
 
@@ -736,7 +1036,7 @@ function renderWorkspace() {
     .map(([label, value]) => [label, short(value), value])
   const counts = [`片子 ${films.length} 部`, rows.length ? `规划 ${rows.length} 部` : '还没有规划']
   const primary = firstRow
-    ? `<button class="btn btn-dark btn-compact" data-plan-start="0" title="按第一集直接开工,不用再打一遍">${ic('i-play')}开始第一片</button>`
+    ? `<button class="btn btn-dark btn-compact" data-plan-start="0" title="按第一集直接开始,不用再打一遍">${ic('i-play')}开始第一片</button>`
     : `<button class="btn btn-dark btn-compact" data-plan-edit>${ic('i-book')}写规划</button>`
   /** 小节的序号:像一份项目档案,01 / 02 / 03 顺着读下来 */
   let sectionIndex = 0
@@ -1015,6 +1315,782 @@ function initOverview() {
   }
 }
 
+// ───────── 文案 / 分镜表页:逐拍编辑、划词批注、快改、确认文案 ─────────
+const SC_FIELD_LABELS = { visual: '画面', screen: '屏显', say: '口播', sound: '声音', keyframe: '关键帧', transition: '转场', beat: '拍点', facts: '事实' }
+const SC_SCRIPT_FIELDS = ['say', 'visual', 'screen', 'sound', 'facts']
+const SC_VISUAL_FIELDS = ['visual', 'screen', 'sound', 'keyframe', 'transition', 'beat']
+const SC_PLACEHOLDERS = {
+  say: '这一拍要说出的话(口播)',
+  visual: '画面上发生什么',
+  screen: '画面上出现的短字',
+  sound: '音乐 / 音效',
+  facts: '这一拍的事实与出处',
+  keyframe: '关键帧怎么出:第几秒、什么画面',
+  transition: '转场方式',
+  beat: '拍点:重拍落在第几秒',
+}
+const scFieldLabel = (field, mode) => (field === 'screen' && mode === 'visual' ? '短标题字' : SC_FIELD_LABELS[field] ?? field)
+const scFieldsOf = (mode, fields) => {
+  const base = mode === 'visual' ? SC_VISUAL_FIELDS : SC_SCRIPT_FIELDS
+  const extra = Object.keys(fields ?? {}).filter((key) => !base.includes(key))
+  return [...base, ...extra]
+}
+const scChars = (text) => (String(text ?? '').match(/[\p{L}\p{N}]/gu) ?? []).length
+const shortText = (text, max) => {
+  const value = String(text ?? '').replace(/\s+/g, ' ').trim()
+  return value.length > max ? `${value.slice(0, max - 1)}…` : value
+}
+const currentScript = () => S.state?.script ?? null
+const openNotesOf = (script) => (script?.notes ?? []).filter((note) => note.status === 'open')
+const needsVoiceBeats = (script) => (script?.beats ?? [])
+  .filter((beat) => (beat.fields.say ?? '').trim() !== '' && (!beat.voice || !beat.voice.matches))
+  .map((beat) => beat.id)
+const beatStateLabel = (state) => ({ draft: '草稿', edited: '已改', added: '新加', approved: '已确认' })[state] ?? state
+const notesBlock = (notes) => `【文案批注 · ${notes.length} 处】\n${notes.map((note) => `- 批注 ${note.id} @ 第 ${note.beat} 拍${note.quote ? `「${note.quote}」` : ''}:${note.note}`).join('\n')}`
+
+function beatFootHtml(beat, script) {
+  const parts = []
+  const say = (beat.fields.say ?? '').trim()
+  if (script.mode === 'script') {
+    const chars = scChars(say)
+    if (chars > 0) {
+      const estimated = chars / 4
+      const over = Boolean(beat.seconds && estimated > beat.seconds + 0.05)
+      parts.push(`<span class="${over ? 'sc-bad' : ''}">口播 ${chars} 字 · 约 ${estimated.toFixed(1)} 秒${over ? ` · 超出拍长 ${Math.round(beat.seconds * 10) / 10} 秒` : ''}</span>`)
+      if (beat.voice) {
+        const { ref, duration, matches } = beat.voice
+        parts.push(matches
+          ? `<span class="sc-ok">${ic('i-mic')}旁白 ${esc(ref)} · ${Math.round(duration * 10) / 10} 秒</span>`
+          : `<span class="sc-warn">${ic('i-mic')}旁白与口播不一致(${esc(ref)}) · 要重配</span>`)
+      } else {
+        parts.push(`<span class="sc-warn">${ic('i-mic')}还没配旁白</span>`)
+      }
+    } else {
+      parts.push('<span class="sc-bad">缺口播</span>')
+    }
+  } else {
+    const visual = (beat.fields.visual ?? '').trim()
+    const screen = (beat.fields.screen ?? '').trim()
+    if (!visual) parts.push('<span class="sc-warn">缺画面说明</span>')
+    if (!screen) parts.push('<span class="sc-warn">缺短标题字</span>')
+    if (visual && screen) parts.push('<span class="sc-ok">画面与短标题字齐</span>')
+  }
+  if (S.factCheck.get(beat.id) === beat.hash) {
+    parts.push(`<button class="sc-factchip" type="button" data-factcheck-dismiss title="这一段是划词快改替换的,事实还没核对;点一下标为已核">${ic('i-help')}快改 · 待核事实 · 点掉</button>`)
+  }
+  const notes = (script.notes ?? []).filter((note) => (beat.notes ?? []).includes(note.id))
+  const waiting = notes.filter((note) => note.status === 'sent').length
+  const open = notes.filter((note) => note.status === 'open').length
+  if (open || waiting) {
+    parts.push(`<span class="sc-nb-inline">${[open ? `${open} 条批注待发` : '', waiting ? `${waiting} 条等 agent 回执` : ''].filter(Boolean).join(' · ')}</span>`)
+  }
+  return parts.join('')
+}
+
+function beatActsHtml(beat) {
+  return `${beat.revertable ? `<button class="sc-mini" type="button" data-beat-revert="${beat.id}" title="退回 agent 这一轮改之前的样子">${ic('i-undo')}退回</button>` : ''}<button class="sc-mini" type="button" data-beat-add="${beat.id}" title="在这一拍后面加一拍" aria-label="在第 ${beat.id} 拍后加一拍">${ic('i-plus')}</button><button class="sc-mini danger" type="button" data-beat-remove="${beat.id}" title="删掉这一拍" aria-label="删掉第 ${beat.id} 拍">${ic('i-trash')}</button>`
+}
+
+function beatFieldHtml(beat, field, mode) {
+  const value = beat.fields[field] ?? ''
+  const rows = Math.min(6, Math.max(1, Math.ceil([...value].length / 40)))
+  return `<label class="sc-field f-${field}"><span>${esc(scFieldLabel(field, mode))}</span><textarea rows="${rows}" data-doc-field="${field}" data-beat="${beat.id}" placeholder="${esc(SC_PLACEHOLDERS[field] ?? '')}">${esc(value)}</textarea></label>`
+}
+
+function beatCardHtml(beat, script) {
+  const fields = scFieldsOf(script.mode, beat.fields)
+  const noteCount = beat.notes?.length ?? 0
+  return `<article class="sc-beat ${beat.state}${beat.locked ? ' locked' : ''}" data-beat="${beat.id}">
+    <header class="sc-beat-head">
+      <span class="sc-num mono">${beat.id}</span>
+      <input class="sc-title-inp" data-beat-title value="${esc(beat.title)}" aria-label="第 ${beat.id} 拍标题" placeholder="这一拍的标题">
+      <label class="sc-sec" title="这一拍的时长(秒)"><input type="number" data-beat-seconds min="0" step="0.1" value="${beat.seconds ?? ''}" aria-label="第 ${beat.id} 拍秒数"><span>s</span></label>
+      <span class="sc-state s-${beat.state}" data-beat-state>${esc(beatStateLabel(beat.state))}</span>
+      <span class="sc-lock" data-beat-lock title="你手改过这一拍:agent 不会覆盖,除非有批注放行" ${beat.locked ? '' : 'hidden'}>${ic('i-lock')}</span>
+      ${noteCount ? `<span class="sc-nb" title="这一拍有 ${noteCount} 条批注">${ic('i-chat')}${noteCount}</span>` : ''}
+      <span class="sc-beat-acts" data-beat-acts>${beatActsHtml(beat)}</span>
+    </header>
+    <div class="sc-fields">${fields.map((field) => beatFieldHtml(beat, field, script.mode)).join('')}</div>
+    <footer class="sc-beat-foot" data-beat-foot>${beatFootHtml(beat, script)}</footer>
+  </article>`
+}
+
+function scriptHeadHtml(st, script) {
+  const mode = script.mode
+  const beats = script.beats ?? []
+  const busy = Boolean(S.streaming || st?.busy)
+  const pause = S.streaming ? S.livePause : st?.pending
+  const pendingScript = pause?.kind === 'approval' && pause.stage === 'script'
+  const status = script.approved && !script.stale
+    ? `<span class="sc-pill ok">${ic('i-check')}已确认${script.approvedAt ? ` · ${new Date(script.approvedAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })}` : ''}</span>`
+    : script.stale
+      ? `<span class="sc-pill warn">已确认 · 改动了 ${(script.changed ?? []).length + (script.removed ?? []).length} 拍</span>`
+      : `<span class="sc-pill">未确认</span>`
+  const lockMode = Boolean(script.exists)
+  const modeSeg = `<div class="seg sc-mode" role="group" aria-label="叙事模式" title="${lockMode ? '执行文档已经写出来了:叙事模式不能再切' : '切换叙事模式'}">
+    <button type="button" data-doc-mode="script" class="${mode === 'script' ? 'on' : ''}" ${lockMode && mode !== 'script' ? 'disabled' : ''}>文案驱动</button>
+    <button type="button" data-doc-mode="visual" class="${mode === 'visual' ? 'on' : ''}" ${lockMode && mode !== 'visual' ? 'disabled' : ''}>画面驱动</button>
+  </div>`
+  let confirm = ''
+  if (mode === 'script') {
+    if (pendingScript) {
+      confirm = `<button class="btn btn-accent" type="button" data-script-confirm ${busy ? 'disabled' : ''} title="${busy ? '这一轮还在进行' : '批准文案:agent 会接着往下做'}">批准文案并继续</button>`
+    } else {
+      const missing = beats.filter((beat) => !(beat.fields.say ?? '').trim()).map((beat) => beat.id)
+      const need = needsVoiceBeats(script)
+      const done = script.approved && !script.stale
+      const disabled = busy || !script.exists || beats.length === 0 || missing.length > 0 || done
+      let label = done ? '文案已确认' : script.stale ? '确认新版文案' : '确认文案'
+      if (!disabled && need.length > 0) label = `${script.stale ? '确认新版文案' : '确认文案'}并重配旁白`
+      const why = missing.length ? `这些拍还缺口播:${missing.join('、')}`
+        : !script.exists ? '还没有文案'
+          : beats.length === 0 ? '还没有拍'
+            : done ? '文案已确认且没有改动'
+              : busy ? '这一轮还在进行,等它结束再确认'
+                : '确认文案后 agent 才能进分镜确认与整片渲染'
+      confirm = `<button class="btn btn-accent" type="button" data-script-confirm ${disabled ? 'disabled' : ''} title="${esc(why)}">${esc(label)}</button>`
+    }
+  }
+  const seconds = Math.round((script.totalSeconds ?? 0) * 10) / 10
+  return `<div class="sc-head-main">
+      <b class="sc-name">${mode === 'script' ? '文案' : '分镜'}</b>
+      <span class="sc-file mono">${esc(script.file)}</span>
+      ${status}
+      <span class="sc-sum" data-doc-summary>${beats.length} 拍 · 合计 ${seconds} 秒</span>
+    </div>
+    <div class="sc-head-right">${modeSeg}${confirm}</div>`
+}
+
+function scriptBannerHtml(st, script) {
+  if (!script.exists) {
+    return `<div class="sc-banner"><span class="sc-banner-item">还没有 ${esc(script.file)}:让 agent 在对话里把${script.mode === 'script' ? '逐拍文案' : '分镜表'}写出来,写好会出现在这里。</span></div>`
+  }
+  const parts = []
+  if (script.mode === 'script') {
+    const pause = S.streaming ? S.livePause : st?.pending
+    const pendingScript = pause?.kind === 'approval' && pause.stage === 'script'
+    const need = needsVoiceBeats(script)
+    if (!script.approved && !script.stale) {
+      parts.push(`<span class="sc-banner-item">${ic('i-help')}文案还没确认${pendingScript ? ':agent 正在等你确认' : ''}。确认后才能进分镜确认与整片渲染。</span>`)
+    }
+    if (script.stale) {
+      const changed = [...(script.changed ?? []), ...(script.removed ?? []).map((id) => `${id}(删)`)]
+      parts.push(`<span class="sc-banner-item warn">${ic('i-refresh')}确认之后又改了 ${changed.length} 拍:${esc(changed.join('、'))}。改动的拍要重新配旁白并回填时长。</span>`)
+    }
+    if (need.length) {
+      const busy = Boolean(S.streaming || st?.busy)
+      const canRevoice = script.approved && !busy && Boolean(S.library?.llm)
+      parts.push(`<span class="sc-banner-item">${ic('i-mic')}需要配旁白:${esc(need.join('、'))}${canRevoice ? ` <button class="linkbtn" type="button" data-doc-revoice>让 agent 重配</button>` : ''}</span>`)
+    }
+    if (parts.length === 0) {
+      const when = script.approvedAt ? ` · ${new Date(script.approvedAt).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })}` : ''
+      parts.push(`<span class="sc-banner-item ok">${ic('i-check')}文案已确认${when}。改哪一拍只有那一拍会过期,旁白与时长照旧。</span>`)
+    }
+  } else {
+    parts.push(`<span class="sc-banner-item">${ic('i-film')}画面驱动:分镜表随「分镜与关键帧」确认一起确认;这里可以改每一拍的画面、短标题字与拍点。</span>`)
+  }
+  return `<div class="sc-banner">${parts.join('')}</div>`
+}
+
+function noteHtml(note, script) {
+  const beat = (script.beats ?? []).find((item) => item.id === note.beat)
+  const status = note.status === 'open' ? '待发' : note.status === 'sent' ? '已发 · 等回执' : note.outcome === 'changed' ? '已改' : '未改'
+  const reply = note.status === 'resolved' && note.reply
+    ? `<p class="sc-note-reply">${esc(note.reply)}${note.linked?.length ? ` · 改动 ${esc(note.linked.join('、'))}` : ''}</p>`
+    : ''
+  return `<div class="sc-note ${note.status}${note.outcome ? ` ${note.outcome}` : ''}" data-note="${note.id}">
+    <div class="sc-note-head">
+      <button class="sc-note-id mono" type="button" data-note-jump="${note.beat}" title="跳到第 ${note.beat} 拍${beat ? ` · ${esc(beat.title)}` : ''}">${note.id} · 第 ${note.beat} 拍</button>
+      <span class="sc-note-st">${status}</span>
+    </div>
+    ${note.quote ? `<p class="sc-note-quote">“${esc(note.quote)}”</p>` : ''}
+    <p class="sc-note-text">${esc(note.note)}</p>
+    ${reply}
+    <div class="sc-note-acts">
+      ${note.status === 'resolved'
+        ? `<button class="sc-mini" type="button" data-note-reopen="${note.id}">${ic('i-refresh')}重开</button>`
+        : `<button class="sc-mini" type="button" data-note-resolve="${note.id}" title="标记已解决">${ic('i-check')}已解决</button>`}
+      <button class="sc-mini" type="button" data-note-edit="${note.id}">改</button>
+      <button class="sc-mini danger" type="button" data-note-delete="${note.id}" title="删掉这条批注">${ic('i-trash')}</button>
+    </div>
+  </div>`
+}
+
+function scriptNotesHtml(st, script) {
+  const notes = script.notes ?? []
+  const open = openNotesOf(script).length
+  const order = { open: 0, sent: 1, resolved: 2 }
+  const sorted = [...notes].sort((a, b) => (order[a.status] ?? 3) - (order[b.status] ?? 3))
+  const ready = open > 0 && !S.streaming && !st?.busy && Boolean(S.library?.llm)
+  return `<div class="sc-side-head">
+      <b>批注</b>
+      <span>${open ? `${open} 条待发` : notes.length ? '都已交给 agent' : ''}</span>
+      <button class="btn btn-compact${open ? ' btn-dark' : ''}" type="button" data-notes-send ${ready ? '' : 'disabled'} title="${ready ? '把待发批注随这句话发给 agent 精修' : open ? '等这一轮结束或先配置模型' : '先划词写一条批注'}">交给 agent</button>
+    </div>
+    ${sorted.length ? sorted.map((note) => noteHtml(note, script)).join('') : '<p class="sc-side-empty">在正文里划一段字,可以写批注交给 agent 精修,也可以直接快改。批注发出去后 agent 会逐条回执。</p>'}`
+}
+
+/** 画一遍文案页:整页按拍重建前先记下焦点与滚动,重建后放回去 */
+function renderScript() {
+  const view = $('scriptView')
+  const st = S.state
+  const script = st?.script
+  if (!view) return
+  if (!st || !script || S.scope !== 'film') return view.replaceChildren()
+  const active = document.activeElement
+  let focus = null
+  if (active instanceof HTMLTextAreaElement && view.contains(active) && active.dataset.docField) {
+    focus = { beat: active.dataset.beat, field: active.dataset.docField, start: active.selectionStart, end: active.selectionEnd }
+  }
+  const scroll = view.scrollTop
+  const beats = script.beats ?? []
+  view.innerHTML = `
+    <div class="sc-top" id="scTop">${scriptHeadHtml(st, script)}</div>
+    <div id="scBanner">${scriptBannerHtml(st, script)}</div>
+    <div class="sc-layout">
+      <div class="sc-main" id="scMain">
+        ${script.preamble?.trim() ? `<div class="sc-preamble md">${mdLite(script.preamble.trim())}</div>` : ''}
+        ${beats.length ? beats.map((beat) => beatCardHtml(beat, script)).join('') : `<div class="sc-empty">${script.exists ? '还没有拍:在对话里让 agent 写出逐拍内容,或者直接加一拍。' : '执行文档写出来之后,每一拍会出现在这里。'}</div>`}
+        <button class="sc-addbtn" type="button" data-beat-add="" title="在最后加一拍">${ic('i-plus')}加一拍</button>
+      </div>
+      <aside class="sc-side" id="scSide">${scriptNotesHtml(st, script)}</aside>
+    </div>`
+  view.scrollTop = scroll
+  if (focus) {
+    const target = view.querySelector(`[data-beat="${focus.beat}"] [data-doc-field="${focus.field}"]`)
+    if (target) {
+      target.focus()
+      try { target.setSelectionRange(focus.start, focus.end) } catch { /* 合成事件或不可见时不设选区 */ }
+    }
+  }
+  renderDocFloat()
+}
+
+/** 只换页头与提示条(保存一拍后不动正文 DOM,免得打断正在连续修改的输入框) */
+function refreshScriptHead() {
+  const st = S.state
+  const script = st?.script
+  if (!script) return
+  const top = $('scTop')
+  if (top) top.innerHTML = scriptHeadHtml(st, script)
+  const banner = $('scBanner')
+  if (banner) banner.innerHTML = scriptBannerHtml(st, script)
+}
+
+/** 只刷新一拍卡片上的状态、锁与旁白信息 */
+function refreshBeatCard(beat) {
+  const script = S.state?.script
+  if (!script || !beat) return
+  const card = document.querySelector(`#scriptView [data-beat="${beat.id}"]`)
+  if (!card) return
+  card.className = `sc-beat ${beat.state}${beat.locked ? ' locked' : ''}`
+  const state = card.querySelector('[data-beat-state]')
+  if (state) {
+    state.textContent = beatStateLabel(beat.state)
+    state.className = `sc-state s-${beat.state}`
+  }
+  const lock = card.querySelector('[data-beat-lock]')
+  if (lock) lock.hidden = !beat.locked
+  const acts = card.querySelector('[data-beat-acts]')
+  if (acts) acts.innerHTML = beatActsHtml(beat)
+  const foot = card.querySelector('[data-beat-foot]')
+  if (foot) foot.innerHTML = beatFootHtml(beat, script)
+}
+
+function applyScriptState(state) {
+  if (!state) return
+  S.state = state
+  S.progress = state.progress ?? S.progress
+  renderAll()
+}
+
+/** 划词后浮出的工具条与面板:批注 / 快改候选 */
+function renderDocFloat(focusNote = false) {
+  const box = $('scFloat')
+  const view = $('scriptView')
+  if (!box) return
+  const f = S.view === 'script' && view && !view.hidden ? S.docFloat : null
+  if (!f) {
+    box.hidden = true
+    box.replaceChildren()
+    return
+  }
+  box.hidden = false
+  const quote = esc(shortText(f.quote, 32))
+  if (f.kind === 'toolbar') {
+    box.innerHTML = `<div class="scf-row"><span class="scf-quote">“${esc(shortText(f.quote, 42))}”</span><span class="scf-beat mono">${esc(f.beat)}</span><button class="btn btn-compact btn-dark" type="button" data-sc-act="note">${ic('i-chat')}批注</button><button class="btn btn-compact" type="button" data-sc-act="quick" title="不用等 agent:模型直接给几个候选,替换后标「待核事实」">${ic('i-wand')}快改</button><button class="scf-x" type="button" data-sc-act="close" title="收起">${ic('i-x')}</button></div>`
+    return
+  }
+  if (f.kind === 'note') {
+    box.innerHTML = `<div class="scf-panel">
+      <div class="scf-head"><b>批注 · 第 ${esc(f.beat)} 拍</b><span class="scf-quote">“${quote}”</span><button class="scf-x" type="button" data-sc-act="close" title="取消">${ic('i-x')}</button></div>
+      <textarea class="scf-inp" data-note-text rows="2" placeholder="这段要改成什么?agent 会按批注逐条回执…"></textarea>
+      <div class="scf-actions"><button class="btn btn-compact btn-dark" type="button" data-sc-act="note-save">记下批注</button><button class="btn btn-compact" type="button" data-sc-act="close">取消</button><span class="subtle">记下后发消息时一起交给 agent</span></div>
+    </div>`
+    if (focusNote) setTimeout(() => box.querySelector('[data-note-text]')?.focus(), 0)
+    return
+  }
+  if (f.kind === 'quick') {
+    if (f.loading) {
+      box.innerHTML = `<div class="scf-panel"><div class="scf-head"><b>快改 · 第 ${esc(f.beat)} 拍</b><span class="scf-quote">“${quote}”</span><span class="spinner" aria-hidden="true"></span><button class="scf-x" type="button" data-sc-act="close" title="取消">${ic('i-x')}</button></div><p class="subtle">正在想 3 个候选…</p></div>`
+      return
+    }
+    if (f.candidates?.length) {
+      box.innerHTML = `<div class="scf-panel">
+        <div class="scf-head"><b>快改 · 选一条替换</b><span class="scf-quote">“${quote}”</span><button class="scf-x" type="button" data-sc-act="close" title="取消">${ic('i-x')}</button></div>
+        <div class="scf-cands">${f.candidates.map((candidate, index) => `<button class="scf-cand" type="button" data-sc-act="pick" data-index="${index}">${esc(candidate)}</button>`).join('')}</div>
+        <div class="scf-actions"><button class="btn btn-compact" type="button" data-sc-act="quick-back">再试一组</button><span class="subtle">快改不看事实台账;替换后会标「待核事实」</span></div>
+      </div>`
+      return
+    }
+    box.innerHTML = `<div class="scf-panel">
+      <div class="scf-head"><b>快改 · 第 ${esc(f.beat)} 拍</b><span class="scf-quote">“${quote}”</span><button class="scf-x" type="button" data-sc-act="close" title="取消">${ic('i-x')}</button></div>
+      <div class="scf-presets">
+        <button class="btn btn-compact" type="button" data-sc-act="preset" data-preset="shorter">更短</button>
+        <button class="btn btn-compact" type="button" data-sc-act="preset" data-preset="spoken">更口语</button>
+        <button class="btn btn-compact" type="button" data-sc-act="preset" data-preset="stronger">更有力</button>
+        <button class="btn btn-compact" type="button" data-sc-act="preset" data-preset="rephrase">换说法</button>
+      </div>
+      <div class="scf-custom"><input class="scf-inp" data-quick-instruction type="text" placeholder="或者自己说要怎么改…"><button class="btn btn-compact btn-dark" type="button" data-sc-act="quick-custom">改</button></div>
+      ${f.error ? `<p class="scf-err">${esc(f.error)}</p>` : ''}
+    </div>`
+  }
+}
+
+function readDocSelection() {
+  const el = document.activeElement
+  if (!(el instanceof HTMLTextAreaElement) || !el.matches('[data-doc-field]')) return null
+  let from = el.selectionStart
+  let to = el.selectionEnd
+  if (from === to) return null
+  while (from < to && /\s/.test(el.value[from])) from++
+  while (to > from && /\s/.test(el.value[to - 1])) to--
+  const quote = el.value.slice(from, to)
+  if (!quote.trim()) return null
+  return { beat: el.dataset.beat, field: el.dataset.docField, from, to, quote }
+}
+
+/** 输入框里划了一段字:浮出工具条;收起选区或已在面板里就不打扰 */
+function syncDocSelection() {
+  if (S.view !== 'script') return
+  const cur = S.docFloat
+  if (cur && cur.kind !== 'toolbar') return
+  const sel = readDocSelection()
+  if (!sel) {
+    if (cur?.kind === 'toolbar') {
+      S.docFloat = null
+      renderDocFloat()
+    }
+    return
+  }
+  if (cur?.kind === 'toolbar' && cur.beat === sel.beat && cur.field === sel.field && cur.from === sel.from && cur.to === sel.to) return
+  S.docFloat = { kind: 'toolbar', ...sel }
+  renderDocFloat()
+}
+
+/** 文案页的写操作排队落盘:连续改几拍时按顺序请求与套用状态,后一条不会把前一条的改动盖回旧状态 */
+let scriptWrites = Promise.resolve()
+const queueScriptWrite = (task) => {
+  scriptWrites = scriptWrites.then(task, task)
+  return scriptWrites
+}
+
+/** 保存一拍:从卡片上读回标题、秒数与所有字段;带 baseHash 防止盖掉 agent 刚写的改动 */
+function saveBeat(beatId) {
+  const script = currentScript()
+  const beat = script?.beats.find((item) => item.id === beatId)
+  if (!beat) return
+  const card = document.querySelector(`#scriptView [data-beat="${beatId}"]`)
+  if (!card) return
+  const title = card.querySelector('[data-beat-title]')?.value.trim() ?? ''
+  const secondsRaw = card.querySelector('[data-beat-seconds]')?.value.trim() ?? ''
+  const seconds = secondsRaw === '' ? null : Number(secondsRaw)
+  if (seconds !== null && (!Number.isFinite(seconds) || seconds <= 0)) return toast('秒数要大于 0')
+  const fields = {}
+  for (const area of card.querySelectorAll('[data-doc-field]')) fields[area.dataset.docField] = area.value.trim()
+  const sameFields = scFieldsOf(script.mode, beat.fields).every((key) => (beat.fields[key] ?? '') === (fields[key] ?? ''))
+  if (!title) {
+    const input = card.querySelector('[data-beat-title]')
+    if (input) input.value = beat.title
+    return toast('标题不能为空')
+  }
+  if (title === beat.title && seconds === (beat.seconds ?? null) && sameFields) return
+  const body = { op: 'save', id: beatId, baseHash: beat.hash, title, seconds, fields }
+  void queueScriptWrite(async () => {
+    try {
+      const res = await api(statePath('script-beat'), body)
+      S.state = res.state
+      S.progress = res.state.progress ?? S.progress
+      if (!res.changed) return
+      S.factCheck.delete(beatId)
+      const after = S.state.script?.beats.find((item) => item.id === beatId)
+      if (after) refreshBeatCard(after)
+      refreshScriptHead()
+      renderTop()
+    } catch (error) {
+      toast(`没有保存:${error.message}`)
+      if (error.message.includes('刷新后再保存')) void reload()
+    }
+  })
+}
+
+async function quickRun(action, instruction) {
+  const f = S.docFloat
+  if (!f || f.kind !== 'quick') return
+  const script = currentScript()
+  const beat = script?.beats.find((item) => item.id === f.beat)
+  if (!beat) return
+  f.loading = true
+  f.error = ''
+  f.candidates = []
+  renderDocFloat()
+  try {
+    const res = await api(statePath('script-quick'), {
+      text: f.quote,
+      action,
+      ...(instruction ? { instruction } : {}),
+      context: beat.fields[f.field] ?? '',
+    })
+    if (S.docFloat !== f) return
+    S.docFloat = { ...f, loading: false, candidates: res.candidates ?? [] }
+    renderDocFloat()
+  } catch (error) {
+    if (S.docFloat !== f) return
+    S.docFloat = { ...f, loading: false, error: error.message }
+    renderDocFloat()
+  }
+}
+
+/** 用选中的候选替换原文并保存这一拍;标「待核事实」,因为快改不看事实台账 */
+async function applyQuick(candidate) {
+  const f = S.docFloat
+  if (!f) return
+  const script = currentScript()
+  const beat = script?.beats.find((item) => item.id === f.beat)
+  if (!beat) return
+  const value = beat.fields[f.field] ?? ''
+  let nextValue
+  if (value.slice(f.from, f.to) === f.quote) nextValue = value.slice(0, f.from) + candidate + value.slice(f.to)
+  else if (value.includes(f.quote)) nextValue = value.replace(f.quote, candidate)
+  else return toast('选中的文字已经变了:重新选一段再快改')
+  const fields = { ...beat.fields, [f.field]: nextValue }
+  await queueScriptWrite(async () => {
+    try {
+      const res = await api(statePath('script-beat'), { op: 'save', id: beat.id, baseHash: beat.hash, fields })
+      S.state = res.state
+      S.progress = res.state.progress ?? S.progress
+      const after = S.state.script?.beats.find((item) => item.id === beat.id)
+      if (after) S.factCheck.set(beat.id, after.hash)
+      S.docFloat = null
+      renderAll()
+      renderDocFloat()
+      toast('已替换 · 这段是快改的,事实还没核对')
+    } catch (error) {
+      toast(`没有替换:${error.message}`)
+      if (error.message.includes('刷新后再保存')) void reload()
+    }
+  })
+}
+
+async function addNoteFromFloat(note) {
+  const f = S.docFloat
+  if (!f) return
+  try {
+    const res = await api(statePath('notes'), { op: 'add', beat: f.beat, quote: f.quote ?? '', note })
+    S.docFloat = null
+    if (res.state) applyScriptState(res.state)
+    else renderAll()
+    toast('批注已记下:发消息或点「交给 agent」时会一起送过去')
+  } catch (error) {
+    toast(error.message)
+  }
+}
+
+async function revertBeat(id) {
+  try {
+    const res = await api(statePath('script-revert'), { id })
+    S.factCheck.delete(id)
+    applyScriptState(res.state)
+    toast(`第 ${id} 拍已退回 agent 改之前的样子`)
+  } catch (error) {
+    toast(error.message)
+  }
+}
+
+function removeBeat(id) {
+  const script = currentScript()
+  const beat = script?.beats.find((item) => item.id === id)
+  if (!beat) return
+  const content = document.createElement('div')
+  content.innerHTML = `<p class="subtle">删掉第 ${esc(id)} 拍「${esc(beat.title)}」?这一拍的口播与画面要求都会从 ${esc(script.file)} 里去掉;确认过的文案会因此失效这一拍。</p>`
+  dialog('删掉这一拍', content, [
+    ['取消', closeDialog],
+    ['删掉', async () => {
+      closeDialog()
+      try {
+        const res = await api(statePath('script-beat'), { op: 'remove', id })
+        S.factCheck.delete(id)
+        applyScriptState(res.state)
+        toast(`已删掉第 ${id} 拍`)
+      } catch (error) {
+        toast(error.message)
+      }
+    }, 'danger'],
+  ])
+}
+
+function addBeatDialog(after) {
+  const script = currentScript()
+  if (!script) return
+  const mode = script.mode
+  const fields = mode === 'script' ? ['say', 'visual', 'screen', 'sound'] : ['visual', 'screen', 'sound', 'keyframe']
+  const content = document.createElement('div')
+  content.innerHTML = `
+    <div class="field"><label for="nbTitle">标题</label><input class="inp" id="nbTitle" placeholder="这一拍讲什么"></div>
+    <div class="field"><label for="nbSec">时长(秒)</label><input class="inp" id="nbSec" type="number" min="0" step="0.1" placeholder="比如 5"></div>
+    ${fields.map((field) => `<div class="field"><label for="nb-${field}">${esc(scFieldLabel(field, mode))}</label><textarea class="inp" id="nb-${field}" rows="2" placeholder="${esc(SC_PLACEHOLDERS[field] ?? '')}"></textarea></div>`).join('')}`
+  dialog(after ? `在第 ${after} 拍后加一拍` : '加一拍', content, [
+    ['取消', closeDialog],
+    ['加这一拍', async () => {
+      const title = content.querySelector('#nbTitle').value.trim()
+      if (!title) return toast('新拍要给标题')
+      const secondsRaw = content.querySelector('#nbSec').value.trim()
+      const body = {}
+      for (const field of fields) {
+        const value = content.querySelector(`#nb-${field}`).value.trim()
+        if (value) body[field] = value
+      }
+      try {
+        const res = await api(statePath('script-beat'), {
+          op: 'add',
+          ...(after ? { after } : {}),
+          title,
+          ...(secondsRaw ? { seconds: Number(secondsRaw) } : {}),
+          fields: body,
+        })
+        closeDialog()
+        applyScriptState(res.state)
+        toast('已加一拍')
+      } catch (error) {
+        toast(error.message)
+      }
+    }, true],
+  ], true)
+  setTimeout(() => content.querySelector('#nbTitle')?.focus(), 0)
+}
+
+async function switchDocMode(mode) {
+  const script = currentScript()
+  if (!script || script.mode === mode) return
+  if (script.exists) return toast('执行文档已经写出来了:叙事模式不能再切')
+  try {
+    const res = await api(statePath('mode'), { mode })
+    applyScriptState(res.state)
+    toast(`已切成${mode === 'script' ? '文案驱动' : '画面驱动'}`)
+  } catch (error) {
+    toast(error.message)
+  }
+}
+
+function revoiceBeats(ids) {
+  if (ids.length === 0) return
+  if (S.streaming || S.state?.busy) return toast('这一轮还在进行,等它结束再操作')
+  if (!S.library?.llm) return toast('没有配置模型:先在左下角「设置」配好模型')
+  const message = `文案已确认。请只重配这些改过的拍的旁白并回填实际时长:${ids.join('、')}`
+  S.live = [{ kind: 'user', text: message }]
+  S.livePause = null
+  S.liveError = null
+  S.echo = true
+  renderChat()
+  void run(S.state?.pending ? 'answer' : 'agent', { message, autopilot: autopilotOn() })
+}
+
+async function confirmScript() {
+  const script = currentScript()
+  if (!script || script.mode !== 'script') return
+  if (S.streaming || S.state?.busy) return toast('这一轮还在进行,等它结束再确认')
+  const pause = S.streaming ? S.livePause : S.state?.pending
+  if (pause?.kind === 'approval' && pause.stage === 'script') return answer('批准', 'approve')
+  const missing = (script.beats ?? []).filter((beat) => !(beat.fields.say ?? '').trim()).map((beat) => beat.id)
+  if (!(script.beats ?? []).length) return toast('还没有拍:先写出文案')
+  if (missing.length > 0) return toast(`这些拍还没有口播,补齐再确认:${missing.join('、')}`)
+  const need = needsVoiceBeats(script)
+  try {
+    const res = await api(statePath('script-approve'), {})
+    applyScriptState(res.state)
+    if (need.length > 0) {
+      if (!S.library?.llm) return toast(`文案已确认;${need.join('、')} 拍需要重配旁白,但还没有配置模型`)
+      revoiceBeats(need)
+    } else {
+      toast(script.stale ? '新版文案已确认' : '文案已确认')
+    }
+  } catch (error) {
+    toast(error.message)
+  }
+}
+
+async function noteAction(body) {
+  try {
+    const res = await api(statePath('notes'), body)
+    if (res.state) applyScriptState(res.state)
+    else {
+      if (S.state?.script) S.state.script.notes = res.notes ?? []
+      renderAll()
+    }
+  } catch (error) {
+    toast(error.message)
+  }
+}
+
+function editNoteDialog(id) {
+  const note = (currentScript()?.notes ?? []).find((item) => item.id === id)
+  if (!note) return
+  const content = document.createElement('div')
+  content.innerHTML = `<p class="subtle">第 ${esc(note.beat)} 拍${note.quote ? ` · “${esc(note.quote)}”` : ''}</p><div class="field"><label for="noteEditText">批注</label><textarea class="inp" id="noteEditText" rows="3">${esc(note.note)}</textarea></div>`
+  dialog('改批注', content, [
+    ['取消', closeDialog],
+    ['保存', async () => {
+      const text = content.querySelector('#noteEditText').value.trim()
+      if (!text) return toast('批注不能为空')
+      closeDialog()
+      await noteAction({ op: 'update', id, note: text })
+    }, true],
+  ], true)
+  setTimeout(() => content.querySelector('#noteEditText')?.focus(), 0)
+}
+
+function jumpToBeat(id) {
+  const card = document.querySelector(`#scriptView [data-beat="${id}"]`)
+  if (!card) return
+  card.scrollIntoView({ block: 'center', behavior: 'smooth' })
+  card.classList.add('flash')
+  setTimeout(() => card.classList.remove('flash'), 1300)
+}
+
+function initScript() {
+  const view = $('scriptView')
+  const float = $('scFloat')
+  view.onclick = (event) => {
+    const jump = event.target.closest('[data-note-jump]')
+    if (jump) return jumpToBeat(jump.dataset.noteJump)
+    const mode = event.target.closest('[data-doc-mode]')
+    if (mode) return void switchDocMode(mode.dataset.docMode)
+    if (event.target.closest('[data-script-confirm]')) return void confirmScript()
+    if (event.target.closest('[data-doc-revoice]')) return revoiceBeats(needsVoiceBeats(currentScript()))
+    const add = event.target.closest('[data-beat-add]')
+    if (add) return addBeatDialog(add.dataset.beatAdd || '')
+    const revert = event.target.closest('[data-beat-revert]')
+    if (revert) return void revertBeat(revert.dataset.beatRevert)
+    const remove = event.target.closest('[data-beat-remove]')
+    if (remove) return removeBeat(remove.dataset.beatRemove)
+    const dismiss = event.target.closest('[data-factcheck-dismiss]')
+    if (dismiss) {
+      const card = dismiss.closest('[data-beat]')
+      if (!card) return
+      S.factCheck.delete(card.dataset.beat)
+      const beat = currentScript()?.beats.find((item) => item.id === card.dataset.beat)
+      if (beat) refreshBeatCard(beat)
+      return
+    }
+    const resolve = event.target.closest('[data-note-resolve]')
+    if (resolve) return void noteAction({ op: 'resolve', id: resolve.dataset.noteResolve })
+    const reopen = event.target.closest('[data-note-reopen]')
+    if (reopen) return void noteAction({ op: 'reopen', id: reopen.dataset.noteReopen })
+    const edit = event.target.closest('[data-note-edit]')
+    if (edit) return editNoteDialog(edit.dataset.noteEdit)
+    const removeNote = event.target.closest('[data-note-delete]')
+    if (removeNote) return void noteAction({ op: 'delete', id: removeNote.dataset.noteDelete })
+    if (event.target.closest('[data-notes-send]')) {
+      if (!S.library?.llm) return toast('没有配置模型:先在左下角「设置」配好模型')
+      const box = $('draft')
+      if (!box.value.trim()) box.value = '请按这些批注改文案,逐条回执。'
+      return void send()
+    }
+  }
+  view.onchange = (event) => {
+    const target = event.target
+    if (!(target instanceof HTMLElement)) return
+    if (!target.matches('[data-doc-field], [data-beat-title], [data-beat-seconds]')) return
+    const card = target.closest('[data-beat]')
+    if (card) void saveBeat(card.dataset.beat)
+  }
+  const syncSelection = (event) => {
+    // Esc 已经把它收起了:别让同一次按键的 keyup 按还在的选区又弹回来
+    if (event.type === 'keyup' && event.key === 'Escape') return
+    if (event.target instanceof HTMLTextAreaElement && event.target.matches('[data-doc-field]')) syncDocSelection()
+  }
+  view.addEventListener('mouseup', syncSelection)
+  view.addEventListener('keyup', syncSelection)
+  view.addEventListener('touchend', syncSelection, { passive: true })
+  float.onclick = (event) => {
+    const button = event.target.closest('[data-sc-act]')
+    if (!button) return
+    const action = button.dataset.scAct
+    const f = S.docFloat
+    if (action === 'close') {
+      S.docFloat = null
+      renderDocFloat()
+      return
+    }
+    if (!f) return
+    if (action === 'note') {
+      S.docFloat = { kind: 'note', beat: f.beat, field: f.field, from: f.from, to: f.to, quote: f.quote }
+      renderDocFloat(true)
+      return
+    }
+    if (action === 'note-save') {
+      const note = float.querySelector('[data-note-text]')?.value.trim() ?? ''
+      if (!note) return toast('写一句要改什么')
+      void addNoteFromFloat(note)
+      return
+    }
+    if (action === 'quick') {
+      S.docFloat = { kind: 'quick', beat: f.beat, field: f.field, from: f.from, to: f.to, quote: f.quote, loading: false, candidates: [], error: '' }
+      renderDocFloat()
+      return
+    }
+    if (action === 'preset') {
+      if (button.dataset.preset) void quickRun(button.dataset.preset, '')
+      return
+    }
+    if (action === 'quick-custom') {
+      const instruction = float.querySelector('[data-quick-instruction]')?.value.trim() ?? ''
+      if (!instruction) return toast('说一句要怎么改')
+      void quickRun('custom', instruction)
+      return
+    }
+    if (action === 'pick') {
+      const candidate = f.candidates?.[Number(button.dataset.index)]
+      if (candidate !== undefined) void applyQuick(candidate)
+      return
+    }
+    if (action === 'quick-back') {
+      S.docFloat = { ...f, candidates: [], loading: false, error: '' }
+      renderDocFloat()
+    }
+  }
+  float.addEventListener('keydown', (event) => {
+    if (event.key !== 'Enter' || event.shiftKey) return
+    const target = event.target
+    if (!(target instanceof HTMLElement)) return
+    if (target.matches('[data-quick-instruction]')) {
+      event.preventDefault()
+      const instruction = target.value.trim()
+      if (instruction) void quickRun('custom', instruction)
+    } else if (target.matches('[data-note-text]')) {
+      event.preventDefault()
+      const note = target.value.trim()
+      if (note) void addNoteFromFloat(note)
+    }
+  })
+  document.addEventListener('mousedown', (event) => {
+    if (!S.docFloat) return
+    if (event.target instanceof Element && event.target.closest('#scFloat')) return
+    S.docFloat = null
+    renderDocFloat()
+  })
+}
+
 function initWorkspace() {
   $('wsPage').onscroll = syncWorkspaceProgress
   $('wsPage').onclick = (event) => {
@@ -1061,7 +2137,7 @@ function startCases() {
 
 function starterHtml() {
   if (!S.library?.llm) {
-    return `<div class="start-note"><span class="start-note-icon">${ic('i-gear')}</span><div><b>还没有配置模型</b><p>现在只能浏览。在左下角「设置」里填好模型,就能让 agent 开工。</p></div><button class="btn" data-settings>去设置</button></div>`
+    return `<div class="start-note"><span class="start-note-icon">${ic('i-gear')}</span><div><b>还没有配置模型</b><p>现在只能浏览。在左下角「设置」里填好模型,就能让 agent 开始做片。</p></div><button class="btn" data-settings>去设置</button></div>`
   }
   const cards = startCases().map(({ item, index }) => {
     const plain = item.tag.replace(/[^\u4e00-\u9fffA-Za-z0-9]/g, '')
@@ -1125,8 +2201,9 @@ function makePlan() {
   const built = p.cut || (p.shotPages > 0 && narration && p.voices >= p.shotPages)
   const steps = [
     { key: 'plan', label: '定方案', done: p.treatment, partial: false },
-    { key: 'look', label: '试画面', done: p.look, partial: p.stills > 0 },
   ]
+  if (p.mode === 'script') steps.push({ key: 'script', label: '确认文案', done: p.script, partial: p.scriptDoc })
+  steps.push({ key: 'look', label: '试画面', done: p.look, partial: p.stills > 0 })
   if (long) steps.push({ key: 'sample', label: '看样片', done: p.sample, partial: p.sampleMade })
   steps.push(
     { key: 'build', label: '做镜头', done: built, partial: p.shotPages > 0 || p.voices > 0 },
@@ -1147,7 +2224,7 @@ function makePlan() {
     key: '',
     hint: '',
   }
-  plan.key = [p.treatment, p.look, p.sample, p.shotPages, p.pages, p.voices, p.sound, p.cut, p.out, p.poster, p.subtitles, p.credits, p.stills].join(',')
+  plan.key = [p.mode, p.treatment, p.scriptDoc, p.script, p.look, p.sample, p.shotPages, p.pages, p.voices, p.sound, p.cut, p.out, p.poster, p.subtitles, p.credits, p.stills].join(',')
   plan.hint = makeHint(plan)
   return plan
 }
@@ -1161,7 +2238,9 @@ function makeHint(plan) {
   }
   switch (plan.active?.key) {
     case 'plan':
-      return '先写清风格、叙事与镜头表'
+      return '先写清风格、叙事与方案'
+    case 'script':
+      return p.scriptDoc ? '逐拍写文案,改完请用户确认' : '把逐拍文案写出来并请用户确认'
     case 'look':
       if (p.stills) return `已出 ${p.stills} 张关键帧,正在对分镜`
       // 一张关键帧都没出:按最近真正做过的事说,不写死"正在渲关键帧"——它可能正在查资料或做音效
@@ -1243,7 +2322,7 @@ function liveLabel(hint) {
   const running = S.inflight
   if (running?.kind === 'tool') return `正在${TOOL_VERBS[running.name] ?? '继续下一步'}${toolProgressText(running)}`
   if (running?.kind === 'model') return modelLabel(running)
-  return hint || '刚开工,正在读需求'
+  return hint || '刚开始,正在读需求'
 }
 
 function elapsedText(ms) {
@@ -1423,7 +2502,7 @@ function updateMake() {
 /** 进度面板右上角那句:做了几件事,另外查读了多少次(查读不产出东西,但也别让人看不见) */
 function makeMetaText(tools) {
   const hidden = allTools().length - tools.length
-  if (!tools.length && !hidden) return ' · 刚开工'
+  if (!tools.length && !hidden) return ' · 刚开始'
   return `${tools.length ? ` · 已做 ${tools.length} 件事` : ''}${hidden ? ` · 另有 ${hidden} 次查读` : ''}`
 }
 
@@ -1533,7 +2612,7 @@ function watchDock() {
 /** 开工后把进度面板补上:只在它还没浮出来时做一次,之后由 updateMake 增量刷新 */
 function ensureMakePanel() {
   if (S.home || S.scope !== 'film' || !S.state) return
-  if (S.view === 'overview' || (S.streaming ? S.livePause : S.state.pending)) return
+  if (S.view === 'overview' || S.view === 'script' || (S.streaming ? S.livePause : S.state.pending)) return
   if (!$('overlay').hidden || !productionStarted()) return
   renderOverlay()
   renderStart()
@@ -1552,6 +2631,12 @@ function renderOverlay() {
   const making = Boolean(st.busy || S.streaming) && productionStarted()
   // 窄屏对话栏是浮层:有确认卡或候选方案时打开它,不然用户看不到要拍板的东西
   if (pause && window.matchMedia('(max-width: 980px)').matches) app.classList.add('chat-open')
+  // 文案页整页是逐拍文档:不摆浮层(确认卡与进度都在对话栏与文案页顶部)
+  if (S.view === 'script') {
+    stopMakeClock()
+    box.hidden = true
+    return box.replaceChildren()
+  }
   if (pause?.plans?.length || pause?.styles?.length) {
     stopMakeClock()
     box.hidden = true
@@ -1566,7 +2651,7 @@ function renderOverlay() {
     return
   }
   // 概览页整页都是方案与镜头表:制作进度不摆在这里(确认卡还是要摆,不然用户没法拍板)
-  if (making && S.view !== 'overview') {
+  if (making && S.view !== 'overview' && S.view !== 'script') {
     box.hidden = false
     // 舞台上是画面还是空片的分镜纸:卡片据此决定收多紧(有画面时画面是主角)
     const onPaper = !st.out && allClips().length === 0
@@ -1598,7 +2683,7 @@ function initStart() {
       box.value = item.say
       box.focus()
       box.setSelectionRange(box.value.length, box.value.length)
-      return toast('已经填进右边的输入框,改完按回车开工')
+      return toast('已经填进右边的输入框,改完按回车发送')
     }
     const variant = event.target.closest('[data-variant]')
     if (variant) return void createFilm(variant.dataset.variant)
@@ -1612,23 +2697,24 @@ function initScreen() {
     <div id="media"></div>
     <div class="crop-layer" id="cropLayer"></div>
     <button class="play-big" id="playBig" title="播放">${ic('i-play')}</button>
-    <div class="tools">
-      <button class="tool" id="toolStills" title="看已存的关键帧静帧,点一次切一张">${ic('i-image', 'ic')}静帧</button>
-      <button class="tool" id="toolPoster" title="看这部片子的海报;还没有就请 agent 出一张">${ic('i-cam', 'ic')}海报</button>
-      <button class="tool" id="toolFull" title="全屏播放">${ic('i-expand', 'ic')}全屏</button>
-    </div>
     <div class="transport" id="transport">
       <button class="tbtn" id="playBtn" title="播放/暂停">${ic('i-play', 'ic ic-fill')}</button>
       <span class="tc mono" id="timeText">00:00.0 / 00:00.0</span>
       <div class="scrub" id="scrub"><div class="scrub-track"><div class="scrub-fill" id="scrubFill"></div></div><span class="scrub-head" id="scrubHead"></span></div>
       <button class="tbtn" id="muteBtn" title="静音">${ic('i-vol', 'ic')}</button>
-      <button class="tbtn" id="fullBtn" title="全屏">${ic('i-expand', 'ic')}</button>
+      <div class="tools">
+        <button class="tool" id="toolStills" title="看已存的关键帧静帧,点一次切一张">${ic('i-image', 'ic')}静帧</button>
+        <button class="tool" id="toolPoster" title="看这部片子的海报;还没有就请 agent 出一张">${ic('i-cam', 'ic')}海报</button>
+        <button class="tool" id="toolFull" title="全屏播放">${ic('i-expand', 'ic')}全屏</button>
+      </div>
+      <button class="tbtn" id="fullBtn" title="全屏" hidden>${ic('i-expand', 'ic')}</button>
     </div>`
   $('playBig').onclick = togglePlay
   $('playBtn').onclick = togglePlay
   $('muteBtn').onclick = toggleMute
   $('fullBtn').onclick = $('toolFull').onclick = () => (document.fullscreenElement ? document.exitFullscreen() : screen.requestFullscreen?.())
-  // 视图切换在顶栏那一行:成片 / 实时预览 / 概览
+  // 视图切换在顶栏那一行:文案/分镜 · 成片 · 实时预览 · 概览
+  $('viewScript').onclick = () => setView('script')
   $('viewFilm').onclick = () => setView('film')
   $('viewPreview').onclick = () => setView('preview')
   $('viewOverview').onclick = () => setView('overview')
@@ -1792,6 +2878,7 @@ function addFrameTarget() {
 /** 当前该显示什么:概览、成片,或没有成片时按剪辑单实时预览 */
 function screenMode() {
   const hasOut = Boolean(S.state?.out)
+  if (S.view === 'script') return 'script'
   if (S.view === 'overview') return 'overview'
   if (S.view === 'preview') return 'preview'
   if (S.view === 'film' && hasOut) return 'film'
@@ -1799,9 +2886,10 @@ function screenMode() {
 }
 
 function setView(view) {
-  // 概览会藏起画面,但不该让隐藏的视频继续出声
-  if (view === 'overview') pausePlayback()
+  // 概览会藏起画面,但不该让隐藏的视频继续出声;文案页同理
+  if (view === 'overview' || view === 'script') pausePlayback()
   S.view = view
+  if (view !== 'script') S.docFloat = null
   updateScreen()
   // 浮层跟着视图走:概览页不摆制作进度,切回来要重新摆上
   renderOverlay()
@@ -1810,6 +2898,9 @@ function setView(view) {
 /** 顶栏那一行的视图切换:当前看的是哪一块 */
 function renderViewSeg() {
   const mode = screenMode()
+  const script = S.state?.script
+  $('viewScript').textContent = script?.mode === 'visual' ? '分镜' : '文案'
+  $('viewScript').classList.toggle('on', mode === 'script')
   $('viewFilm').classList.toggle('on', mode === 'film')
   $('viewPreview').classList.toggle('on', mode === 'preview')
   $('viewOverview').classList.toggle('on', mode === 'overview')
@@ -1828,8 +2919,10 @@ function updateScreen() {
     $('start').hidden = true
     $('screen').hidden = true
     $('overview').hidden = true
+    $('scriptView').hidden = true
     $('timeline').hidden = true
     $('overlay').hidden = true
+    renderDocFloat()
     $('stageLoadingText').textContent = '正在打开片子…'
     $('stageLoading').hidden = false
     return
@@ -1839,23 +2932,31 @@ function updateScreen() {
   // 提案/已选决定:主区整块换成版本页,画面与时间线都让开
   const pending = pause && (pause.plans?.length || pause.styles?.length) ? pause : null
   const clips = allClips()
-  const empty = !st?.out && clips.length === 0
+  const noMedia = !st?.out && clips.length === 0
+  const hasDoc = Boolean(st?.script?.exists)
+  const empty = noMedia && !hasDoc
+  // 执行文档写出了但还没有画面:默认落在文案/分镜页
+  if (noMedia && hasDoc && (!S.view || S.view === 'film' || S.view === 'preview')) S.view = 'script'
+  renderViewSeg()
   const decision = st.decision ?? null
-  // 还没剪辑时,主区停在已选的风格/结构上;有静帧就带在下面
-  const decided = empty && !pending && decision
+  // 还没剪辑时,主区停在已选的风格/结构上;有静帧就带在下面。用户主动看文案/概览时让开
+  const decided = empty && !pending && decision && S.view !== 'script' && S.view !== 'overview'
     ? decision.structure ? { decided: true, plan: decision.structure, style: decision.style }
       : decision.style ? { decided: true, style: decision.style }
         : null
     : null
   const view = pending ?? decided
+  const docView = !view && S.view === 'script'
   $('plans').hidden = !view
-  // 概览是整页的方案与镜头表:时间线不让位,免得把内容挤成一条
-  $('timeline').hidden = Boolean(view) || empty || S.view === 'overview'
+  // 概览与文案页是整页文档:时间线不让位,免得把内容挤成一条
+  $('timeline').hidden = Boolean(view) || empty || S.view === 'overview' || S.view === 'script'
   $('start').hidden = !empty || Boolean(view)
   // 有产物之后舞台就不是这张纸了:别把制作中的类留在隐藏的起手页上
   if (!empty) $('start').classList.remove('canvas', 'away')
-  $('screen').hidden = empty || Boolean(view) || S.view === 'overview'
-  $('overview').hidden = empty || Boolean(view) || S.view !== 'overview'
+  $('screen').hidden = empty || Boolean(view) || S.view === 'overview' || S.view === 'script'
+  $('overview').hidden = empty || Boolean(view) || S.view !== 'overview' || docView
+  $('scriptView').hidden = !docView
+  renderDocFloat()
   if (view) {
     pausePlayback()
     stopMakeClock()
@@ -1868,7 +2969,12 @@ function updateScreen() {
   }
   stopMakeClock()
   renderOverview()
-  renderViewSeg()
+  if (docView) {
+    pausePlayback()
+    renderScript()
+    updateTransport()
+    return
+  }
   if (S.view === 'overview') {
     updateTransport()
     return
@@ -2003,6 +3109,11 @@ document.addEventListener('keydown', (event) => {
     if (S.markTip) return openMarkTip(false)
     $('lightbox').classList.remove('on')
     $('modal').classList.remove('on')
+    if (S.docFloat) {
+      S.docFloat = null
+      renderDocFloat()
+      return
+    }
     closeUndoAsk()
     // 返修态排在最后:Esc 一路退到底
     if (S.markMode) setMarkMode(false)
@@ -3689,15 +4800,20 @@ function toolLabel(name, args) {
 const MAX_TOOL_LINES = 5
 
 /**
- * 一组工具行:新的在上,只画最近几步。
+ * 一组工具行:默认收成一行,点开才看见每一步。新的在上,展开后先画最近几步。
  * 以前按发生的顺序画前 5 行,一轮做久了看到的是最早那几件,最近在做什么反而折在「还有 N 步…」里。
  */
-function toolsGroupHtml(tools) {
+function toolsGroupHtml(tools, key) {
   const shown = visibleTools(tools).reverse()
   if (!shown.length) return ''
+  const open = S.openTools.has(key)
+  const failed = shown.some((tool) => !tool.ok)
+  const latest = shown[0]
+  const latestLabel = `${toolLabel(latest.name, latest.args)}${latest.note ? ` · ${esc(latest.note)}` : ''}`
+  const summary = shown.length === 1 ? latestLabel : `${shown.length} 步 · ${latestLabel}`
   const lines = shown.map((tool, index) => `<div class="tline${tool.ok ? '' : ' err'}${index >= MAX_TOOL_LINES ? ' extra' : ''}"${index >= MAX_TOOL_LINES ? ' hidden' : ''}>${ic(tool.ok ? 'i-check' : 'i-x')}<span>${toolLabel(tool.name, tool.args)}${tool.note ? ` <span class="${tool.ok ? '' : 'note-err'}">· ${esc(tool.note)}</span>` : ''}</span></div>`)
-  const more = shown.length > MAX_TOOL_LINES ? `<button class="tmore">还有 ${shown.length - MAX_TOOL_LINES} 步…</button>` : ''
-  return `<div class="tools-group">${lines.join('')}${more}</div>`
+  const more = shown.length > MAX_TOOL_LINES ? `<button class="tmore" type="button">还有 ${shown.length - MAX_TOOL_LINES} 步…</button>` : ''
+  return `<div class="tools-group${open ? ' is-open' : ''}${failed ? ' has-err' : ''}" data-tools="${esc(key)}"><button class="tools-sum" type="button" aria-expanded="${open}"><span class="tools-label">${summary}</span><span class="tools-n">${open ? '收起' : '展开'}</span></button><div class="tools-list"${open ? '' : ' hidden'}>${lines.join('')}${more}</div></div>`
 }
 
 const thumbsHtml = (images) => (images?.length ? `<div class="thumbs">${images.map((url) => `<img src="${esc(url)}" alt="" loading="lazy">`).join('')}</div>` : '')
@@ -3788,25 +4904,26 @@ function chatGroups(items) {
   return groups
 }
 
-function chatGroupHtml(group) {
+function chatGroupHtml(group, groupIndex = 0) {
   if (group.kind === 'usage') return usageLineHtml(group.item.usage)
   if (group.kind === 'auto') {
     const item = group.item
-    return `<div class="m-user m-auto"><div><span class="m-auto-tag">托管替你答 · ${esc(item.label ?? '答复')}</span>${mdLite(item.text)}</div></div>${group.extras.join('')}`
+    return `<div class="m-user m-auto"><div><span class="m-who">托管替你答 · ${esc(item.label ?? '答复')}</span>${mdLite(item.text)}</div></div>${group.extras.join('')}`
   }
   if (group.kind === 'user') {
     const item = group.item
     const refs = item.targets?.length
       ? `<div class="m-refs">${item.targets.map((target) => `<span>${esc(targetLabel(target))}${targetSub(target) ? ` · ${esc(targetSub(target))}` : ''}</span>`).join('')}</div>`
       : ''
-    return `<div class="m-user"><div>${mdLite(item.text)}${refs}</div></div>${group.extras.join('')}`
+    return `<div class="m-user"><div><span class="m-who">你</span>${mdLite(item.text)}${refs}</div></div>${group.extras.join('')}`
   }
   if (group.kind === 'error') {
     // 这一轮为什么停下:单独一行,和 agent 正文左对齐;刷新回来也还在,不会只剩一句「停止了」
     return `<div class="m-error"><div class="errbox">${esc(group.item.text)}</div></div>${group.extras.join('')}`
   }
-  const body = group.items.map((item) => `${item.text?.trim() ? `<div class="md">${mdLite(item.text)}</div>` : ''}${toolsGroupHtml(item.tools)}${item.images?.length ? thumbsHtml(item.images) : ''}`).join('')
-  return `<div class="m-agent">${agentAvatar}<div class="m-body">${body}${group.extras.join('')}</div></div>`
+  const body = group.items.map((item, itemIndex) => `${item.text?.trim() ? `<div class="md">${mdLite(item.text)}</div>` : ''}${toolsGroupHtml(item.tools, `${groupIndex}:${itemIndex}`)}${item.images?.length ? thumbsHtml(item.images) : ''}`).join('')
+  const who = group.items.length || group.extras.length ? '<span class="m-who">助手</span>' : ''
+  return `<div class="m-agent">${agentAvatar}<div class="m-body">${who}${body}${group.extras.join('')}</div></div>`
 }
 
 /** 这一轮正在做什么:说人话,而不是一句「正在办…」 */
@@ -4247,7 +5364,7 @@ function renderChat() {
   if (S.pendingFilm && !S.streaming && !S.home) appendToAgent(filmHandoffHtml(S.pendingFilm))
   if (S.liveError) appendToAgent(`<div class="errbox">${esc(S.liveError)}</div>`)
   if (S.streaming) appendToAgent(typingHtml())
-  box.innerHTML = groups.length ? groups.map(chatGroupHtml).join('') : chatEmptyHtml(st)
+  box.innerHTML = groups.length ? groups.map((group, index) => chatGroupHtml(group, index)).join('') : chatEmptyHtml(st)
   if (nearBottom || S.streaming) box.scrollTop = box.scrollHeight
   if (S.streaming) startChatClock()
   else stopChatClock()
@@ -4317,13 +5434,22 @@ function renderModelPicker() {
   if (!pick) return
   const ready = Boolean(S.library?.llm)
   pick.hidden = !ready
+  const homeButton = $('homeModelBtn')
+  if (homeButton) homeButton.hidden = !ready
   if (!ready) return closeModelMenu()
   const button = $('modelBtn')
-  $('modelName').textContent = models.current || '模型'
+  const label = models.current || '模型'
+  $('modelName').textContent = label
+  const homeName = $('homeModelName')
+  if (homeName) homeName.textContent = label
   const active = providerOfModel(models.current)
   const effort = models.reasoningEffort ? ` · 思考强度 ${effortLabel(models.reasoningEffort)}` : ''
   button.title = models.current ? `当前模型:${models.current}${active ? `(${active.label})` : ''}${effort}(点一下切换)` : '选择模型'
   button.disabled = Boolean(S.streaming)
+  if (homeButton) {
+    homeButton.disabled = Boolean(S.streaming)
+    homeButton.title = button.title
+  }
   if (!models.loaded) void loadModels()
   if (!$('modelMenu').hidden) renderModelList()
 }
@@ -4433,12 +5559,77 @@ async function chooseEffort(effort) {
   }
 }
 
-function toggleModelMenu(open) {
+/** 首页的模型按钮在画面里,对话栏那一份这时是藏着的:菜单要挪到按钮旁边才能看见 */
+function placeModelMenu(anchor) {
+  const menu = $('modelMenu')
+  const pick = $('modelPick')
+  if (!menu) return
+  const width = Math.min(268, window.innerWidth - 24)
+  if (anchor?.id === 'homeModelBtn') {
+    document.body.append(menu)
+    menu.classList.add('is-fixed')
+    const rect = anchor.getBoundingClientRect()
+    menu.style.width = `${width}px`
+    menu.style.maxHeight = ''
+    menu.style.overflow = ''
+    menu.style.left = `${Math.max(12, Math.min(rect.left, window.innerWidth - width - 12))}px`
+    const below = window.innerHeight - rect.bottom
+    if (below < 340 && rect.top > below) {
+      menu.style.top = 'auto'
+      menu.style.bottom = `${window.innerHeight - rect.top + 8}px`
+    } else {
+      menu.style.bottom = 'auto'
+      menu.style.top = `${rect.bottom + 8}px`
+    }
+    return
+  }
+  if (!anchor) {
+    parkModelMenu()
+    return
+  }
+  // 对话栏的菜单停在输入框上方,不盖住输入,也不压到画面上
+  document.body.append(menu)
+  menu.classList.add('is-fixed')
+  const chat = $('chat')?.getBoundingClientRect()
+  const composer = $('composer')?.getBoundingClientRect()
+  const menuWidth = Math.min(width, Math.max(200, (chat?.width ?? 360) - 16))
+  const left = chat ? Math.min(Math.max(12, chat.left + 8), window.innerWidth - menuWidth - 12) : 12
+  menu.style.width = `${menuWidth}px`
+  menu.style.left = `${left}px`
+  menu.style.top = 'auto'
+  const floor = composer ? window.innerHeight - composer.top + 8 : 16
+  menu.style.bottom = `${Math.max(12, floor)}px`
+  menu.style.maxHeight = `${Math.max(180, (composer?.top ?? window.innerHeight) - 24)}px`
+  menu.style.overflow = 'auto'
+}
+
+function parkModelMenu() {
+  const menu = $('modelMenu')
+  const pick = $('modelPick')
+  if (!menu) return
+  if (pick && menu.parentElement !== pick) pick.append(menu)
+  menu.classList.remove('is-fixed')
+  menu.style.left = ''
+  menu.style.top = ''
+  menu.style.bottom = ''
+  menu.style.width = ''
+  menu.style.maxHeight = ''
+  menu.style.overflow = ''
+}
+
+function toggleModelMenu(open, anchor = $('modelBtn')) {
   const menu = $('modelMenu')
   const next = open ?? menu.hidden
+  if (next) placeModelMenu(anchor)
   menu.hidden = !next
-  $('modelBtn').setAttribute('aria-expanded', String(next))
-  if (!next) return
+  for (const id of ['modelBtn', 'homeModelBtn']) {
+    const button = $(id)
+    if (button) button.setAttribute('aria-expanded', String(Boolean(next && anchor?.id === id)))
+  }
+  if (!next) {
+    parkModelMenu()
+    return
+  }
   const filter = $('modelFilter')
   filter.value = ''
   renderModelList()
@@ -4450,7 +5641,8 @@ function closeModelMenu() {
   const menu = $('modelMenu')
   if (!menu || menu.hidden) return
   menu.hidden = true
-  $('modelBtn').setAttribute('aria-expanded', 'false')
+  for (const id of ['modelBtn', 'homeModelBtn']) $(id)?.setAttribute('aria-expanded', 'false')
+  parkModelMenu()
 }
 
 async function chooseModel(model) {
@@ -4556,6 +5748,31 @@ function renderComposer() {
     card.append(head, list)
     row.append(card)
   }
+  // 文案页的待发批注:发下一句时一起送给 agent,写一句说明或直接发都行
+  const openNotes = S.scope === 'film' && S.view === 'script' ? openNotesOf(S.state?.script) : []
+  if (openNotes.length > 0) {
+    const card = document.createElement('div')
+    card.className = 'refs'
+    const head = document.createElement('div')
+    head.className = 'refs-head'
+    head.innerHTML = `${ic('i-chat')}文案批注<b>${openNotes.length}</b>条<span class="refs-tip">发这句时一起交给 agent</span>`
+    const list = document.createElement('div')
+    list.className = 'refs-list'
+    for (const note of openNotes) {
+      const item = document.createElement('div')
+      item.className = 'ref-item'
+      const main = document.createElement('button')
+      main.type = 'button'
+      main.className = 'ref-main'
+      main.title = note.quote ? `原文:${note.quote}(点一下跳到这一拍)` : `第 ${note.beat} 拍(点一下跳过去)`
+      main.innerHTML = `${ic('i-chat')}<span class="ref-body"><span class="ref-where"><span class="ref-pos">${esc(note.id)} · 第 ${esc(note.beat)} 拍</span></span><span class="ref-note">${esc(note.note)}</span></span>`
+      main.onclick = () => jumpToBeat(note.beat)
+      item.append(main)
+      list.append(item)
+    }
+    card.append(head, list)
+    row.append(card)
+  }
   if (S.scope !== 'workspace' && S.refs.length > 0) {
     const files = document.createElement('div')
     files.className = 'ref-files'
@@ -4593,6 +5810,7 @@ function renderComposer() {
   renderMarkButton()
   const ready = Boolean(S.library?.llm)
   let placeholder = st?.pending ? '回答它,或说说你的想法…' : S.scope === 'workspace' ? '说说这个工作区:做什么、给谁看…' : '说说你想怎么改…'
+  if (S.scope === 'film' && S.view === 'script') placeholder = openNotesOf(S.state?.script).length ? '写一句说明,或直接发:待发批注会一起送过去…' : '说说文案要怎么改…'
   if (hasTargets) placeholder = '说说这几处要改成什么…'
   $('draft').placeholder = ready ? placeholder : '没有配置模型,只能浏览'
   $('send').hidden = S.streaming
@@ -4607,6 +5825,34 @@ function renderComposer() {
   renderCropMarks()
   syncDraft()
   renderModelPicker()
+  renderHomeFiles()
+}
+
+function renderHomeFiles() {
+  const row = $('homeFiles')
+  if (!row) return
+  row.replaceChildren()
+  for (const ref of S.refs) {
+    const chip = document.createElement('span')
+    chip.className = 'refchip file'
+    chip.title = ref.name
+    const name = document.createElement('span')
+    name.className = 'ref-edit'
+    name.innerHTML = `<b>${esc(ref.name)}</b>`
+    const x = document.createElement('button')
+    x.type = 'button'
+    x.className = 'ref-x'
+    x.title = '这次不附上'
+    x.setAttribute('aria-label', `移除附件 ${ref.name}`)
+    x.innerHTML = ic('i-x')
+    x.onclick = () => {
+      S.refs = S.refs.filter((item) => item.id !== ref.id)
+      renderComposer()
+    }
+    chip.append(name, x)
+    row.append(chip)
+  }
+  row.hidden = row.childElementCount === 0
 }
 
 async function send(options = {}) {
@@ -4640,11 +5886,19 @@ async function send(options = {}) {
     S.sending = false
   }
   const targets = S.targets.slice()
-  const message = messageWithTargets(text)
+  // 在文案页发的话:待发批注随消息一起交给 agent(批注正文也打包进消息,谁都能照着读)
+  const notes = S.scope === 'film' && S.view === 'script' ? openNotesOf(S.state?.script) : []
+  const base = messageWithTargets(text)
+  const message = notes.length ? `${base}\n\n${notesBlock(notes)}` : base
+  const noteIds = notes.map((note) => note.id)
   const shown = refs.length ? `${message}\n附件：${refs.map((ref) => ref.name).join('、')}` : message
   $('draft').value = ''
   S.targets = []
   S.refs = S.scope === 'workspace' ? S.refs : []
+  S.docFloat = null
+  if (noteIds.length && S.state?.script) {
+    S.state.script.notes = S.state.script.notes.map((note) => (noteIds.includes(note.id) && note.status !== 'resolved' ? { ...note, status: 'sent' } : note))
+  }
   S.live = [{ kind: 'user', text: shown, targets }]
   S.livePause = null
   S.liveError = null
@@ -4652,9 +5906,10 @@ async function send(options = {}) {
   renderComposer()
   renderTimeline()
   renderChat()
+  if (S.view === 'script' && S.scope === 'film') renderScript()
   void run(
     scopeState()?.pending ? 'answer' : 'agent',
-    { message, autopilot: autopilotOn(), ...(attachments.length ? { attachments } : {}), ...(options.handoff === true ? { handoff: true } : {}) },
+    { message, autopilot: autopilotOn(), ...(attachments.length ? { attachments } : {}), ...(noteIds.length ? { noteIds } : {}), ...(options.handoff === true ? { handoff: true } : {}) },
     () => {
       if (S.scope !== targetScope.scope || S.workspace !== targetScope.workspace || S.film !== targetScope.film) return
       if (!$('draft').value && typed) $('draft').value = typed
@@ -4671,8 +5926,11 @@ function autopilotOn() {
 
 /** 开关跟着服务端记住的状态走:刷新页面、换片子、另一个标签页改了都能对上 */
 function syncAutopilot(state) {
-  const box = $('autopilot')
-  if (box && typeof state?.autopilot === 'boolean') box.checked = state.autopilot
+  if (typeof state?.autopilot !== 'boolean') return
+  for (const id of ['autopilot', 'homeAutopilot']) {
+    const box = $(id)
+    if (box) box.checked = state.autopilot
+  }
 }
 
 // ───────── 事件订阅 ─────────
@@ -4840,7 +6098,7 @@ function handleEvent(event) {
     // 这一轮开工了:片子正在被改,先退出返修态(已选的位置留着,失效的镜头之后会被筛掉)
     if (S.markMode) {
       setMarkMode(false)
-      if (S.targets.length > 0) toast('这一轮开工了,先退出返修态;已选的位置还在')
+      if (S.targets.length > 0) toast('这一轮开始了,先退出返修态;已选的位置还在')
     }
     S.inflight = { kind: 'model', at: Date.now(), typicalMs: event.typicalMs ?? null, stream: null, streamAt: null }
   }
@@ -4961,7 +6219,7 @@ async function startShots() {
   try {
     await api(statePath('shots'), { shots })
   } catch (error) {
-    return toast(`没能开工:${error.message}`)
+    return toast(`没能开始:${error.message}`)
   }
   S.state = { ...S.state, busy: true, directing: true, directNote: null }
   renderAll()
@@ -5063,6 +6321,22 @@ document.addEventListener('click', (event) => {
       $('draft').focus()
     }
   }
+  const toolsSum = event.target.closest('.tools-sum')
+  if (toolsSum) {
+    const group = toolsSum.closest('.tools-group')
+    const key = group?.dataset.tools
+    if (!group || !key) return
+    const open = !group.classList.contains('is-open')
+    group.classList.toggle('is-open', open)
+    toolsSum.setAttribute('aria-expanded', String(open))
+    const list = group.querySelector('.tools-list')
+    if (list) list.hidden = !open
+    const mark = toolsSum.querySelector('.tools-n')
+    if (mark) mark.textContent = open ? '收起' : '展开'
+    if (open) S.openTools.add(key)
+    else S.openTools.delete(key)
+    return
+  }
   const more = event.target.closest('.tmore')
   if (more) {
     more.remove()
@@ -5097,7 +6371,7 @@ $('chipUndo').onclick = () => {
   // 并行写镜头的一批:写手各一轮,撤销时整批一起撤
   const rounds = undo.rounds ?? []
   const what = rounds.length > 1 ? `这一批并行写镜头(${rounds.length} 个写手各一轮)` : `第 ${undo.round} 轮 ${undo.label ? `「${esc(undo.label)}」` : '上一轮'}`
-  $('undoAsk').innerHTML = `${ic('i-undo')}<span>撤销${what}?改过的文件回到开工前的样子;你在这期间手改过的文件会留着。</span><button class="btn btn-dark" id="undoYes">确认撤销</button><button class="foot-btn" id="undoNo">取消</button>`
+  $('undoAsk').innerHTML = `${ic('i-undo')}<span>撤销${what}?改过的文件回到这一轮开始前的样子;你在这期间手改过的文件会留着。</span><button class="btn btn-dark" id="undoYes">确认撤销</button><button class="foot-btn" id="undoNo">取消</button>`
   $('undoAsk').hidden = false
   $('undoYes').onclick = async () => {
     closeUndoAsk()
@@ -5152,6 +6426,7 @@ $('rerender').onclick = async () => {
   initHome()
   initWorkspace()
   initOverview()
+  initScript()
   const saved = JSON.parse(localStorage.getItem('motionshot.selection') || 'null') ?? {}
   // 有上次的落点:先摆一个「正在打开」,别让空舞台先画出来(看着像播放器闪一下)
   if (saved.workspace) {

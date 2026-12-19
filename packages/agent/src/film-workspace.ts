@@ -36,7 +36,7 @@ const UNJOURNALED = [
 /** 源文件清单里跳过的目录:渲染器内部、状态目录、版本库与依赖 */
 const SKIP_DIRS = new Set(['.openfilm', STATE_DIR, '.git', 'node_modules'])
 
-export type Stage = 'treatment' | 'look' | 'sample' | `part:${string}`
+export type Stage = 'treatment' | 'script' | 'look' | 'sample' | `part:${string}`
 
 /** 撤销一轮的结果:撤的是第几轮、回滚了多少个文件、哪些文件因为用户在这一轮里改过而保留 */
 export interface UndoResult {
@@ -147,6 +147,11 @@ export class FilmWorkspace {
   /** 现在有没有开着的一轮 */
   get inRound(): boolean {
     return this.roundId !== null
+  }
+
+  /** 正在进行的这一轮的 id;没有就是 null */
+  get currentRound(): string | null {
+    return this.roundId
   }
 
   get stateDir(): string {

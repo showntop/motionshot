@@ -45,9 +45,14 @@ export interface WorkspaceInfo {
   humanLocks?: string[]
 }
 
+/** 片子的叙事模式:script 文案驱动(有逐句要念的话),visual 画面驱动(没有逐句口播) */
+export type FilmMode = 'script' | 'visual'
+
 export interface FilmMeta {
   /** 给人看的名字,缺省用文件夹名 */
   label?: string
+  /** 叙事模式:缺省按画面驱动;定了方案之后由导演写进来 */
+  mode?: FilmMode
   /** 这部片子是哪部片子的变体 */
   variantOf?: string
   /** 这部片子的一句话需求 */

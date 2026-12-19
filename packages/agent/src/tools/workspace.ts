@@ -5,6 +5,7 @@ import { capabilitySummary } from '@motionshot/capabilities'
 import { lemoStyleFrame } from '@motionshot/guides'
 import { BRIEF_MAX, FILM_META_FILE, PLAN_NOTE_LOCK, PLAN_ROW_PREFIX, addFilm, normalizeFileName, cleanFilmTitle, filmDuration, normalizePlan, planRowLock, prunePlanLocks, readFilmMeta, readPlan, readWorkspaceInfo, slug, uniqueName, validName, writePlan, writeWorkspaceInfo, type FilmDoc, type PlanRow, type WorkspaceInfo, type WorkspacePlan } from '@motionshot/protocol'
 import type { Credit, FilmWorkspace, Stage } from '../film-workspace.js'
+import { modeOf, readScriptDoc, scriptStatus } from '../script.js'
 import { attachmentsSummary, materialOf } from '../materials.js'
 import { referenceTools } from './references.js'
 import { arr, buildCommand, done, errorsFor, fail, guardedFile, invalidArgs, listFilmFiles, LIST_FILES_LIMIT, num, optionList, READ_FILE_DEFAULT_CHARS, workspaceOverview, workspaceSummary, readText, schema, siblingDir, siblingFile, str, text, tryRead, type PlanOption, type PlanShot, type StyleOption, type ToolDefinition } from './shared.js'
@@ -269,12 +270,26 @@ export const workspaceTools: ToolDefinition[] = [
   },
   {
     name: 'request_approval',
-    description: '请用户确认一个创作阶段:treatment=风格与叙事,look=分镜与关键帧,sample=样片。look 未确认时 render_film 会拒绝整片渲染;超过 30 秒的成片还要 sample 确认。不要请用户确认制作段落或技术步骤。',
-    parameters: schema({ stage: str('treatment | look | sample'), summary: str('给用户看的说明:用风格、叙事、分镜、关键帧这些词,不要提工具或文件') }, ['stage', 'summary']),
+    description: '请用户确认一个创作阶段:script=文案(文案驱动才有,逐拍口播全文),look=分镜与关键帧,sample=样片,treatment=风格与叙事(可选)。文案驱动:文案未确认或确认后又改过时不能申请 look,look 未确认时 render_film 会拒绝整片渲染;超过 30 秒的成片还要 sample 确认。画面驱动的分镜表在 look 里一起确认。不要请用户确认制作段落或技术步骤。',
+    parameters: schema({ stage: str('script | look | sample | treatment'), summary: str('给用户看的说明:用文案、分镜、关键帧这些词,不要提工具或文件') }, ['stage', 'summary']),
     async run(args, ctx) {
       const stage = text(args, 'stage')
       const summary = text(args, 'summary')
-      if (!['treatment', 'look', 'sample'].includes(stage)) return fail('stage 只能是:treatment / look / sample')
+      if (!['treatment', 'script', 'look', 'sample'].includes(stage)) return fail('stage 只能是:treatment / script / look / sample')
+      const mode = modeOf(ctx.workspace)
+      if (stage === 'script') {
+        if (mode !== 'script') return fail('这部片子是画面驱动,没有逐句文案:直接写 storyboard.md,分镜表随 look 一起确认,不用申请 script')
+        if (!readScriptDoc(ctx.workspace, mode).exists) return fail('还没有 script.md:先用 patch_script 写出逐拍文案,check_script 核对后再申请确认')
+      }
+      if (stage === 'look' && mode === 'script') {
+        const status = scriptStatus(ctx.workspace, mode)
+        if (!status.exists) return fail('还没有 script.md:文案驱动先写文案、确认文案,再进入分镜与关键帧')
+        if (!status.approved) {
+          return fail(
+            `文案还没确认${status.stale ? `(确认之后又改过:${status.changed.join('、')})` : ''}:文案驱动要先 request_approval(stage="script") 请用户确认文案,确认后才能申请分镜与关键帧确认`,
+          )
+        }
+      }
       // 附件处置由清单生成:模型不用记得写,用户每次批准都能看到用了哪些、没用哪些
       const attachments = attachmentsSummary(ctx.workspace)
       const question = attachments ? `${summary}\n\n${attachments}` : summary
@@ -744,12 +759,13 @@ function isBlankFilm(workspace: FilmWorkspace): boolean {
 export const updateFilmTool: ToolDefinition = {
   name: 'update_film',
   description:
-    '改这一部自己的名字与需求:用户描述这一部要做什么时用它,title 起一个像片名的短句,brief 写要点(做什么、给谁看、多长、画幅);按规划开过的片子可以补 topic / narrative。只改传进来的字段。只在片子的对话里用;工作区层用 create_film。',
+    '改这一部自己的名字、需求与叙事模式:用户描述这一部要做什么时用它,title 起一个像片名的短句,brief 写要点(做什么、给谁看、多长、画幅);按规划开过的片子可以补 topic / narrative;定了方案后用 mode 定叙事模式——script 文案驱动(有逐句要念的话,写 script.md),visual 画面驱动(没有逐句口播或屏上只有几个字,写 storyboard.md)。执行文档写出来之后不能再切模式。只改传进来的字段。只在片子的对话里用;工作区层用 create_film。',
   parameters: schema({
     title: str('片名:像片名的短句'),
     brief: str('这一部的一句话需求:做什么、给谁看、多长、什么画幅'),
     topic: str('这一部要表达什么,可空'),
     narrative: str('这一部怎么讲,可空'),
+    mode: str('叙事模式:script 文案驱动 / visual 画面驱动', { enum: ['script', 'visual'] }),
   }),
   async run(args, ctx) {
     if (ctx.scope !== 'film') return fail('只有在片子的对话里能改这一部;工作区层的需求用 create_film 开片')
@@ -759,18 +775,24 @@ export const updateFilmTool: ToolDefinition = {
     const brief = typeof args.brief === 'string' ? args.brief.trim() : ''
     const topic = typeof args.topic === 'string' ? args.topic.trim() : ''
     const narrative = typeof args.narrative === 'string' ? args.narrative.trim() : ''
+    const rawMode = typeof args.mode === 'string' ? args.mode.trim() : ''
+    if (rawMode && rawMode !== 'script' && rawMode !== 'visual') return fail('mode 只能是 script(文案驱动)或 visual(画面驱动)')
+    if (rawMode && rawMode !== modeOf(ctx.workspace) && (existsSync(ctx.workspace.path('script.md')) || existsSync(ctx.workspace.path('storyboard.md')))) {
+      return fail('执行文档已经写出来了:叙事模式不能再切。要换模式得先把已经写出的 script.md / storyboard.md 删掉重来')
+    }
     // 片名是给人看的:去掉指挥语,问句、能力提问和"8 秒横屏"这类规格不算片名。
     // 还有别的字段可写时只跳过片名并说明,不因为一个坏名字把这一轮整个拒掉。
     const cleaned = rawTitle ? cleanFilmTitle(rawTitle, { maxLength: 40 }) : null
     if (cleaned?.ok) next.label = cleaned.title
     const titleSkipped = cleaned && !cleaned.ok ? cleaned.reason : undefined
-    if (titleSkipped && !brief && !topic && !narrative) {
+    if (titleSkipped && !brief && !topic && !narrative && !rawMode) {
       return fail(`片名不像片名:${titleSkipped}。按这一部要讲的事起一个短标题,不要照抄用户原话或用"做第2部""下一步做什么"这类指令语;不要只写时长、画幅或分辨率。`)
     }
     if (brief) next.brief = brief.slice(0, BRIEF_MAX)
     const briefNote = brief.length > BRIEF_MAX ? `brief 有 ${brief.length} 字符,只存了前 ${BRIEF_MAX} 字符:被截掉的要点写进 topic / narrative,不要当成没有要求` : undefined
     if (topic) next.topic = topic
     if (narrative) next.narrative = narrative
+    if (rawMode === 'script' || rawMode === 'visual') next.mode = rawMode
     if (JSON.stringify(next) === JSON.stringify(meta)) return done({ film: basename(ctx.workspace.home), ...(titleSkipped ? { titleSkipped } : {}), note: briefNote ?? (titleSkipped ? '片名没有采用' : '没有给出可写的字段') })
     ctx.workspace.write(FILM_META_FILE, `${JSON.stringify(next, null, 2)}\n`)
     return done({ film: basename(ctx.workspace.home), ...(next.label ? { title: next.label } : {}), ...(next.brief ? { brief: next.brief } : {}), ...(titleSkipped ? { titleSkipped } : {}), ...(briefNote ? { note: briefNote } : {}) })

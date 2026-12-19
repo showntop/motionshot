@@ -50,7 +50,9 @@ export interface ReferenceOptions {
 }
 
 const BUILTIN: Array<{ name: string; kind: 'method' | 'style'; title: string; description: string; tags: string[] }> = [
-  { name: 'director', kind: 'method', title: '导演指南', description: '接简报、选风格、策划、证明画面、节奏、交付', tags: ['流程', '策划'] },
+  { name: 'director', kind: 'method', title: '导演指南', description: '接简报、选风格、策划、文案与分镜、证明画面、节奏、交付', tags: ['流程', '策划'] },
+  { name: 'script', kind: 'method', title: '文案指南', description: '文案驱动:script.md 逐拍写法、核对、确认、按拍配旁白与改稿', tags: ['文案', '口播', 'script'] },
+  { name: 'storyboard', kind: 'method', title: '分镜表指南', description: '画面驱动:storyboard.md 逐拍写法、拍点、音乐驱动与确认', tags: ['分镜', '画面', 'storyboard', 'MV'] },
   { name: 'technique', kind: 'method', title: '技术指南', description: '页面契约、剪辑单、声音、检查', tags: ['页面', '剪辑单', '技术'] },
   { name: 'audio', kind: 'method', title: '声音', description: '旁白、配乐让路、音效怎么放在一起', tags: ['旁白', '配乐', '音效'] },
   { name: 'pacing', kind: 'method', title: '节奏', description: '镜头多长、什么时候切、转场', tags: ['节奏', '镜头', '转场'] },

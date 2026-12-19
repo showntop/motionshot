@@ -7,6 +7,7 @@ import type { FilmWorkspace } from './film-workspace.js'
 import { materialsReport, usageLabel } from './materials.js'
 import type { LLMMessage } from './llm.js'
 import { gateStatus } from './prompt.js'
+import { modeOf, readScriptDoc, readScriptLocks, readScriptNotes, scriptStatus } from './script.js'
 
 /** 单条记忆的字数上限:记结论,不记正文 */
 export const MEMORY_TEXT_LIMIT = 80
@@ -105,6 +106,8 @@ export interface VoiceIndexEntry {
   ref: string
   text: string
   duration: number
+  /** 文案驱动:这段旁白配的是哪一拍 */
+  beat?: string
   voice?: string
   provider?: string
   at: string
@@ -236,12 +239,88 @@ export function rememberVoice(workspace: FilmWorkspace, entry: Omit<VoiceIndexEn
 /** 镜头页面:片子里的页面文件,按路径认 */
 const SHOT_PAGE = /^shots\/[^/]+\.html$/
 
+/** 按拍找旁白:文案驱动里一拍最后配的那段(matches 表示它的文本和现在这一拍的口播是否一致) */
+export function voicesByBeat(workspace: FilmWorkspace): Map<string, VoiceIndexEntry> {
+  const out = new Map<string, VoiceIndexEntry>()
+  for (const item of readVoiceIndex(workspace)) if (item.beat) out.set(item.beat, item)
+  return out
+}
+
+const sameSay = (left: string, right: string): boolean => left.replace(/\s+/g, '') === right.replace(/\s+/g, '')
+
+/** 文案驱动里口播与旁白对不上的拍:还没配旁白的,或文案改了之后旁白还是旧文本的 */
+function beatsNeedingVoice(workspace: FilmWorkspace): string[] {
+  const beats = readScriptDoc(workspace, 'script').doc.beats
+  const voices = voicesByBeat(workspace)
+  return beats
+    .filter((beat) => {
+      const say = beat.fields.say?.trim() ?? ''
+      if (!say) return false
+      const voice = voices.get(beat.id)
+      return !voice || !sameSay(voice.text, say)
+    })
+    .map((beat) => beat.id)
+}
+
+/** 文案 / 分镜表的现状一句话:模式、文件、拍数、确认状态、要重配旁白的拍、人工锁与待回执批注 */
+function scriptSection(workspace: FilmWorkspace): string {
+  const mode = modeOf(workspace)
+  const status = scriptStatus(workspace, mode)
+  const locks = readScriptLocks(workspace)
+  const notes = readScriptNotes(workspace).filter((note) => note.status !== 'resolved')
+  // 空片子(只有 film.html、没有文档、锁与批注):状态索引保持为空
+  if (!status.exists && locks.length === 0 && notes.length === 0 && workspace.sourceFiles().every((ref) => ref === 'film.html')) return ''
+  const label = mode === 'script' ? '文案驱动(script.md)' : '画面驱动(storyboard.md)'
+  const lines: string[] = []
+  if (!status.exists) {
+    lines.push(`叙事模式:${label}——还没有 ${status.file}。`)
+  } else {
+    const approval =
+      mode === 'script'
+        ? status.approved
+          ? '文案已确认'
+          : status.stale
+            ? `文案确认之后又改过(${status.changed.join('、')}):要重新 request_approval(stage="script")`
+            : '文案未确认'
+        : '分镜表还没确认(随 look 一起确认)'
+    lines.push(`叙事模式:${label},${status.beats.length} 拍,合计 ${status.totalSeconds} 秒;${approval}。`)
+  }
+  if (locks.length > 0) lines.push(`用户手改过的拍(locked,patch_script 不能动,除非这一拍有批注):${locks.join('、')}`)
+  if (notes.length > 0) {
+    lines.push(
+      `待回执的文案批注 ${notes.length} 条(每一条都要在 patch_script 里回应:改了就放进 notes,没改就放进 kept 写 reason):\n${notes.map((note) => `- ${note.id} @ 第 ${note.beat} 拍「${note.quote.slice(0, 24)}」:${note.note}`).join('\n')}`,
+    )
+  }
+  if (mode === 'script' && status.exists) {
+    const needs = beatsNeedingVoice(workspace)
+    if (needs.length > 0) lines.push(`口播还没配旁白或文案改动后要重配旁白的拍:${needs.join('、')}(用 generate_voice(beat=…) 只重配这些拍)`)
+  }
+  return lines.join('\n')
+}
+
 /**
  * 片子做到哪一步的缺口:页面与剪辑单对不上、镜头没出过关键帧。
  * 不说出来模型只会反复重读同一批文件(读不到"还差什么"),这一步是把它从空转里拉出来的唯一信号。
  */
 function gaps(workspace: FilmWorkspace): string[] {
   const out: string[] = []
+  const mode = modeOf(workspace)
+  const script = scriptStatus(workspace, mode)
+  const planning = workspace.sourceFiles().includes('treatment.md') || Object.values(workspace.checkpoints()).some((row) => row.approved === true || Boolean(row.decision))
+  if (!script.exists) {
+    // 只有已经开工定方案(或明确是文案驱动)时才催执行文档:空片子和已有画面的存量片子不在这里报缺口
+    if (mode === 'script' || planning) {
+      out.push(mode === 'script' ? '还没写文案 script.md:先把逐拍口播与画面写出来,check_script 核对后请用户确认。' : '还没写分镜表 storyboard.md:先把逐拍画面与声音写出来,再出关键帧请用户确认分镜。')
+    }
+  } else {
+    if (script.stale) out.push(`文案确认之后改过 ${script.changed.length} 拍(${script.changed.join('、')}):重新确认后才能进入分镜确认与整片渲染。`)
+    if (mode === 'script') {
+      const noSay = script.beats.filter((beat) => !beat.fields.say?.trim()).map((beat) => beat.id)
+      if (noSay.length > 0) out.push(`这些拍还没有口播:${noSay.join('、')}。`)
+      const needs = beatsNeedingVoice(workspace)
+      if (needs.length > 0) out.push(`这些拍还没配旁白或要重配(generate_voice(beat=…)):${needs.join('、')}。`)
+    }
+  }
   const pages = workspace.sourceFiles().filter((ref) => SHOT_PAGE.test(ref))
   let clips = 0
   let pageClips = 0
@@ -271,6 +350,9 @@ export function stateIndex(workspace: FilmWorkspace): string {
   const sections: string[] = []
   const brief = memoryBrief(workspace)
   if (brief) sections.push(brief)
+
+  const scriptText = scriptSection(workspace)
+  if (scriptText) sections.push(scriptText)
 
   const voices = readVoiceIndex(workspace)
   if (voices.length > 0) {
@@ -379,6 +461,8 @@ function digestOf(name: string, body: Record<string, unknown>): Record<string, u
       return pick(body, ['file', 'bytes'])
     case 'edit_file':
       return pick(body, ['file', 'edits', 'replaced', 'bytes'])
+    case 'patch_script':
+      return pick(body, ['file', 'beats', 'totalSeconds', 'changed', 'added', 'removed', 'needsVoice', 'scriptApproved'])
     case 'put_film':
     case 'patch_film':
       return pick(body, ['clips', 'filled', 'file', 'removed'])
@@ -653,7 +737,9 @@ export function contextViewWithStats(
   // 状态索引不再截断,它占的位置要先把预算扣掉:不然不截断的索引会把整份视图顶出硬上限
   const state = stateIndex(workspace)
   // 门禁状态也放末尾:它每一步都在变,写进系统提示会让整段前缀缓存失效
-  const gate = gateStatus({ treatment: workspace.approved('treatment'), look: workspace.approved('look'), sample: workspace.approved('sample') })
+  const mode = modeOf(workspace)
+  const script = scriptStatus(workspace, mode)
+  const gate = gateStatus({ treatment: workspace.approved('treatment'), script: script.mode === 'script' ? script.approved : null, look: workspace.approved('look'), sample: workspace.approved('sample') }, mode)
   // 今天是哪天也放末尾:模型没有时钟,写「截至某天」只能凭印象猜年份。日期每天变,同样不能进前缀缓存
   const tail = [`今天 ${localToday()}(写「截至某天」就用它,不要凭印象写年份)`, state, gate].filter(Boolean).join('\n\n')
   const stateMessage = tail ? { role: 'user' as const, content: `${STATE_HEAD}\n${tail}\n${STATE_TAIL}` } : null

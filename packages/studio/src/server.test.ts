@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createCapabilities } from '@motionshot/capabilities'
-import { libraryRoot } from '@motionshot/protocol'
+import { libraryRoot, writeFilmMeta } from '@motionshot/protocol'
 import { ScriptedLLM, toolCall, FilmWorkspace, type LLM, type LLMMessage, type LLMRequest } from '@motionshot/agent'
 import { filmRecord, libraryService, openLibraryDatabase } from '@motionshot/store'
 import { ffmpegPath } from '@motionshot/review'
@@ -153,6 +153,9 @@ describe('工作台:两级库', () => {
     const state = await get('/api/workspaces/demo/films/main')
     expect(state.progress).toEqual({
       treatment: true,
+      mode: 'visual',
+      scriptDoc: false,
+      script: false,
       stills: 0,
       shotPages: 2,
       pages: 1,
@@ -1922,6 +1925,142 @@ describe('模型选择', () => {
       expect(text).toContain('MOTIONSHOT_LLM_PROVIDER=glm')
     } finally {
       await server.close()
+    }
+  })
+})
+
+describe('工作台:文案页接口', () => {
+  const setup = async (): Promise<string> => {
+    await post('/api/workspaces', { title: 'demo', film: true })
+    const dir = join(root, 'demo/main')
+    writeFilmMeta(dir, { mode: 'script' })
+    writeFileSync(
+      join(dir, 'script.md'),
+      ['## 01 · 钩子 · 6s', '口播:一句话说清它是什么', '画面:光标自己动', '', '## 02 · 拆解 · 10s', '口播:第一，看见屏幕。', ''].join('\n'),
+    )
+    return dir
+  }
+
+  it('状态带文案视图;手改一拍上锁、冲突返回原因、增删拍与逐拍退回', async () => {
+    const dir = await setup()
+    const initial = await get('/api/workspaces/demo/films/main')
+    expect(initial.mode).toBe('script')
+    expect(initial.script).toMatchObject({ file: 'script.md', exists: true, approved: false, stale: false, totalSeconds: 16 })
+    expect(initial.script.beats.map((beat: Record<string, any>) => [beat.id, beat.state, beat.locked])).toEqual([['01', 'draft', false], ['02', 'draft', false]])
+    expect(initial.steps.script).toBe(false)
+    expect(initial.progress).toMatchObject({ mode: 'script', scriptDoc: true, script: false })
+
+    const beat01 = initial.script.beats[0]
+    const saved = await post('/api/workspaces/demo/films/main/script-beat', {
+      op: 'save',
+      id: '01',
+      baseHash: beat01.hash,
+      title: '钩子(改)',
+      seconds: 7,
+      fields: { say: '改过的口播', visual: '光标自己动', screen: '屏显' },
+    })
+    expect(saved).toMatchObject({ ok: true, changed: true })
+    expect(saved.state.script.beats[0]).toMatchObject({ title: '钩子(改)', seconds: 7, locked: true, state: 'draft' })
+    expect(saved.state.script.beats[0].fields).toMatchObject({ say: '改过的口播', screen: '屏显' })
+    expect(readFileSync(join(dir, 'script.md'), 'utf8')).toContain('## 01 · 钩子(改) · 7s')
+    // 只改标题/秒数时不传 fields:已有的字段原样保留
+    const titleOnly = await post('/api/workspaces/demo/films/main/script-beat', { op: 'save', id: '01', baseHash: saved.state.script.beats[0].hash, title: '钩子(再改)' })
+    expect(titleOnly.state.script.beats[0].fields).toMatchObject({ say: '改过的口播', visual: '光标自己动', screen: '屏显' })
+    // 拿旧指纹保存会撞上 agent 的改动:说清楚要刷新
+    const stale = await post('/api/workspaces/demo/films/main/script-beat', { op: 'save', id: '01', baseHash: beat01.hash, title: '拿旧指纹覆盖', fields: { say: 'x' } })
+    expect(stale.error).toContain('刷新后再保存')
+
+    const added = await post('/api/workspaces/demo/films/main/script-beat', { op: 'add', after: '01', id: '01a', title: '过渡', seconds: 2, fields: { say: '过渡一句' } })
+    expect(added.state.script.beats.map((beat: Record<string, any>) => beat.id)).toEqual(['01', '01a', '02'])
+    // 不给 id 插在 01 后:自动用 01b,接在末尾用下一个数字编号
+    const autoAfter = await post('/api/workspaces/demo/films/main/script-beat', { op: 'add', after: '01', title: '插拍', seconds: 2, fields: { say: '插一句' } })
+    expect(autoAfter.state.script.beats.map((beat: Record<string, any>) => beat.id)).toEqual(['01', '01b', '01a', '02'])
+    const autoEnd = await post('/api/workspaces/demo/films/main/script-beat', { op: 'add', title: '尾拍', seconds: 2, fields: { say: '收尾一句' } })
+    expect(autoEnd.state.script.beats.at(-1).id).toBe('03')
+    await post('/api/workspaces/demo/films/main/script-beat', { op: 'remove', id: '01b' })
+    await post('/api/workspaces/demo/films/main/script-beat', { op: 'remove', id: '03' })
+    // 逐拍退回:回到 agent 这一轮改之前的样子
+    writeFileSync(
+      join(dir, '.state/script-agent.json'),
+      JSON.stringify({ before: { round: '1', at: new Date().toISOString(), beats: { '01': { id: '01', title: '钩子', seconds: 6, fields: { say: '一句话说清它是什么', visual: '光标自己动' } } } } }),
+    )
+    const reverted = await post('/api/workspaces/demo/films/main/script-revert', { id: '01' })
+    expect(reverted.state.script.beats[0]).toMatchObject({ title: '钩子', seconds: 6, revertable: false })
+    const removed = await post('/api/workspaces/demo/films/main/script-beat', { op: 'remove', id: '01a' })
+    expect(removed.state.script.beats.map((beat: Record<string, any>) => beat.id)).toEqual(['01', '02'])
+  })
+
+  it('批注增删改与已解决;确认文案记指纹,改一拍只有那一拍过期', async () => {
+    await setup()
+    const added = await post('/api/workspaces/demo/films/main/notes', { op: 'add', beat: '02', quote: '看见屏幕', note: '改短' })
+    expect(added.notes[0]).toMatchObject({ id: 'n1', beat: '02', quote: '看见屏幕', note: '改短', status: 'open' })
+    expect(added.state.script.beats[1].notes).toEqual(['n1'])
+    const updated = await post('/api/workspaces/demo/films/main/notes', { op: 'update', id: 'n1', note: '再短一点' })
+    expect(updated.notes[0].note).toBe('再短一点')
+    const resolved = await post('/api/workspaces/demo/films/main/notes', { op: 'resolve', id: 'n1' })
+    expect(resolved.notes[0]).toMatchObject({ status: 'resolved', outcome: 'kept' })
+    const reopened = await post('/api/workspaces/demo/films/main/notes', { op: 'reopen', id: 'n1' })
+    expect(reopened.notes[0].status).toBe('open')
+
+    const approved = await post('/api/workspaces/demo/films/main/script-approve', {})
+    expect(approved.ok).toBe(true)
+    expect(approved.state.script).toMatchObject({ approved: true, stale: false, changed: [] })
+    expect(approved.state.steps.script).toBe(true)
+    expect(approved.state.progress.script).toBe(true)
+    const beat02 = approved.state.script.beats[1]
+    const edited = await post('/api/workspaces/demo/films/main/script-beat', { op: 'save', id: '02', baseHash: beat02.hash, fields: { say: '换了一句，再看。' } })
+    expect(edited.state.script).toMatchObject({ approved: false, stale: true, changed: ['02'] })
+    expect(edited.state.script.beats[1].state).toBe('edited')
+    expect(edited.state.steps.script).toBe(false)
+    const deleted = await post('/api/workspaces/demo/films/main/notes', { op: 'delete', id: 'n1' })
+    expect(deleted.notes).toEqual([])
+  })
+
+  it('模式切换:写出执行文档后不能再切;缺口播不能确认;划词快改走小调用', async () => {
+    const dir = await setup()
+    const blocked = await post('/api/workspaces/demo/films/main/mode', { mode: 'visual' })
+    expect(blocked.error).toContain('不能再切')
+    const added = await post('/api/workspaces/demo/films/main/script-beat', { op: 'add', id: '03', title: '没有口播', seconds: 2, fields: { visual: '黑底' } })
+    expect(added.ok).toBe(true)
+    const missing = await post('/api/workspaces/demo/films/main/script-approve', {})
+    expect(missing.error).toContain('还没有口播')
+    await post('/api/workspaces/demo/films/main/script-beat', { op: 'remove', id: '03' })
+    rmSync(join(dir, 'script.md'))
+    const switched = await post('/api/workspaces/demo/films/main/mode', { mode: 'visual' })
+    expect(switched.state.mode).toBe('visual')
+    expect(switched.state.script).toMatchObject({ file: 'storyboard.md', exists: false })
+
+    const quick = await open({ llm: new ScriptedLLM([{ role: 'assistant', content: '["更短的一句","更口语的一句","更有力的一句"]' }]) })
+    try {
+      const qbase = `http://127.0.0.1:${quick.url.split(':').pop()}`
+      const reply = await fetch(`${qbase}/api/workspaces/demo/films/main/script-quick`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ text: '一句话说清它是什么', action: 'shorter', context: '口播:一句话说清它是什么' }),
+      }).then((res) => res.json() as Promise<Record<string, any>>)
+      expect(reply.candidates).toEqual(['更短的一句', '更口语的一句', '更有力的一句'])
+    } finally {
+      await quick.close()
+    }
+  })
+
+  it('随消息发出去的批注标成已发出', async () => {
+    await setup()
+    await post('/api/workspaces/demo/films/main/notes', { op: 'add', beat: '01', quote: '一句话', note: '更短' })
+    const talking = await open({ llm: new ScriptedLLM([{ role: 'assistant', content: '改好了' }]) })
+    try {
+      const tbase = `http://127.0.0.1:${talking.url.split(':').pop()}`
+      const response = await fetch(`${tbase}/api/workspaces/demo/films/main/agent`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ message: '请按批注改文案', noteIds: ['n1'] }),
+      })
+      expect(response.headers.get('content-type')).toContain('text/event-stream')
+      await response.text()
+      const state = (await fetch(`${tbase}/api/workspaces/demo/films/main`).then((res) => res.json())) as Record<string, any>
+      expect(state.script.notes[0]).toMatchObject({ id: 'n1', status: 'sent' })
+    } finally {
+      await talking.close()
     }
   })
 })
