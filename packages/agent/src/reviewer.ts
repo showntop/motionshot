@@ -111,6 +111,8 @@ export async function critiqueFilm(options: {
   allShots?: string[]
   /** 这一轮只审这些镜头(本轮改动过的);没给就是全片 */
   changedShots?: string[]
+  /** 给了就是只看了成片这一段的样片:片头片尾不在证据里,不能对它们下判断 */
+  sampleRange?: [number, number]
   /** 给了就是整片的跨段一致性抽查:只看风格有没有漂移,不看单镜 */
   consistency?: ConsistencyScope
   signal?: AbortSignal
@@ -152,11 +154,14 @@ export async function critiqueFilm(options: {
     options.changedShots && options.changedShots.length > 0
       ? `\n\n## 这一轮只审这些镜头\n${options.changedShots.join('、')}。别的镜头这一轮没有改动,不要对它们提意见;全片的一致性(配色、字号、风格)仍然要一起看。`
       : ''
+  const rangeLine = options.sampleRange
+    ? `\n\n## 这一轮只看了成片的一段\n证据(联系表、原尺寸单帧、运动条)只覆盖成片 ${options.sampleRange[0]}–${options.sampleRange[1]} 秒。片头与片尾不在证据里:不要对它们下判断,更不要因为看不到就写「卡住」「没有收束」这类结论——要判断就写成 level 为 unsure 的一条,并点名要补哪一段。`
+    : ''
   const reply = await options.llm.chat({
     messages: [
       { role: 'system', content: SYSTEM },
       visionMessage(
-        `## 方案\n${treatment}${executionSection}\n\n## 实测\n时长 ${options.report.duration.toFixed(2)} 秒\n${findings}\n\n## 联系表\n${image ? '见下图,每格约一秒一帧。' : '(没有联系表,只凭方案与实测判断)'}${stills.length > 0 ? `\n\n## 原始分辨率单帧\n下面 ${stills.length} 张是按镜头抽的原尺寸画面,文字与细节以它们为准。` : ''}${strips.length > 0 ? `\n\n## 运动条\n下面 ${strips.length} 行是按镜头抽的连续几帧(相邻间隔约 0.15 秒,从左到右是时间顺序):看动作是否顺、推拉是否到位、有没有卡住。` : ''}${hook.length > 0 ? `\n\n## 开头三秒\n下面 ${hook.length} 张是成片开头三秒内的画面:钩子按它们判。` : ''}${coverageLine}${scopeLine}`,
+        `## 方案\n${treatment}${executionSection}\n\n## 实测\n时长 ${options.report.duration.toFixed(2)} 秒\n${findings}\n\n## 联系表\n${image ? '见下图,每格约一秒一帧。' : '(没有联系表,只凭方案与实测判断)'}${stills.length > 0 ? `\n\n## 原始分辨率单帧\n下面 ${stills.length} 张是按镜头抽的原尺寸画面,文字与细节以它们为准。` : ''}${strips.length > 0 ? `\n\n## 运动条\n下面 ${strips.length} 行是按镜头抽的连续几帧(相邻间隔约 0.15 秒,从左到右是时间顺序):看动作是否顺、推拉是否到位、有没有卡住。` : ''}${hook.length > 0 ? `\n\n## 开头三秒\n下面 ${hook.length} 张是成片开头三秒内的画面:钩子按它们判。` : ''}${coverageLine}${scopeLine}${rangeLine}`,
         [...(image ? [image] : []), ...stills, ...strips, ...hook],
       ),
     ],

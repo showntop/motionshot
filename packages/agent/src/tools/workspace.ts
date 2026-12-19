@@ -7,6 +7,7 @@ import { BRIEF_MAX, FILM_META_FILE, PLAN_NOTE_LOCK, PLAN_ROW_PREFIX, addFilm, no
 import type { Credit, FilmWorkspace, Stage } from '../film-workspace.js'
 import { lookDecisionOf, lookStatus, modeOf, readScriptDoc, scriptStatus } from '../script.js'
 import { attachmentsSummary, materialOf } from '../materials.js'
+import { healthKey, readHealth } from '../health.js'
 import { referenceTools } from './references.js'
 import { arr, buildCommand, done, errorsFor, fail, guardedFile, invalidArgs, listFilmFiles, LIST_FILES_LIMIT, num, optionList, READ_FILE_DEFAULT_CHARS, workspaceOverview, workspaceSummary, readText, schema, siblingDir, siblingFile, str, text, tryRead, type PlanOption, type PlanShot, type StyleOption, type ToolDefinition } from './shared.js'
 
@@ -15,6 +16,27 @@ import { arr, buildCommand, done, errorsFor, fail, guardedFile, invalidArgs, lis
  * clip 走的是另一条路:片段 id 与时间码是精确值,不能靠摘要也经不起重读整份 film.html(180 镜约 26k,一次最多读 12000),
  * 所以给它一个按 id 一次取回的入口。file 与 clip 至少给一个,都不给按参数错误处理。
  */
+/**
+ * 能力摘要叠上工作区健康表:额度耗尽、密钥失效这类账号级失败记在健康表里,
+ * 探测时还是好的,不能继续报「可用」——不然模型会先去撞那家,白等一轮失败。
+ */
+function capabilitySummaryFor(workspace: FilmWorkspace, capabilities: Parameters<typeof capabilitySummary>[0]): ReturnType<typeof capabilitySummary> {
+  const summary = capabilitySummary(capabilities)
+  const table = readHealth(workspace)
+  for (const provider of summary.tts.providers) {
+    const sick = table[healthKey('tts', provider.id)]
+    if (!sick || !provider.available) continue
+    provider.available = false
+    provider.reason = `${sick.code}:${sick.message}`
+  }
+  const defaultSick = table[healthKey('tts', summary.tts.default)]
+  if (defaultSick && summary.tts.available) {
+    summary.tts.available = false
+    summary.tts.reason = `${defaultSick.code}:${defaultSick.message}`
+  }
+  return summary
+}
+
 const readFileTool: ToolDefinition = {
   name: 'read_file',
   readOnly: true,
@@ -232,7 +254,7 @@ export const workspaceTools: ToolDefinition[] = [
           /** 用户在工作台手改过的规划:总述与行的 id,不要覆盖 */
           humanPlan: lockedPlan(readPlan(workspace.home)),
           ...(overview && overview.films.length === 0 ? { note: '这个工作区还没有片子:先把工作区层的信息聊清楚,用户说要做了再用 create_film 开一部。' } : {}),
-          capabilities: capabilitySummary(ctx.capabilities),
+          capabilities: capabilitySummaryFor(workspace, ctx.capabilities),
         })
       }
       const read = tryRead(workspace)
@@ -255,7 +277,7 @@ export const workspaceTools: ToolDefinition[] = [
         reviewRounds: workspace.reviewRounds(),
         files: workspace.sourceFiles(),
         credits: workspace.credits(),
-        capabilities: capabilitySummary(ctx.capabilities),
+        capabilities: capabilitySummaryFor(workspace, ctx.capabilities),
       })
     },
   },

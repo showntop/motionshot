@@ -16,7 +16,7 @@ import type { LLM } from './llm.js'
 import { LLMTimeoutError } from './llm.js'
 import { buildCommand, executeTool, qualityProfile, readOnlyToolNames, toolDefinitions, workspaceScopeTools } from './tools/index.js'
 import { lookDecisionOf, lookStatus } from './script.js'
-import { MAX_BATCH_STILLS, limitsFrom, sampleOut, fontFindings } from './tools/film.js'
+import { MAX_BATCH_STILLS, limitsFrom, sampleOut, sampleRangeOf, fontFindings } from './tools/film.js'
 import { beatsOnTimeline } from './tools/beats.js'
 import { densityOf } from './tools/checks.js'
 import { partSpan } from './tools/parts.js'
@@ -1886,6 +1886,14 @@ describe('剪辑单与门禁', () => {
   it('range 只是样片:有自己的输出名,不占用交付成片', async () => {
     expect(sampleOut([10, 20])).toBe('.state/samples/sample-10-20.mp4')
     expect(sampleOut([0, 4.5])).toBe('.state/samples/sample-0-4.5.mp4')
+  })
+
+  it('审样片时从输出名读回样片盖住的区间:取帧要减掉这段起点,不然越界全被钳到最后一帧', () => {
+    expect(sampleRangeOf('.state/samples/sample-4.2-9.6.mp4')).toEqual([4.2, 9.6])
+    expect(sampleRangeOf('.state/samples/sample-0-13.1.mp4')).toEqual([0, 13.1])
+    // 整片与不是样片的名字读不出区间:按整片时间轴取帧
+    expect(sampleRangeOf('film.mp4')).toBeNull()
+    expect(sampleRangeOf('.state/samples/sample-9.6-4.2.mp4')).toBeNull()
   })
 
   it('长片不再强制样片:look 批准后没有 sample 也能整片渲染', async () => {

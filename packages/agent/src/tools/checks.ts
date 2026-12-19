@@ -459,6 +459,8 @@ const SHOTS_AS_ARRAY = /VOICE\s*\.\s*shots\s*(?:\.\s*(?:find|findIndex|map|forEa
 /** 按镜头 id 直接下标取:最直接的写法(先赋给变量再下标也合法,只是扫不到) */
 const SHOTS_BY_ID = /VOICE\s*\.\s*shots\s*\[/
 const SHOTS_ITERATED = /Object\s*\.\s*(?:keys|values|entries)\s*\(\s*(?:window\s*\.\s*)?VOICE\s*\.\s*shots/
+/** 按词取时间时写死的下标:words[i]、words.at(i),以及常见的 at(V, i, fallback) 助手 */
+const WORD_INDEX = /\bwords\s*\[\s*(\d+)\s*\]|\bwords\s*\.\s*at\s*\(\s*(\d+)\s*\)|\bat\s*\(\s*V\s*,\s*(\d+)/g
 
 /** aspect=sync:音画是否对得上。passes 是结论,ok 只表示调用成功 */
 async function checkSync(ctx: { workspace: FilmWorkspace }, detail: boolean): Promise<ToolRun> {
@@ -520,6 +522,9 @@ async function checkSync(ctx: { workspace: FilmWorkspace }, detail: boolean): Pr
       // 当数组用是运行期必然失败,算问题;只是没直接下标取(先赋给变量再取)证明不了,只提醒
       const wrong: Map<string, { shots: string[]; reason: string }> = new Map()
       const suspect = new Map<string, string[]>()
+      /** 按词取时间时写死的下标超过了这一镜实际的词数:取不到就静默退回 fallback 秒数 */
+      const outOfRange = new Map<string, string[]>()
+      const wordCount = new Map((saved?.shots ?? anchors.shots).map((shot) => [shot.shot, shot.words.length]))
       for (const shot of anchors.shots) {
         const src = shot.page?.src
         if (!src) continue
@@ -532,9 +537,15 @@ async function checkSync(ctx: { workspace: FilmWorkspace }, detail: boolean): Pr
           notes.push(`镜头 ${shot.shot} 的页面 ${src} 有旁白却没读 ${VOICE_FILE}:画面节点可能是写死的秒数,会和旁白漂开`)
           continue
         }
+        const count = wordCount.get(shot.shot)
         bodies.forEach((body, index) => {
-          if (!/VOICE\s*\.\s*shots/.test(body)) return
           const item = files[index]!
+          if (count !== undefined) {
+            const used = [...body.matchAll(WORD_INDEX)].map((hit) => Number(hit[1] ?? hit[2] ?? hit[3])).filter((value) => Number.isFinite(value))
+            const bad = [...new Set(used.filter((value) => value >= count))].sort((a, b) => a - b)
+            if (bad.length > 0) outOfRange.set(item, [...(outOfRange.get(item) ?? []), `镜头 ${shot.shot} 共 ${count} 词,用了 ${bad.join('、')}`])
+          }
+          if (!/VOICE\s*\.\s*shots/.test(body)) return
           const asArray = body.match(SHOTS_AS_ARRAY)
           if (asArray) {
             const reason = `把 ${VOICE_FILE} 里的 VOICE.shots 当数组用(${asArray[0].replace(/\s+/g, '')})`
@@ -549,6 +560,9 @@ async function checkSync(ctx: { workspace: FilmWorkspace }, detail: boolean): Pr
       for (const [item, { shots, reason }] of wrong) {
         const where = shots.length > 3 ? `${shots.slice(0, 3).join('、')} 等 ${shots.length} 镜` : shots.join('、')
         problems.push(`镜头 ${where} 的画面代码 ${item} ${reason}:取不到词时间,画面节点会退回写死的秒数;改成 VOICE.shots[<data-shot>].words,页面本地起点取 page[0]`)
+      }
+      for (const [item, rows] of outOfRange) {
+        problems.push(`画面代码 ${item} 按词取时间的下标越界:${rows.join(';')}。下标超过这一镜的词数时取不到词时间,页面会静默退回写死的 fallback 秒数,画面节点就和旁白对不上;按实际的词数改下标`)
       }
       for (const [item, shots] of suspect) {
         const where = shots.length > 3 ? `${shots.slice(0, 3).join('、')} 等 ${shots.length} 镜` : shots.join('、')
@@ -602,7 +616,7 @@ async function checkFonts(ctx: { workspace: FilmWorkspace }, detail: boolean): P
   const short = report.families.filter((item) => item.missing > 0)
   const notes: string[] = []
   if (short.length > 0) {
-    notes.push(`有字不在子集里:${short.map((item) => `${item.family} 缺 ${item.missing} 个`).join('、')}。这些字如果真会显示成文字,就用 use_font(text=…) 把它们(连同原来的字)重新带上;核对只统计会渲染出来的文本(标签文字、可见属性、脚本字符串),注释与机器记号已排除,运行时拼出来的文字工具看不到——拿不准就渲一张原尺寸静帧看一眼。`)
+    notes.push(`有字不在子集里:${short.map((item) => `${item.family} 缺 ${item.missing} 个`).join('、')}。这些字如果真会显示成文字,就用 use_font(family=…, collect=true) 按片子现有文件重新取子集(不用自己把字一个个凑出来);核对只统计会渲染出来的文本(标签文字、可见属性、脚本字符串),注释与机器记号已排除,运行时拼出来的文字工具看不到——拿不准就渲一张原尺寸静帧看一眼。`)
   }
   const unknown = report.families.filter((item) => item.subset === null).map((item) => item.family)
   if (unknown.length > 0) notes.push(`${unknown.join('、')} 装的是整套字体,不用核对。`)

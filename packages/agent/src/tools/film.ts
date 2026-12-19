@@ -31,6 +31,18 @@ export function sampleOut(range: number[]): string {
   return `${STATE_DIR}/samples/sample-${at(range[0]!)}-${at(range[1]!)}.mp4`
 }
 
+/**
+ * 从输出名里读回样片盖住的成片区间。审样片时按镜头取帧要把这段起点减掉,
+ * 不然越界的时刻全被钳到样片最后一帧——几镜拿到同一张图,审片会据此判成「卡住」。
+ */
+export function sampleRangeOf(out: string): [number, number] | null {
+  const hit = /samples\/sample-(\d+(?:\.\d+)?)-(\d+(?:\.\d+)?)\.mp4$/.exec(out.replace(/\\/g, '/'))
+  if (!hit) return null
+  const from = Number(hit[1])
+  const until = Number(hit[2])
+  return Number.isFinite(from) && Number.isFinite(until) && until > from ? [from, until] : null
+}
+
 /** 一轮审片最多给几张图:联系表 1 + 开头 3 + 运动条 4 + 原尺寸 4;再多只是多烧钱,读不完 */
 const MAX_REVIEW_IMAGES = 12
 /** 一次调用最多出几页静帧:一页一张图,再多只是多烧钱与多占上下文 */
@@ -641,23 +653,53 @@ export const filmTools: ToolDefinition[] = [
       }
       const rounds = workspace.addReviewRound()
       const report = await review(target, limits)
+      // 审的是样片时,镜头在成片时间轴上的位置要减去样片起点;完全不在样片里的镜头这一轮没有证据
+      const sampleRange = sampleRangeOf(out)
+      const sampleFrom = sampleRange ? sampleRange[0] : 0
+      const sampleUntil = sampleRange ? sampleRange[1] : Number.POSITIVE_INFINITY
+      /** 这一镜落在样片里的那一段,换算成样片本地时间;不在样片里返回 null */
+      const spanInSample = (clip: Clip): { at: number; seconds: number } | null => {
+        const length = clipLength(clip) ?? 0
+        const from = Math.max(clip.at, sampleFrom)
+        const until = Math.min(clip.at + length, sampleUntil)
+        return until - from > 0.05 ? { at: from - sampleFrom, seconds: until - from } : null
+      }
+      /** 只留样片盖得到的片段,时间换算成样片本地:冻结区间是样片时间,得跟同一把尺子比 */
+      const filmInSample = (): FilmDoc | null => {
+        if (!read) return null
+        if (!sampleRange) return read.project.film
+        return {
+          ...read.project.film,
+          tracks: read.project.film.tracks.map((track) => ({
+            ...track,
+            clips: track.clips.flatMap((clip) => {
+              const span = spanInSample(clip)
+              if (!span) return []
+              const start = (clip.start ?? 0) + (span.at + sampleFrom - clip.at)
+              return [{ ...clip, at: span.at, start, end: start + span.seconds * (clip.speed ?? 1) }]
+            }),
+          })),
+        }
+      }
       // 轨道之间的和谐:人声与配乐的电平差、音效压人声、镜头里长时间不动
       const read = tryRead(workspace)
       const tracks = read ? await reviewTracks(workspace.home, read.project.film, limits) : null
-      if (read && tracks) report.findings.push(...stillShots(read.project.film, report.freezes, limits), ...tracks.findings)
+      if (read && tracks) report.findings.push(...stillShots(filmInSample() ?? read.project.film, report.freezes, limits), ...tracks.findings)
       // 画面密度也进体检报告:镜头时长与每分钟镜头数
       const density = read ? densityOf(read.project.film) : null
       if (density) {
-        report.findings.push({ level: 'info', message: `画面密度:${density.shotCount} 个镜头 / ${density.filmSeconds} 秒 · 平均 ${density.averageShotSeconds} 秒 · 最长 ${density.longestShotSeconds} 秒 · 每分钟 ${density.shotsPerMinute} 个` })
+        report.findings.push({ level: 'info', message: `画面密度:${density.shotCount} 个镜头 / ${density.filmSeconds} 秒 · 平均 ${density.averageShotSeconds} 秒 · 最长 ${density.longestShotSeconds} 秒 · 每分钟 ${density.shotsPerMinute} 个${sampleRange ? '(整片数字,不是这一段样片的)' : ''}` })
         // 密度只是「画面别长时间不动」的粗略代理,冻结检测才是真判据:这里只给 info,不让它挤掉真正要修的
         for (const problem of density.problems) report.findings.push({ level: 'info', message: `画面密度:${problem}` })
       }
       // 运动能量:按镜的帧差。冻结检测只抓「完全不动」,缓慢推拉与轻微位移它一律放过
       const pages = read ? read.project.film.tracks.flatMap((track) => track.clips).filter((clip) => clip.kind === 'page').sort((a, b) => a.at - b.at) : []
+      /** 样片盖得到的镜头:取帧、运动条与运动能量都只看它们 */
+      const samplePages = pages.filter((clip) => spanInSample(clip) !== null)
       let motions: ShotMotion[] = []
       try {
         const samples = await motionProfile(target)
-        motions = shotMotion(samples, pages.map((clip) => ({ shot: clip.shot ?? clip.id, at: clip.at, seconds: clipLength(clip) ?? 0 })))
+        motions = shotMotion(samples, samplePages.map((clip) => ({ shot: clip.shot ?? clip.id, ...spanInSample(clip)! })))
         report.findings.push(...motionFindings(motions, limits.motionMinEnergy))
       } catch (error) {
         report.findings.push({ level: 'info', message: `运动能量没量出来(${error instanceof Error ? error.message : String(error)}):这一轮按联系表与静帧判断` })
@@ -724,22 +766,26 @@ export const filmTools: ToolDefinition[] = [
         const askedShots = Array.isArray(args.stills) ? (args.stills as unknown[]).map((item) => String(item).trim()).filter(Boolean) : []
         const isAsked = (clip: Clip): boolean => askedShots.includes(clip.shot ?? '') || askedShots.includes(clip.id)
         // 点名就按点名的抽;否则优先抽本轮改动过的镜头(长片不必每轮把整片重看一遍);都没有就均匀取 4 镜
-        const changedPages = changed ? pages.filter((clip) => changed.includes(clip.shot ?? clip.id) || changed.includes(clip.id)) : []
+        // 审样片时只在样片盖得到的镜头里挑:样片里没有的镜头取不到帧,硬取只会拿到样片最后一帧
+        const changedPages = changed ? samplePages.filter((clip) => changed.includes(clip.shot ?? clip.id) || changed.includes(clip.id)) : []
         const picked =
           askedShots.length > 0
-            ? pages.filter(isAsked)
+            ? samplePages.filter(isAsked)
             : changedPages.length > 0
               ? changedPages.slice(0, 6)
-              : pages.length <= 4
-                ? pages
-                : [0, 1, 2, 3].map((slot) => pages[Math.floor(((slot + 0.5) * pages.length) / 4)]!)
+              : samplePages.length <= 4
+                ? samplePages
+                : [0, 1, 2, 3].map((slot) => samplePages[Math.floor(((slot + 0.5) * samplePages.length) / 4)]!)
         const notFound = askedShots.filter((id) => !pages.some((clip) => clip.shot === id || clip.id === id))
         if (notFound.length > 0) report.findings.push({ level: 'info', message: `原尺寸单帧:剪辑单里没有这些镜头,没抽到:${notFound.join('、')}` })
+        const outOfSample = askedShots.filter((id) => pages.some((clip) => clip.shot === id || clip.id === id) && !samplePages.some((clip) => clip.shot === id || clip.id === id))
+        if (outOfSample.length > 0) report.findings.push({ level: 'info', message: `原尺寸单帧:这些镜头不在这一段样片(${sampleFrom}–${sampleUntil}s)里,没抽到:${outOfSample.join('、')}` })
         for (const clip of picked) {
-          const length = clipLength(clip) ?? 1
+          const span = spanInSample(clip)
+          if (!span) continue
           const out = `${STATE_DIR}/stills/review-${rounds}-${clip.id}.jpg`
           try {
-            await grabFrame(target, clip.at + length / 2, workspace.path(out))
+            await grabFrame(target, span.at + span.seconds / 2, workspace.path(out))
             if (statSync(workspace.path(out)).size <= MAX_SHEET_BYTES) {
               stills.push(out)
               covered.push(clip.shot ?? clip.id)
@@ -750,18 +796,19 @@ export const filmTools: ToolDefinition[] = [
         }
         // 运动条:前几镜各一条,从这一镜三分之一处起连取几帧
         for (const clip of picked.slice(0, MAX_REVIEW_STRIPS)) {
-          const length = clipLength(clip) ?? 1
+          const span = spanInSample(clip)
+          if (!span) continue
           const out = `${STATE_DIR}/stills/review-${rounds}-${clip.id}-strip.jpg`
           try {
-            await motionStrip(target, clip.at + length / 3, workspace.path(out))
+            await motionStrip(target, span.at + span.seconds / 3, workspace.path(out))
             if (statSync(workspace.path(out)).size <= MAX_SHEET_BYTES) strips.push(out)
             else rmSync(workspace.path(out), { force: true })
           } catch {
             // 运动条是加分项:生成失败不影响这一轮
           }
         }
-        // 开头三秒:成片够长才抽
-        if (report.duration >= 3) {
+        // 开头三秒:成片够长才抽;样片不是从 0 秒起时,它的开头不是成片的开头,不能拿来判钩子
+        if (report.duration >= 3 && sampleFrom === 0) {
           for (const [index, at] of HOOK_FRAMES.entries()) {
             const out = `${STATE_DIR}/stills/review-${rounds}-hook-${index}.jpg`
             try {
@@ -800,7 +847,8 @@ export const filmTools: ToolDefinition[] = [
               strips: strips.map((ref) => workspace.path(ref)),
               hook: hook.map((ref) => workspace.path(ref)),
               coverage: covered,
-              allShots: pages.map((clip) => clip.shot ?? clip.id),
+              allShots: samplePages.map((clip) => clip.shot ?? clip.id),
+              ...(sampleRange ? { sampleRange } : {}),
               ...(consistencyScope ? { consistency: consistencyScope } : changed ? { changedShots: changed } : {}),
               ...(ctx.signal ? { signal: ctx.signal } : {}),
             })
@@ -834,6 +882,7 @@ export const filmTools: ToolDefinition[] = [
         notes.push(`联系表 ${(sheetBytes / 1_000_000).toFixed(1)}MB 超过 ${MAX_SHEET_BYTES / 1_000_000}MB 上限:你和独立审片都看不到这张图,这一轮只有数字体检;要画面意见就用 render_stills 分镜头自己看`)
       }
       if (consistencyMode) notes.push('整片只跑了数字体检与跨段一致性抽查(每段抽几帧,专看配色、字号、字体有没有跨段漂移);单镜的钩子、节奏与文字细节由各段自审负责:渲某一段的样片后 review_film(out=样片),或传 scope="part"')
+      if (sampleRange) notes.push(`这一轮看的是样片(成片 ${sampleFrom}–${sampleUntil}s):原尺寸单帧、运动条与运动能量只覆盖这段里的镜头(${samplePages.map((clip) => clip.shot ?? clip.id).join('、') || '无'}),片头片尾不在证据里;音轨电平与画面密度是整片数字`)
       if (critiqueError) notes.push(`独立审片没有跑成(${critiqueError}):这一轮只有数字体检,没有人看过画面。${timedOut ? '超时后没有重试(重发只会把这一轮再拖一遍);' : ''}修完再渲一次后重试 review_film,不要用 critique=false 绕过`)
       if (args.critique === false) notes.push('这一轮你传了 critique=false:只有数字体检,没有人看过画面,交付说明里要写明')
       if (llm && args.critique !== false && !consistencyMode && covered.length === 0) notes.push('没有抽到任何原尺寸单帧:审片只能看联系表,文字细节它读不出来')
@@ -847,6 +896,7 @@ export const filmTools: ToolDefinition[] = [
           critique,
           ...(critiqueError ? { critiqueError } : {}),
           scope: consistencyMode ? 'film' : 'part',
+          ...(sampleRange ? { sample: { range: sampleRange, shots: samplePages.map((clip) => clip.shot ?? clip.id) } } : {}),
           sheet: kept,
           ...(consistencyScope ? { consistency: { image: kept, ...consistencyScope } } : {}),
           ...(stills.length > 0 ? { stills } : {}),

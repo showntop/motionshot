@@ -125,12 +125,14 @@ export const fontTools: ToolDefinition[] = [
   {
     name: 'use_font',
     description:
-      '把一款开源字体(Google Fonts,OFL 许可)放进片子:下载到 assets/fonts/,并写好 fonts.css。页面用 <link rel="stylesheet" href="../assets/fonts/fonts.css"> 引用,渲染时不联网。中文要传 text:本片会出现的所有字,只带用到的字形;拉丁字体不用传。',
+      '把一款开源字体(Google Fonts,OFL 许可)放进片子:下载到 assets/fonts/,并写好 fonts.css。页面用 <link rel="stylesheet" href="../assets/fonts/fonts.css"> 引用,渲染时不联网。中文要传 text:本片会出现的所有字,只带用到的字形;拉丁字体不用传。' +
+      '不知道会用到哪些字时传 collect=true:从片子现有的页面、脚本与字幕文件里把会显示出来的字收集齐,不用按文案猜——猜漏了要等 check_film(aspect=fonts) 报缺字,再把关键帧整批重渲一遍。',
     parameters: schema(
       {
         family: str('字体名,和 Google Fonts 上的一样,如 "Noto Sans SC"、"Inter"'),
         weights: { type: 'array', items: { type: 'number' }, description: '字重;缺省 [400, 700]' },
         text: str('中文子集:本片会出现的所有字;不传就带整套(很大)'),
+        collect: { type: 'boolean', description: '从片子现有文件里收集会显示出来的字并入子集;和 text 可以一起用' },
       },
       ['family'],
     ),
@@ -140,7 +142,8 @@ export const fontTools: ToolDefinition[] = [
       const weights = Array.isArray(args.weights) ? (args.weights as unknown[]).map(Number).filter((weight) => Number.isFinite(weight) && weight > 0) : [400, 700]
       if (weights.length === 0) return fail('weights 里至少要有一个字重')
       // 去重:整段旁白里重复的字不该占查询串的长度(3200 字的旁白去重后通常只剩几百字)
-      const chars = typeof args.text === 'string' ? [...new Set(args.text.trim())] : []
+      const collected = args.collect === true ? textSources(ctx.workspace).flatMap((source) => [...source.chars]) : []
+      const chars = [...new Set([...(typeof args.text === 'string' ? args.text.trim() : ''), ...collected])]
       const weightList = [...new Set(weights)].join(';')
       // 去重后还超长就分片;没传 text 就是整套字体,只有一片
       const parts: Array<string | null> = chars.length === 0 ? [null] : chunkChars(chars).map((chunk) => chunk.join(''))

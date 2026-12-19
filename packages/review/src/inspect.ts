@@ -10,6 +10,8 @@ const LOUD_TOLERANCE = 2
 /** 归一时给真峰值留的上限(dBFS) */
 export const TRUE_PEAK_CEILING = -1
 const BLACK_MIN_SECONDS = 0.2
+/** 一帧里最亮像素的亮度超过它就不算黑帧(0–255):全黑帧的最亮像素只有 16–20,近黑底上的亮字远高于它 */
+const BLACK_MAX_LUMA = 40
 const FREEZE_MIN_SECONDS = 3
 /** 冻结检测的窗口:固定从 2 秒起报,再按门槛过滤;门槛被调低时跟着调低 */
 const FREEZE_DETECT_SECONDS = 2
@@ -30,6 +32,8 @@ export interface ReviewLimits {
   truePeakCeiling?: number
   /** 黑帧至少多长才报(秒) */
   blackMinSeconds?: number
+  /** 一帧里最亮像素的亮度(0–255)超过它就不算黑帧:近黑底上零星几个亮字是内容,不是黑场 */
+  blackMaxLuma?: number
   /** 画面静止至少多长才报(秒) */
   freezeMinSeconds?: number
   /** 字幕与正文的字号下限,按画高的比例算(0.045 = 1080p 下的 48.6px);有意的小标注不受它约束 */
@@ -66,6 +70,7 @@ export const DEFAULT_REVIEW_LIMITS: Required<ReviewLimits> = {
   loudTolerance: LOUD_TOLERANCE,
   truePeakCeiling: TRUE_PEAK_CEILING,
   blackMinSeconds: BLACK_MIN_SECONDS,
+  blackMaxLuma: BLACK_MAX_LUMA,
   freezeMinSeconds: FREEZE_MIN_SECONDS,
   minFontShare: 0.045,
   silenceMinSeconds: SILENCE_MIN_SECONDS,
@@ -201,6 +206,45 @@ export function parseDetectLog(log: string): Pick<ReviewReport, 'loudness' | 'tr
   return { loudness: integrated, truePeak, blacks, freezes, silences }
 }
 
+/** 一帧里最亮像素的亮度(0–255);量不到返回 null */
+async function frameMaxLuma(file: string, at: number): Promise<number | null> {
+  const result = await run(ffmpegPath(), [
+    '-v', 'error', '-ss', String(Math.max(0, at)), '-i', file, '-frames:v', '1',
+    '-vf', 'signalstats,metadata=print:key=lavfi.signalstats.YMAX:file=-', '-f', 'null', '-',
+  ])
+  const hit = /lavfi\.signalstats\.YMAX=(-?\d+(?:\.\d+)?)/.exec(`${result.out}\n${result.err}`)
+  if (!hit) return null
+  const value = Number(hit[1])
+  return Number.isFinite(value) ? value : null
+}
+
+/**
+ * blackdetect 只看"多少像素够暗":近黑底上零星几个亮字(深色风格的片子整屏都是这样)也会被判成黑帧。
+ * 区间里按 0.25 秒一格量最亮像素,有亮像素的格子挖掉,只留真正全黑的那几段——
+ * 整段丢掉会漏掉夹在中间的真黑场,整段保留又会把深色风格整屏误报成黑帧。
+ */
+async function dropBlacksWithContent(file: string, blacks: Array<[number, number]>, maxLuma: number, minSeconds: number): Promise<Array<[number, number]>> {
+  const kept: Array<[number, number]> = []
+  for (const [start, end] of blacks) {
+    const span = end - start
+    if (!(span > 0)) continue
+    const steps = Math.min(12, Math.max(3, Math.ceil(span / 0.25)))
+    const step = span / steps
+    let runStart: number | null = null
+    for (let index = 0; index < steps; index++) {
+      const luma = await frameMaxLuma(file, start + (index + 0.5) * step)
+      const dark = luma === null || luma <= maxLuma
+      if (dark && runStart === null) runStart = start + index * step
+      if (runStart !== null && (!dark || index === steps - 1)) {
+        const until = dark ? start + (index + 1) * step : start + index * step
+        if (until - runStart >= minSeconds) kept.push([runStart, until])
+        runStart = null
+      }
+    }
+  }
+  return kept
+}
+
 /** 审查:探测 + 黑帧/冻结/静音检测 + 响度与真峰值。阈值可以按片子覆盖(见 ReviewLimits) */
 export async function review(file: string, limits: ReviewLimits = {}): Promise<ReviewReport> {
   if (!existsSync(file)) throw new Error(`成片不存在:${file}`)
@@ -211,8 +255,9 @@ export async function review(file: string, limits: ReviewLimits = {}): Promise<R
   args.push('-f', 'null', '-')
   const result = await run(ffmpegPath(), args)
   const parsed = parseDetectLog(`${result.out}\n${result.err}`)
+  const blacks = await dropBlacksWithContent(file, parsed.blacks, L.blackMaxLuma, L.blackMinSeconds)
   const findings: Finding[] = []
-  for (const [start, end] of parsed.blacks) {
+  for (const [start, end] of blacks) {
     if (end - start >= L.blackMinSeconds) findings.push({ level: 'warning', message: `${start.toFixed(2)}–${end.toFixed(2)}s 是黑帧` })
   }
   for (const [start, end] of parsed.freezes) {
@@ -232,7 +277,7 @@ export async function review(file: string, limits: ReviewLimits = {}): Promise<R
     level: 'info',
     message: `时长 ${info.duration.toFixed(2)}s,${info.streams.video?.width}×${info.streams.video?.height},${info.streams.video?.fps ?? '?'}fps`,
   })
-  return { duration: info.duration, streams: info.streams, ...parsed, findings }
+  return { duration: info.duration, streams: info.streams, ...parsed, blacks, findings }
 }
 
 /**
@@ -258,6 +303,8 @@ export interface LoudnessFix {
   gainDb: number | null
   before: number | null
   after: number | null
+  /** 归一之后的真峰值(dBFS);限幅是否真的守住上限,看这个数 */
+  truePeakAfter?: number | null
   /** 没有改写的原因(没有音轨、本来就在目标上、改写失败);撞到峰值上限只提到一半时,写明还差多少、怎么接着做 */
   reason?: string
   /** 真峰值顶到上限、没能提到目标 */
@@ -324,6 +371,8 @@ const MAX_LIMIT_DB = 6
  * 把成片的整体响度调到目标。
  * 峰值余量够时只加线性增益(不压限、不改变动态);余量不够时用限幅器把峰值压在上限里,
  * 整体响度照样提到目标——只提一半再让模型去解释「响度不达标」,是归一没做完,不是片子的取舍。
+ * 限幅压的是采样峰值,编码后真峰值还会再涨:压完必须再量一次真峰值,没守住就继续压低限幅,
+ * 压到头还守不住就退回不超上限的线性增益——宁可响度不到目标,也不留一个顶穿上限的成片。
  * 本来就在目标上的原样不动。
  */
 export async function normalizeLoudness(file: string): Promise<LoudnessFix> {
@@ -336,34 +385,53 @@ export async function normalizeLoudness(file: string): Promise<LoudnessFix> {
   if (Math.abs(wanted) < 0.1) return untouched('本来就在目标上', before.integrated, 0)
   // 线性增益够不着目标(峰值余量不够)且差得不多:限幅器把峰值压在上限里,响度照样到目标
   const limited = wanted > headroom + 0.1 && wanted - headroom <= MAX_LIMIT_DB
-  // 采样峰值比真峰值低 1 dB:留出编码与采样间峰值的余量,免得限完真峰值又超
-  const limit = Math.pow(10, (TRUE_PEAK_CEILING - 1) / 20)
   const extension = extname(file).toLowerCase() || '.mp4'
   const temp = `${file}.loudnorm-${process.pid}${extension}`
   // 画面原样拷贝,只重新编码声音
   const audio = extension === '.webm' ? ['-c:a', 'libopus', '-b:a', '128k'] : ['-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart']
-  const filter = limited
-    ? `volume=${wanted.toFixed(2)}dB,alimiter=limit=${limit.toFixed(4)}:attack=5:release=60:level=false`
-    : `volume=${gain.toFixed(2)}dB`
-  const result = await run(ffmpegPath(), ['-v', 'error', '-y', '-i', file, '-af', filter, '-c:v', 'copy', ...audio, temp])
-  if (result.code !== 0 || !existsSync(temp)) {
-    rmSync(temp, { force: true })
-    return untouched(`响度归一失败:${result.err.slice(-300)}`, before.integrated)
+  // 每一遍都从原片重做:压完量一次真峰值,没守住上限就把限幅再压低一档,免得增益叠上去
+  const apply = async (filter: string): Promise<Loudness | null> => {
+    const result = await run(ffmpegPath(), ['-v', 'error', '-y', '-i', file, '-af', filter, '-c:v', 'copy', ...audio, temp])
+    if (result.code !== 0 || !existsSync(temp)) {
+      rmSync(temp, { force: true })
+      return null
+    }
+    return measureLoudness(temp)
+  }
+  // alimiter 压的是采样峰值,编码成 AAC 后真峰值还会再涨:先留 2 dB 余量,没守住就一档一档往下压
+  let after: Loudness | null = null
+  let held = false
+  if (limited) {
+    for (const margin of [2, 3, 4]) {
+      const limit = Math.pow(10, (TRUE_PEAK_CEILING - margin) / 20)
+      after = await apply(`volume=${wanted.toFixed(2)}dB,alimiter=limit=${limit.toFixed(4)}:attack=5:release=60:level=false`)
+      if (!after) return untouched('响度归一失败:限幅那一遍没跑成', before.integrated)
+      if (after.truePeak === null || after.truePeak <= TRUE_PEAK_CEILING) {
+        held = true
+        break
+      }
+    }
+  }
+  // 限幅压到 4 dB 余量还没守住上限:退回只加不超上限的线性增益,宁可响度不到目标也不让真峰值顶穿
+  if (!after || (limited && !held)) {
+    after = await apply(`volume=${gain.toFixed(2)}dB`)
+    if (!after) return untouched('响度归一失败:增益那一遍没跑成', before.integrated)
   }
   renameSync(temp, file)
-  const after = await measureLoudness(file)
+  const limitedHeld = limited && held
   // 峰值余量不够、只提到一半:把差多少说清楚,并给一条能接着做的路——不然模型只会把"响度不达标"写进交付说明
-  const capped = !limited && gain < wanted - 0.1
+  const capped = !limitedHeld && gain < wanted - 0.1
   return {
     applied: true,
-    gainDb: Math.round((limited ? wanted : gain) * 100) / 100,
+    gainDb: Math.round((limitedHeld ? wanted : gain) * 100) / 100,
     before: before.integrated,
     after: after.integrated,
-    ...(limited ? { limited: true } : {}),
+    truePeakAfter: after.truePeak,
+    ...(limitedHeld ? { limited: true } : {}),
     ...(capped
       ? {
           capped: true,
-          reason: `真峰值已到上限(${TRUE_PEAK_CEILING} dBFS),只提到 ${after.integrated ?? before.integrated} LUFS,离目标 ${LOUD_TARGET} 还差 ${Math.round((wanted - gain) * 10) / 10} dB,超过限幅能补的 ${MAX_LIMIT_DB} dB:某一轨的峰值占满了峰值余量。峰值来自旁白(人声),就压低旁白片段的 volume(或重新生成旁白)再混音;来自配乐或音效,就给它们加静态 volume 让出峰值或重新生成配乐;改完重新渲染。`,
+          reason: `真峰值已到上限(${TRUE_PEAK_CEILING} dBFS),只提到 ${after.integrated ?? before.integrated} LUFS,离目标 ${LOUD_TARGET} 还差 ${Math.round((wanted - gain) * 10) / 10} dB,${limited ? `限幅压到 4 dB 余量仍没守住上限(${after.truePeak ?? '?'} dBFS),` : ''}超过限幅能补的 ${MAX_LIMIT_DB} dB:某一轨的峰值占满了峰值余量。峰值来自旁白(人声),就压低旁白片段的 volume(或重新生成旁白)再混音;来自配乐或音效,就给它们加静态 volume 让出峰值或重新生成配乐;改完重新渲染。`,
         }
       : {}),
   }

@@ -103,8 +103,10 @@ describe('响度归一(ffmpeg)', () => {
     expect(fix.limited).toBe(true)
     expect(fix.capped).toBeUndefined()
     expect(fix.after).toBeGreaterThanOrEqual(LOUD_TARGET - 1)
+    // 限幅压的是采样峰值,编码后真峰值还会再涨:回执里的真峰值必须真的守住上限,limited 才算数
+    expect(fix.truePeakAfter).toBeLessThanOrEqual(TRUE_PEAK_CEILING)
     const after = await measureLoudness(file)
-    expect(after.truePeak).toBeLessThanOrEqual(TRUE_PEAK_CEILING + 0.3)
+    expect(after.truePeak).toBeLessThanOrEqual(TRUE_PEAK_CEILING)
   })
 
   it('峰值余量差超过限幅能补的范围时只线性提一点,并提示旁白与配乐各自的改法', async () => {
@@ -149,6 +151,37 @@ describe('响度归一(ffmpeg)', () => {
 
   it('没有音轨的成片原样不动', async () => {
     expect(await normalizeLoudness(await make(null))).toMatchObject({ applied: false, reason: '没有音轨或测不出响度' })
+  })
+})
+
+// 真实 ffmpeg:近黑底上有一小块亮色不算黑帧,真正全黑的那一段照样报
+describe('黑帧判定(ffmpeg)', () => {
+  let dirs: string[] = []
+  afterEach(() => {
+    for (const dir of dirs) rmSync(dir, { recursive: true, force: true })
+    dirs = []
+  })
+
+  it('近黑底上的亮字不算黑帧;真正全黑的那一段照样报', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'motionshot-black-'))
+    dirs.push(dir)
+    const file = join(dir, 'main.mp4')
+    // 整段近黑底,前 1 秒全黑,之后画一块很小的白块(不到画面 2%,blackdetect 会把整段判成黑帧)
+    const made = spawnSync(ffmpegPath(), [
+      '-v', 'error', '-y',
+      '-f', 'lavfi', '-i', 'color=c=0x090604:s=320x180:d=4',
+      '-vf', "drawbox=x=20:y=20:w=40:h=20:color=white@1:t=fill:enable='gte(t,1)'",
+      '-t', '4', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', file,
+    ])
+    expect(made.status, made.stderr?.toString()).toBe(0)
+    const report = await review(file)
+    const blacks = report.findings.filter((finding) => finding.message.includes('是黑帧'))
+    expect(blacks).toHaveLength(1)
+    // 只报真正全黑的前一秒(按 0.25 秒一格对齐),后面有亮块的那三秒不再算黑帧
+    const [from, until] = /([\d.]+)–([\d.]+)s 是黑帧/.exec(blacks[0]!.message)!.slice(1).map(Number)
+    expect(from).toBeLessThan(0.3)
+    expect(until).toBeGreaterThan(0.7)
+    expect(until).toBeLessThan(1.3)
   })
 })
 
