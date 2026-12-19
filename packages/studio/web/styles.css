@@ -681,15 +681,12 @@ kbd { display: inline-block; min-width: 16px; padding: 0 4px; border-radius: 4px
   --tl-lane: color-mix(in srgb, var(--card-2) 55%, var(--bg));
   --tl-line: var(--line); --tl-line-2: var(--line-2);
   --tl-ink: var(--ink); --tl-muted: var(--muted); --tl-faint: var(--faint);
+  --tl-gutter: 28px;
   background: var(--tl-bg); border-color: var(--tl-line-2); color: var(--tl-ink);
 }
-.timeline .tl-head h2 { color: var(--tl-muted); }
-.timeline .tl-head h2 svg { color: var(--tl-faint); }
 .timeline .selinfo { color: var(--tl-muted); border-left-color: var(--tl-line-2); }
 .timeline .selinfo b { color: var(--tl-ink); }
 .tl-head { display: flex; align-items: center; gap: 8px; padding: 8px 12px 6px; }
-.tl-head h2 { display: flex; align-items: center; gap: 6px; font-size: 12.5px; font-weight: 600; flex: none; color: var(--ink-2); }
-.tl-head h2 svg { width: 14px; height: 14px; color: var(--muted); }
 .tl-nav { display: inline-flex; align-items: center; flex: none; }
 .tl-zoom { display: inline-flex; align-items: center; gap: 6px; flex: 0 1 160px; min-width: 92px; font-size: 11px; color: var(--muted); }
 .tl-zoom span { flex: none; white-space: nowrap; }
@@ -703,19 +700,19 @@ kbd { display: inline-block; min-width: 16px; padding: 0 4px; border-radius: 4px
 .tl-zoom b { min-width: 32px; text-align: right; font-family: var(--mono); font-size: 10.5px; font-weight: 500; color: var(--faint); }
 /* 工具栏右侧:说明 / 返修说明 / 模式开关,整组贴右;返修说明就在开关左边,进出返修态只换内容不换行高 */
 /* 右侧那组永远按内容宽度站住:挤的时候让缩放滑杆先收,别把「退出返修」压出边界 */
-.tl-right { display: flex; align-items: center; gap: 8px; flex: none; margin-left: auto; }
+.tl-right { display: flex; align-items: center; gap: 8px; flex: 0 1 auto; min-width: 0; margin-left: auto; }
 .selinfo { flex: 0 1 auto; min-width: 0; padding-left: 12px; border-left: 1px solid var(--line); font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .selinfo b { color: var(--ink); font-weight: 600; }
 .tl-head > .btn { flex: none; }
-/* 工具栏窄到放不下时也不越界:先收「缩放」两个字让滑杆缩,再收标题;高度不变,播放器不会跳 */
+/* 工具栏窄到放不下时也不越界:先收「缩放」两个字让滑杆缩;高度不变,播放器不会跳 */
 @container (max-width: 620px) { .tl-zoom { min-width: 64px; } .tl-zoom span { display: none; } }
-@container (max-width: 500px) { .tl-head { gap: 6px; } .tl-head h2 { display: none; } }
+@container (max-width: 500px) { .tl-head { gap: 6px; } }
 /* 还有片段没写起止:时长是估的,给一句说明和一键补全 */
 .tl-warn { display: flex; align-items: center; gap: 10px; margin: 0 12px 6px; padding: 5px 10px; border-radius: 8px; border: 1px solid color-mix(in srgb, var(--warn) 35%, transparent); background: var(--warn-soft); color: var(--warn); font-size: 11px; }
 .tl-warn span { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
 .tl-warn .btn { flex: none; }
 .tl-body { position: relative; display: flex; padding: 0 12px 10px; min-height: 0; }
-.tl-gutter { flex: none; width: 56px; display: flex; flex-direction: column; gap: 4px; padding-right: 8px; }
+.tl-gutter { flex: none; width: var(--tl-gutter); display: flex; flex-direction: column; gap: 4px; padding-right: 8px; }
 .gutter-ruler { height: 18px; flex: none; }
 .tl-scroll { flex: 1; min-width: 0; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; overscroll-behavior-x: contain; }
 .tl-scroll::-webkit-scrollbar { height: 0; }
@@ -726,11 +723,18 @@ kbd { display: inline-block; min-width: 16px; padding: 0 4px; border-radius: 4px
 .ruler .tick b { position: absolute; left: 0; bottom: 6px; transform: translateX(-50%); font-size: 10px; font-weight: 500; line-height: 1; color: var(--tl-muted); }
 .ruler .tick::after { content: ""; position: absolute; left: 0; bottom: 0; width: 1px; height: 5px; background: var(--tl-line-2); }
 .ruler .tick.minor::after { height: 3px; background: var(--tl-line); }
-.ruler .tick.first b { transform: none; left: 10px; }
+.ruler .tick.first b { transform: none; left: 0; }
 .ruler .tick.last b { transform: translateX(-100%); }
-/* 轨道头与轨道同高:画面轨最高(要放缩略图),声音轨次之,字幕最矮 */
-.thead { height: 32px; flex: none; display: flex; align-items: center; gap: 5px; color: var(--tl-muted); font-size: 11px; white-space: nowrap; }
-.thead .ic { color: var(--tl-faint); width: 13px; height: 13px; }
+/* 轨道头与轨道同高:只留对齐的线条图标,名字藏在悬停提示与 aria-label 里 */
+.thead { position: relative; height: 32px; flex: none; display: flex; align-items: center; color: var(--tl-muted); cursor: default; }
+.thead .ic { color: var(--tl-muted); width: 16px; height: 16px; }
+.thead[data-tip]::after {
+  content: attr(data-tip); position: absolute; left: calc(100% + 10px); top: 50%; transform: translateY(-50%);
+  z-index: 8; padding: 3px 8px; border-radius: 0; background: var(--raise); color: var(--ink);
+  box-shadow: var(--shadow-pop); font-size: 11.5px; font-weight: 500; line-height: 1.5; white-space: nowrap;
+  opacity: 0; pointer-events: none; transition: opacity .12s var(--ease) .08s;
+}
+.thead[data-tip]:hover::after { opacity: 1; }
 .thead-video { height: 46px; }
 .thead-cue { height: 26px; }
 .lane { position: relative; flex: none; height: 32px; border-radius: 6px; overflow: hidden; background: color-mix(in srgb, var(--card-2) 72%, var(--bg)); }
@@ -781,8 +785,8 @@ kbd { display: inline-block; min-width: 16px; padding: 0 4px; border-radius: 4px
 .clip-voice .wave { color: #8fc0de; }
 .clip-music .wave { color: #7fcf9d; }
 .clip-sfx .wave { color: var(--accent-ink); }
-.playhead { position: absolute; left: 0; top: 13px; bottom: 0; width: 2px; margin-left: -1px; background: var(--accent); z-index: 4; pointer-events: none; }
-.playhead::before { content: ""; position: absolute; left: 50%; top: -7px; transform: translateX(-50%); border: 5px solid transparent; border-top: 7px solid var(--accent); border-bottom: 0; }
+.playhead { position: absolute; left: 0; top: 18px; bottom: 0; width: 2px; margin-left: -1px; background: var(--accent); z-index: 4; pointer-events: none; }
+.playhead::before { content: ""; position: absolute; left: 50%; top: -5px; transform: translateX(-50%); border: 5px solid transparent; border-top: 5px solid var(--accent); border-bottom: 0; }
 .tl-target { position: absolute; top: 18px; bottom: 0; z-index: 2; pointer-events: none; border-left: 1.5px solid var(--accent-ink); border-right: 1.5px solid var(--accent-ink); border-radius: 0; background: rgb(212 83 58 / 12%); }
 .tl-target.drag { background: rgb(212 83 58 / 20%); border-style: dashed; }
 .tl-frame { position: absolute; top: 18px; bottom: 0; z-index: 3; width: 0; border-left: 1.5px dashed var(--accent); pointer-events: none; }
@@ -1540,7 +1544,7 @@ kbd { display: inline-block; min-width: 16px; padding: 0 4px; border-radius: 4px
 
 /* 拍点刻度:比时间刻度矮一截,颜色淡,不和秒数标签抢 */
 .ruler .beat { position: absolute; bottom: 0; width: 1px; height: 4px; background: var(--tl-muted); opacity: .6; }
-.gutter-ruler .bpm { display: block; padding: 2px 6px; font-size: 10px; line-height: 14px; color: var(--tl-muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.gutter-ruler .bpm { display: block; padding: 2px 0; font-size: 10px; line-height: 14px; color: var(--tl-muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
 
 /* 收起/展开对话栏会改变主区实际宽度:起手页按自身宽度换列数,不按窗口猜 */
 @container (max-width: 780px) {

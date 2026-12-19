@@ -4686,8 +4686,9 @@ function renderTimeline() {
   const zoom = S.zoom / 100
   // 按可见宽度和缩放一起算刻度间隔:放大时变密,长片自动按分钟标
   const bodyStyle = getComputedStyle(body)
-  // 左列轨道名宽度,与 styles.css 的 .tl-gutter 保持一致
-  const visible = Math.max(240, body.clientWidth - 56 - parseFloat(bodyStyle.paddingLeft) - parseFloat(bodyStyle.paddingRight))
+  // 左列轨道名宽度取 CSS 变量,改样式时不用两边同步
+  const gutterWidth = parseFloat(bodyStyle.getPropertyValue('--tl-gutter')) || 28
+  const visible = Math.max(240, body.clientWidth - gutterWidth - parseFloat(bodyStyle.paddingLeft) - parseFloat(bodyStyle.paddingRight))
   const step = tickStep(total, zoom, visible)
   const long = total >= 60
   // 刻度:主线每 step 一格,中间补一根短刻度;首尾标签各自贴边,不会被容器裁掉
@@ -4736,14 +4737,17 @@ function renderTimeline() {
     ruler.insertAdjacentHTML('beforeend', beatMarks.join(''))
     ruler.title = `${beats.bpm} BPM(置信度 ${beats.confidence}):拍点是估出来的,对拍前先渲一小段听一下`
     const label = gutter.querySelector('.gutter-ruler')
-    if (label) label.innerHTML = `<span class="bpm" title="${esc(beats.note)}">${Math.round(beats.bpm)} BPM</span>`
+    if (label) label.innerHTML = `<span class="bpm" title="${esc(beats.note)}">${Math.round(beats.bpm)}</span>`
   }
 
   for (const lane of rows) {
     const head = document.createElement('div')
     head.className = `thead thead-${lane.id}`
-    if (lane.title) head.title = lane.title
-    head.innerHTML = `${ic(lane.icon, 'ic')}${esc(lane.label)}`
+    const name = lane.title ?? lane.label
+    head.dataset.tip = name
+    head.setAttribute('role', 'img')
+    head.setAttribute('aria-label', name)
+    head.innerHTML = ic(lane.icon, 'ic')
     gutter.append(head)
 
     const track = document.createElement('div')
