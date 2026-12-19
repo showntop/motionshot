@@ -40,6 +40,10 @@ const S = {
   homeAll: false,
   /** 左侧栏是否收起 */
   sbCollapsed: false,
+  /** 侧栏展开了哪些工作区。和当前打开的页面分开,首页也能把树打开看看 */
+  openTrees: new Set(),
+  /** 对话里展开了哪些工具记录。刷新消息时按同一组的位置还原 */
+  openTools: new Set(),
   /** 方案选择页当前看的是第几个方案 */
   planIndex: 0,
   /** 空片子的起手页当前展示哪一批例子 */
@@ -168,10 +172,12 @@ async function open(workspace, film, options = {}) {
   S.home = false
   S.scope = 'film'
   S.workspace = workspace
+  S.openTrees.add(workspace)
   S.film = target
   S.wstate = null
   S.targets = []
   S.refs = []
+  S.openTools.clear()
   S.live = []
   S.inflight = null
   S.roundStart = null
@@ -238,11 +244,13 @@ async function openWorkspace(workspace) {
   S.home = false
   S.scope = 'workspace'
   S.workspace = workspace
+  S.openTrees.add(workspace)
   S.film = null
   S.state = null
   S.progress = null
   S.targets = []
   S.refs = []
+  S.openTools.clear()
   S.live = []
   S.inflight = null
   S.roundStart = null
@@ -429,7 +437,7 @@ function renderNav() {
   syncSbToggle()
 }
 
-/** 侧栏的工作区列表:当前工作区展开它的片子,片子在这里切换(主区不再有片子条) */
+/** 侧栏是一棵树:箭头只负责展开,名字才进入那个工作区。当前打开的会自动展开 */
 function renderSidebar() {
   const list = $('wslist')
   list.replaceChildren()
@@ -443,31 +451,61 @@ function renderSidebar() {
   }
   for (const workspace of workspaces) {
     const here = !S.home && workspace.name === S.workspace
-    const active = here && !S.settings
+    if (here) S.openTrees.add(workspace.name)
+    const expanded = S.openTrees.has(workspace.name)
+    const active = here && S.scope === 'workspace' && !S.settings
     const cover = workspace.films.find((film) => film.thumb)?.thumb
+    const tree = document.createElement('div')
+    tree.className = `tree${expanded ? ' open' : ''}`
+    const row = document.createElement('div')
+    row.className = 'tree-row'
+    const toggle = document.createElement('button')
+    toggle.type = 'button'
+    toggle.className = 'tree-toggle'
+    toggle.setAttribute('aria-expanded', String(expanded))
+    toggle.setAttribute('aria-label', expanded ? `收起${workspace.title}` : `展开${workspace.title}`)
+    toggle.innerHTML = ic('i-right')
+    toggle.onclick = () => {
+      if (S.openTrees.has(workspace.name)) S.openTrees.delete(workspace.name)
+      else S.openTrees.add(workspace.name)
+      renderSidebar()
+    }
     const item = document.createElement('button')
+    item.type = 'button'
     item.className = `wsitem${active ? ' active' : ''}`
-    // 收起后只剩缩略图:名字用原生 title(列表本身要滚动,自定义气泡会被它裁掉)
     item.title = `${workspace.title} · ${workspace.films.length} 部片子`
     item.innerHTML = `${cover ? `<img class="wsthumb" src="${esc(cover)}" alt="">` : `<span class="wsthumb ph">${ic('i-folder')}</span>`}<span class="wscopy"><b>${esc(workspace.title)}</b><small>${workspace.films.length} 部片子</small></span>`
     item.onclick = () => void openWorkspace(workspace.name).catch((error) => toast(error.message))
-    list.append(item)
-    if (!here) continue
-    for (const film of workspace.films) {
-      // 一轮还没收尾时,列表里那份状态是这一轮开始前读的:当前这部以事件流为准
-      const status = S.streaming && S.scope === 'film' && film.name === S.film ? 'busy' : film.status
-      const node = document.createElement('button')
-      node.className = `wsfilm${S.scope === 'film' && film.name === S.film && !S.settings ? ' active' : ''}`
-      node.title = `${film.title} · ${FILM_STATUS[status] ?? ''}`
-      node.innerHTML = `<i class="${esc(status)}"></i><span>${esc(film.title)}</span><small>${esc(FILM_STATUS[status] ?? '')}</small>`
-      node.onclick = () => void open(workspace.name, film.name).catch((error) => toast(error.message))
-      list.append(node)
+    row.append(toggle, item)
+    tree.append(row)
+    if (expanded) {
+      const kids = document.createElement('div')
+      kids.className = 'tree-kids'
+      for (const film of workspace.films) {
+        const status = S.streaming && S.scope === 'film' && film.name === S.film ? 'busy' : film.status
+        const node = document.createElement('button')
+        node.type = 'button'
+        node.className = `wsfilm${S.scope === 'film' && film.name === S.film && !S.settings ? ' active' : ''}`
+        node.title = `${film.title} · ${FILM_STATUS[status] ?? ''}`
+        node.innerHTML = `<i class="${esc(status)}"></i><span>${esc(film.title)}</span><small>${esc(FILM_STATUS[status] ?? '')}</small>`
+        node.onclick = () => void open(workspace.name, film.name).catch((error) => toast(error.message))
+        kids.append(node)
+      }
+      const add = document.createElement('button')
+      add.type = 'button'
+      add.className = 'wsfilm add'
+      add.innerHTML = `${ic('i-plus')}<span>加一部片子</span>`
+      add.onclick = () => {
+        if (S.workspace !== workspace.name || S.home) {
+          void openWorkspace(workspace.name).then(() => createFilm()).catch((error) => toast(error.message))
+          return
+        }
+        void createFilm()
+      }
+      kids.append(add)
+      tree.append(kids)
     }
-    const add = document.createElement('button')
-    add.className = 'wsfilm add'
-    add.innerHTML = `${ic('i-plus')}<span>加一部片子</span>`
-    add.onclick = () => void createFilm()
-    list.append(add)
+    list.append(tree)
   }
 }
 
@@ -903,7 +941,7 @@ function initHome() {
     box.focus()
     box.setSelectionRange(box.value.length, box.value.length)
     $('home').scrollTo({ top: 0, behavior: 'smooth' })
-    toast('已经填好:改完按回车就开工')
+    toast('已经填好:改完按回车发送')
   }
   $('homeIdeas').onclick = useHomeIdea
   $('homeHot').onclick = useHomeIdea
@@ -1013,7 +1051,7 @@ function renderWorkspace() {
     .map(([label, value]) => [label, short(value), value])
   const counts = [`片子 ${films.length} 部`, rows.length ? `规划 ${rows.length} 部` : '还没有规划']
   const primary = firstRow
-    ? `<button class="btn btn-dark btn-compact" data-plan-start="0" title="按第一集直接开工,不用再打一遍">${ic('i-play')}开始第一片</button>`
+    ? `<button class="btn btn-dark btn-compact" data-plan-start="0" title="按第一集直接开始,不用再打一遍">${ic('i-play')}开始第一片</button>`
     : `<button class="btn btn-dark btn-compact" data-plan-edit>${ic('i-book')}写规划</button>`
   /** 小节的序号:像一份项目档案,01 / 02 / 03 顺着读下来 */
   let sectionIndex = 0
@@ -2789,7 +2827,7 @@ function startCases() {
 
 function starterHtml() {
   if (!S.library?.llm) {
-    return `<div class="start-note"><span class="start-note-icon">${ic('i-gear')}</span><div><b>还没有配置模型</b><p>现在只能浏览。在左下角「设置」里填好模型,就能让 agent 开工。</p></div><button class="btn" data-settings>去设置</button></div>`
+    return `<div class="start-note"><span class="start-note-icon">${ic('i-gear')}</span><div><b>还没有配置模型</b><p>现在只能浏览。在左下角「设置」里填好模型,就能让 agent 开始做片。</p></div><button class="btn" data-settings>去设置</button></div>`
   }
   const cards = startCases().map(({ item, index }) => {
     const plain = item.tag.replace(/[^\u4e00-\u9fffA-Za-z0-9]/g, '')
@@ -2974,7 +3012,7 @@ function liveLabel(hint) {
   const running = S.inflight
   if (running?.kind === 'tool') return `正在${TOOL_VERBS[running.name] ?? '继续下一步'}${toolProgressText(running)}`
   if (running?.kind === 'model') return modelLabel(running)
-  return hint || '刚开工,正在读需求'
+  return hint || '刚开始,正在读需求'
 }
 
 function elapsedText(ms) {
@@ -3154,7 +3192,7 @@ function updateMake() {
 /** 进度面板右上角那句:做了几件事,另外查读了多少次(查读不产出东西,但也别让人看不见) */
 function makeMetaText(tools) {
   const hidden = allTools().length - tools.length
-  if (!tools.length && !hidden) return ' · 刚开工'
+  if (!tools.length && !hidden) return ' · 刚开始'
   return `${tools.length ? ` · 已做 ${tools.length} 件事` : ''}${hidden ? ` · 另有 ${hidden} 次查读` : ''}`
 }
 
@@ -3335,7 +3373,7 @@ function initStart() {
       box.value = item.say
       box.focus()
       box.setSelectionRange(box.value.length, box.value.length)
-      return toast('已经填进右边的输入框,改完按回车开工')
+      return toast('已经填进右边的输入框,改完按回车发送')
     }
     const variant = event.target.closest('[data-variant]')
     if (variant) return void createFilm(variant.dataset.variant)
@@ -3349,17 +3387,17 @@ function initScreen() {
     <div id="media"></div>
     <div class="crop-layer" id="cropLayer"></div>
     <button class="play-big" id="playBig" title="播放">${ic('i-play')}</button>
-    <div class="tools">
-      <button class="tool" id="toolStills" title="看已存的关键帧静帧,点一次切一张">${ic('i-image', 'ic')}静帧</button>
-      <button class="tool" id="toolPoster" title="看这部片子的海报;还没有就请 agent 出一张">${ic('i-cam', 'ic')}海报</button>
-      <button class="tool" id="toolFull" title="全屏播放">${ic('i-expand', 'ic')}全屏</button>
-    </div>
     <div class="transport" id="transport">
       <button class="tbtn" id="playBtn" title="播放/暂停">${ic('i-play', 'ic ic-fill')}</button>
       <span class="tc mono" id="timeText">00:00.0 / 00:00.0</span>
       <div class="scrub" id="scrub"><div class="scrub-track"><div class="scrub-fill" id="scrubFill"></div></div><span class="scrub-head" id="scrubHead"></span></div>
       <button class="tbtn" id="muteBtn" title="静音">${ic('i-vol', 'ic')}</button>
-      <button class="tbtn" id="fullBtn" title="全屏">${ic('i-expand', 'ic')}</button>
+      <div class="tools">
+        <button class="tool" id="toolStills" title="看已存的关键帧静帧,点一次切一张">${ic('i-image', 'ic')}静帧</button>
+        <button class="tool" id="toolPoster" title="看这部片子的海报;还没有就请 agent 出一张">${ic('i-cam', 'ic')}海报</button>
+        <button class="tool" id="toolFull" title="全屏播放">${ic('i-expand', 'ic')}全屏</button>
+      </div>
+      <button class="tbtn" id="fullBtn" title="全屏" hidden>${ic('i-expand', 'ic')}</button>
     </div>`
   $('playBig').onclick = togglePlay
   $('playBtn').onclick = togglePlay
@@ -5478,15 +5516,20 @@ function toolLabel(name, args) {
 const MAX_TOOL_LINES = 5
 
 /**
- * 一组工具行:新的在上,只画最近几步。
+ * 一组工具行:默认收成一行,点开才看见每一步。新的在上,展开后先画最近几步。
  * 以前按发生的顺序画前 5 行,一轮做久了看到的是最早那几件,最近在做什么反而折在「还有 N 步…」里。
  */
-function toolsGroupHtml(tools) {
+function toolsGroupHtml(tools, key) {
   const shown = visibleTools(tools).reverse()
   if (!shown.length) return ''
+  const open = S.openTools.has(key)
+  const failed = shown.some((tool) => !tool.ok)
+  const latest = shown[0]
+  const latestLabel = `${toolLabel(latest.name, latest.args)}${latest.note ? ` · ${esc(latest.note)}` : ''}`
+  const summary = shown.length === 1 ? latestLabel : `${shown.length} 步 · ${latestLabel}`
   const lines = shown.map((tool, index) => `<div class="tline${tool.ok ? '' : ' err'}${index >= MAX_TOOL_LINES ? ' extra' : ''}"${index >= MAX_TOOL_LINES ? ' hidden' : ''}>${ic(tool.ok ? 'i-check' : 'i-x')}<span>${toolLabel(tool.name, tool.args)}${tool.note ? ` <span class="${tool.ok ? '' : 'note-err'}">· ${esc(tool.note)}</span>` : ''}</span></div>`)
-  const more = shown.length > MAX_TOOL_LINES ? `<button class="tmore">还有 ${shown.length - MAX_TOOL_LINES} 步…</button>` : ''
-  return `<div class="tools-group">${lines.join('')}${more}</div>`
+  const more = shown.length > MAX_TOOL_LINES ? `<button class="tmore" type="button">还有 ${shown.length - MAX_TOOL_LINES} 步…</button>` : ''
+  return `<div class="tools-group${open ? ' is-open' : ''}${failed ? ' has-err' : ''}" data-tools="${esc(key)}"><button class="tools-sum" type="button" aria-expanded="${open}"><span class="tools-label">${summary}</span><span class="tools-n">${open ? '收起' : '展开'}</span></button><div class="tools-list"${open ? '' : ' hidden'}>${lines.join('')}${more}</div></div>`
 }
 
 const thumbsHtml = (images) => (images?.length ? `<div class="thumbs">${images.map((url) => `<img src="${esc(url)}" alt="" loading="lazy">`).join('')}</div>` : '')
@@ -5577,25 +5620,26 @@ function chatGroups(items) {
   return groups
 }
 
-function chatGroupHtml(group) {
+function chatGroupHtml(group, groupIndex = 0) {
   if (group.kind === 'usage') return usageLineHtml(group.item.usage)
   if (group.kind === 'auto') {
     const item = group.item
-    return `<div class="m-user m-auto"><div><span class="m-auto-tag">托管替你答 · ${esc(item.label ?? '答复')}</span>${mdLite(item.text)}</div></div>${group.extras.join('')}`
+    return `<div class="m-user m-auto"><div><span class="m-who">托管替你答 · ${esc(item.label ?? '答复')}</span>${mdLite(item.text)}</div></div>${group.extras.join('')}`
   }
   if (group.kind === 'user') {
     const item = group.item
     const refs = item.targets?.length
       ? `<div class="m-refs">${item.targets.map((target) => `<span>${esc(targetLabel(target))}${targetSub(target) ? ` · ${esc(targetSub(target))}` : ''}</span>`).join('')}</div>`
       : ''
-    return `<div class="m-user"><div>${mdLite(item.text)}${refs}</div></div>${group.extras.join('')}`
+    return `<div class="m-user"><div><span class="m-who">你</span>${mdLite(item.text)}${refs}</div></div>${group.extras.join('')}`
   }
   if (group.kind === 'error') {
     // 这一轮为什么停下:单独一行,和 agent 正文左对齐;刷新回来也还在,不会只剩一句「停止了」
     return `<div class="m-error"><div class="errbox">${esc(group.item.text)}</div></div>${group.extras.join('')}`
   }
-  const body = group.items.map((item) => `${item.text?.trim() ? `<div class="md">${mdLite(item.text)}</div>` : ''}${toolsGroupHtml(item.tools)}${item.images?.length ? thumbsHtml(item.images) : ''}`).join('')
-  return `<div class="m-agent">${agentAvatar}<div class="m-body">${body}${group.extras.join('')}</div></div>`
+  const body = group.items.map((item, itemIndex) => `${item.text?.trim() ? `<div class="md">${mdLite(item.text)}</div>` : ''}${toolsGroupHtml(item.tools, `${groupIndex}:${itemIndex}`)}${item.images?.length ? thumbsHtml(item.images) : ''}`).join('')
+  const who = group.items.length || group.extras.length ? '<span class="m-who">助手</span>' : ''
+  return `<div class="m-agent">${agentAvatar}<div class="m-body">${who}${body}${group.extras.join('')}</div></div>`
 }
 
 /** 这一轮正在做什么:说人话,而不是一句「正在办…」 */
@@ -6036,7 +6080,7 @@ function renderChat() {
   if (S.pendingFilm && !S.streaming && !S.home) appendToAgent(filmHandoffHtml(S.pendingFilm))
   if (S.liveError) appendToAgent(`<div class="errbox">${esc(S.liveError)}</div>`)
   if (S.streaming) appendToAgent(typingHtml())
-  box.innerHTML = groups.length ? groups.map(chatGroupHtml).join('') : chatEmptyHtml(st)
+  box.innerHTML = groups.length ? groups.map((group, index) => chatGroupHtml(group, index)).join('') : chatEmptyHtml(st)
   if (nearBottom || S.streaming) box.scrollTop = box.scrollHeight
   if (S.streaming) startChatClock()
   else stopChatClock()
@@ -6236,11 +6280,14 @@ function placeModelMenu(anchor) {
   const menu = $('modelMenu')
   const pick = $('modelPick')
   if (!menu) return
+  const width = Math.min(268, window.innerWidth - 24)
   if (anchor?.id === 'homeModelBtn') {
     document.body.append(menu)
     menu.classList.add('is-fixed')
     const rect = anchor.getBoundingClientRect()
-    const width = 268
+    menu.style.width = `${width}px`
+    menu.style.maxHeight = ''
+    menu.style.overflow = ''
     menu.style.left = `${Math.max(12, Math.min(rect.left, window.innerWidth - width - 12))}px`
     const below = window.innerHeight - rect.bottom
     if (below < 340 && rect.top > below) {
@@ -6252,11 +6299,38 @@ function placeModelMenu(anchor) {
     }
     return
   }
+  if (!anchor) {
+    parkModelMenu()
+    return
+  }
+  // 对话栏的菜单停在输入框上方,不盖住输入,也不压到画面上
+  document.body.append(menu)
+  menu.classList.add('is-fixed')
+  const chat = $('chat')?.getBoundingClientRect()
+  const composer = $('composer')?.getBoundingClientRect()
+  const menuWidth = Math.min(width, Math.max(200, (chat?.width ?? 360) - 16))
+  const left = chat ? Math.min(Math.max(12, chat.left + 8), window.innerWidth - menuWidth - 12) : 12
+  menu.style.width = `${menuWidth}px`
+  menu.style.left = `${left}px`
+  menu.style.top = 'auto'
+  const floor = composer ? window.innerHeight - composer.top + 8 : 16
+  menu.style.bottom = `${Math.max(12, floor)}px`
+  menu.style.maxHeight = `${Math.max(180, (composer?.top ?? window.innerHeight) - 24)}px`
+  menu.style.overflow = 'auto'
+}
+
+function parkModelMenu() {
+  const menu = $('modelMenu')
+  const pick = $('modelPick')
+  if (!menu) return
   if (pick && menu.parentElement !== pick) pick.append(menu)
   menu.classList.remove('is-fixed')
   menu.style.left = ''
   menu.style.top = ''
   menu.style.bottom = ''
+  menu.style.width = ''
+  menu.style.maxHeight = ''
+  menu.style.overflow = ''
 }
 
 function toggleModelMenu(open, anchor = $('modelBtn')) {
@@ -6269,7 +6343,7 @@ function toggleModelMenu(open, anchor = $('modelBtn')) {
     if (button) button.setAttribute('aria-expanded', String(Boolean(next && anchor?.id === id)))
   }
   if (!next) {
-    placeModelMenu($('modelBtn'))
+    parkModelMenu()
     return
   }
   const filter = $('modelFilter')
@@ -6284,7 +6358,7 @@ function closeModelMenu() {
   if (!menu || menu.hidden) return
   menu.hidden = true
   for (const id of ['modelBtn', 'homeModelBtn']) $(id)?.setAttribute('aria-expanded', 'false')
-  placeModelMenu($('modelBtn'))
+  parkModelMenu()
 }
 
 async function chooseModel(model) {
@@ -6740,7 +6814,7 @@ function handleEvent(event) {
     // 这一轮开工了:片子正在被改,先退出返修态(已选的位置留着,失效的镜头之后会被筛掉)
     if (S.markMode) {
       setMarkMode(false)
-      if (S.targets.length > 0) toast('这一轮开工了,先退出返修态;已选的位置还在')
+      if (S.targets.length > 0) toast('这一轮开始了,先退出返修态;已选的位置还在')
     }
     S.inflight = { kind: 'model', at: Date.now(), typicalMs: event.typicalMs ?? null, stream: null, streamAt: null }
   }
@@ -6861,7 +6935,7 @@ async function startShots() {
   try {
     await api(statePath('shots'), { shots })
   } catch (error) {
-    return toast(`没能开工:${error.message}`)
+    return toast(`没能开始:${error.message}`)
   }
   S.state = { ...S.state, busy: true, directing: true, directNote: null }
   renderAll()
@@ -6963,6 +7037,22 @@ document.addEventListener('click', (event) => {
       $('draft').focus()
     }
   }
+  const toolsSum = event.target.closest('.tools-sum')
+  if (toolsSum) {
+    const group = toolsSum.closest('.tools-group')
+    const key = group?.dataset.tools
+    if (!group || !key) return
+    const open = !group.classList.contains('is-open')
+    group.classList.toggle('is-open', open)
+    toolsSum.setAttribute('aria-expanded', String(open))
+    const list = group.querySelector('.tools-list')
+    if (list) list.hidden = !open
+    const mark = toolsSum.querySelector('.tools-n')
+    if (mark) mark.textContent = open ? '收起' : '展开'
+    if (open) S.openTools.add(key)
+    else S.openTools.delete(key)
+    return
+  }
   const more = event.target.closest('.tmore')
   if (more) {
     more.remove()
@@ -6997,7 +7087,7 @@ $('chipUndo').onclick = () => {
   // 并行写镜头的一批:写手各一轮,撤销时整批一起撤
   const rounds = undo.rounds ?? []
   const what = rounds.length > 1 ? `这一批并行写镜头(${rounds.length} 个写手各一轮)` : `第 ${undo.round} 轮 ${undo.label ? `「${esc(undo.label)}」` : '上一轮'}`
-  $('undoAsk').innerHTML = `${ic('i-undo')}<span>撤销${what}?改过的文件回到开工前的样子;你在这期间手改过的文件会留着。</span><button class="btn btn-dark" id="undoYes">确认撤销</button><button class="foot-btn" id="undoNo">取消</button>`
+  $('undoAsk').innerHTML = `${ic('i-undo')}<span>撤销${what}?改过的文件回到这一轮开始前的样子;你在这期间手改过的文件会留着。</span><button class="btn btn-dark" id="undoYes">确认撤销</button><button class="foot-btn" id="undoNo">取消</button>`
   $('undoAsk').hidden = false
   $('undoYes').onclick = async () => {
     closeUndoAsk()

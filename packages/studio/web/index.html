@@ -87,8 +87,8 @@
     <button class="tbtn" id="filmMenu" title="这部片子的更多操作:改片名 / 删除" aria-label="这部片子的更多操作" hidden><svg class="ic"><use href="#i-more"/></svg></button>
     <div class="viewseg" id="viewSeg" hidden role="tablist" aria-label="画面视图">
       <button id="viewScript" role="tab" title="改文案/分镜表:逐拍编辑、划词批注或快改">文案</button>
-      <button id="viewPreview" role="tab" title="按剪辑单实时画出来看,不含转场细节;声音近似同步。以成片为准。">实时预览</button>
       <button id="viewFilm" role="tab">成片</button>
+      <button id="viewPreview" role="tab" title="按剪辑单实时画出来看,不含转场细节;声音近似同步。以成片为准。">实时预览</button>
       <button id="viewOverview" role="tab" title="这一部的方案、镜头表与规划参考">概览</button>
     </div>
     <span id="draftPill"></span>
@@ -162,14 +162,14 @@
       <div class="chat-title"><b>协作助手</b><small id="chatSub">你的导演搭子</small></div>
       <span class="live" id="live" hidden><i></i><span></span></span>
     </div>
+    <div class="chips" id="chatActs" hidden>
+      <button class="ghost-act" id="chipUndo"><svg class="ic"><use href="#i-undo"/></svg>撤销上一轮</button>
+      <button class="ghost-act" id="rerender" title="按镜头重渲成片:没改到的镜头直接复用"><svg class="ic"><use href="#i-refresh"/></svg><span>重新渲染</span></button>
+    </div>
     <div class="msgs" id="msgs"></div>
     <div class="composer-wrap">
       <div class="refrow" id="refRow"></div>
       <div class="undo-ask" id="undoAsk" hidden></div>
-      <div class="chips" id="chatActs" hidden>
-        <button class="ghost-act" id="chipUndo"><svg class="ic"><use href="#i-undo"/></svg>撤销上一轮</button>
-        <button class="ghost-act" id="rerender" title="按镜头重渲成片:没改到的镜头直接复用"><svg class="ic"><use href="#i-refresh"/></svg><span>重新渲染</span></button>
-      </div>
       <div class="composer" id="composer">
         <textarea id="draft" rows="1" placeholder="说说你想怎么改…" title="Enter 发送,Shift + Enter 换行" onkeydown="if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();send()}"></textarea>
         <div class="composer-bar">
@@ -203,8 +203,8 @@
             </label>
           </div>
           <div class="composer-actions">
-            <button class="send" id="send" title="发送(Enter)" aria-label="发送"><svg class="ic"><use href="#i-up"/></svg></button>
-            <button class="send stop" id="stop" title="停下这一轮:做完的改动留在片子里,撤销这一轮可以收回去" aria-label="停下这一轮" hidden><svg class="ic"><use href="#i-stop"/></svg></button>
+            <button class="send" id="send" title="发送(Enter)" aria-label="发送"><span>发送</span><svg class="ic"><use href="#i-up"/></svg></button>
+            <button class="send stop" id="stop" title="停下这一轮:做完的改动留在片子里,撤销这一轮可以收回去" aria-label="停下这一轮" hidden><span>停下</span><svg class="ic"><use href="#i-stop"/></svg></button>
           </div>
         </div>
       </div>
@@ -215,31 +215,35 @@
   <section class="homepage" id="home" hidden>
     <div class="home-wrap">
       <div class="hero">
-        <h1 id="homeTitle">今天想做一支什么片子?</h1>
-        <p id="homeSub">说一句就行:主题、给谁看、多长时间。agent 会开好片子带你进去。</p>
-        <div class="ask-tabs" id="homeTabs" role="tablist">
-          <button class="on" data-ask="film" role="tab">做一支片子</button>
-          <button data-ask="project" role="tab">建一个项目</button>
-        </div>
-        <div class="ask-box">
-          <div class="ask-files" id="homeFiles" hidden></div>
-          <textarea id="homeAsk" rows="2" placeholder="说说你要的片子…" aria-label="想做什么"></textarea>
-          <div class="ask-bar">
-            <div class="ask-tools">
-              <button class="tool-btn" id="homeRefBtn" type="button" title="附上图片、视频或音频(一次最多 10 个,每个不超过 80MB)" aria-label="附上附件">
-                <svg class="ic ic-sm"><use href="#i-plus"/></svg>
-              </button>
-              <input id="homeRefInput" type="file" accept=".png,.jpg,.jpeg,.webp,.gif,.mp4,.webm,.mov,.mp3,.wav,.ogg" multiple hidden />
-              <button class="tool-btn" id="homeModelBtn" type="button" title="切换模型" aria-haspopup="listbox" aria-expanded="false" hidden>
-                <svg class="ic ic-sm"><use href="#i-cpu"/></svg><span class="model-name" id="homeModelName">模型</span><svg class="ic ic-xs"><use href="#i-down"/></svg>
-              </button>
-              <label class="tool-toggle" title="托管:提问自动回「按你的判断来」,候选方案自动挑推荐的那一版,门禁自动批准。每轮可切;自动批准会记进决策日志,随时可以撤销这一轮。">
-                <input type="checkbox" id="homeAutopilot" />
-                <span class="switch" aria-hidden="true"></span>
-                <span>托管</span>
-              </label>
+        <header class="home-lead">
+          <h1 id="homeTitle">今天想做一支什么片子?</h1>
+          <p id="homeSub">说一句就行:主题、给谁看、多长时间。agent 会开好片子带你进去。</p>
+        </header>
+        <div class="ask">
+          <div class="ask-tabs" id="homeTabs" role="tablist">
+            <button class="on" data-ask="film" role="tab">做一支片子</button>
+            <button data-ask="project" role="tab">建一个项目</button>
+          </div>
+          <div class="ask-box">
+            <div class="ask-files" id="homeFiles" hidden></div>
+            <textarea id="homeAsk" rows="3" placeholder="说说你要的片子…" aria-label="想做什么"></textarea>
+            <div class="ask-bar">
+              <div class="ask-tools">
+                <button class="tool-btn" id="homeRefBtn" type="button" title="附上图片、视频或音频(一次最多 10 个,每个不超过 80MB)" aria-label="附上附件">
+                  <svg class="ic ic-sm"><use href="#i-plus"/></svg><span>附件</span>
+                </button>
+                <input id="homeRefInput" type="file" accept=".png,.jpg,.jpeg,.webp,.gif,.mp4,.webm,.mov,.mp3,.wav,.ogg" multiple hidden />
+                <button class="tool-btn" id="homeModelBtn" type="button" title="切换模型" aria-haspopup="listbox" aria-expanded="false" hidden>
+                  <svg class="ic ic-sm"><use href="#i-cpu"/></svg><span class="model-name" id="homeModelName">模型</span><svg class="ic ic-xs"><use href="#i-down"/></svg>
+                </button>
+                <label class="tool-toggle" title="托管:提问自动回「按你的判断来」,候选方案自动挑推荐的那一版,门禁自动批准。每轮可切;自动批准会记进决策日志,随时可以撤销这一轮。">
+                  <input type="checkbox" id="homeAutopilot" />
+                  <span class="switch" aria-hidden="true"></span>
+                  <span>托管</span>
+                </label>
+              </div>
+              <button class="ask-go" id="homeSend" title="发送(Enter)" aria-label="发送"><span>发送</span><svg class="ic"><use href="#i-up"/></svg></button>
             </div>
-            <button class="ask-go" id="homeSend" title="发送" aria-label="发送"><svg class="ic"><use href="#i-up"/></svg></button>
           </div>
         </div>
         <div class="hot-block" id="homeHot" hidden>
@@ -261,7 +265,7 @@
               <h2 id="reelTitle"></h2>
               <p id="reelDesc"></p>
               <div class="reel-tags" id="reelTags"></div>
-              <button class="btn btn-accent" id="reelUse" type="button">用这段说明开工</button>
+              <button class="btn btn-accent" id="reelUse" type="button">用这段说明开始</button>
             </div>
           </div>
         </div>
