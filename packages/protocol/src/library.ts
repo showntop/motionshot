@@ -38,6 +38,8 @@ export interface WorkspaceInfo {
   audience?: string
   /** 平台与画幅:横屏、竖屏或两者 */
   platform?: string
+  /** 风格:色调、字体、节奏这类统一要求;工作区里所有片子共同的约束 */
+  style?: string
   /** 封面图文件名,存在工作区根 */
   cover?: string
   createdAt: string

@@ -488,4 +488,73 @@ describe.skipIf(!enabled)('工作台 UI 冒烟', () => {
     expect(await page.textContent('#msgs')).toContain('画面再亮一点')
     expect(pageErrors).toEqual([])
   }, 90_000)
+  it('风格库页:侧栏入口、条目与真实预览、草稿定稿、库级对话与刷新恢复', async () => {
+    root = mkdtempSync(join(tmpdir(), 'motionshot-ui-'))
+    const stylesDir = join(libraryRoot(root), 'styles')
+    mkdirSync(join(stylesDir, 'ink-night'), { recursive: true })
+    writeFileSync(
+      join(stylesDir, 'ink-night/style.json'),
+      JSON.stringify({ id: 'ink-night', title: '墨夜', summary: '近黑底、暖白衬线、极慢推近', version: 1, palette: ['#0b0d12', '#e8e2d4', '#d9a05b'], type: { display: 'Noto Serif SC', body: 'Noto Sans SC' }, motion: '极慢推近', keywords: ['暗色', '衬线'] }),
+    )
+    writeFileSync(join(stylesDir, 'ink-night/guide.md'), '# 墨夜\n近黑底、暖白衬线。\n')
+    // 1x1 透明 PNG:真实图片字节,浏览器能解码出非零尺寸
+    writeFileSync(join(stylesDir, 'ink-night/preview.png'), Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64'))
+    writeFileSync(join(stylesDir, 'ink-night/example.html'), '<!doctype html><script>window.film = { duration: 2, ready: Promise.resolve(), frame() {} };</script>')
+    // 草稿:只有 example.html,还没有 style.json
+    mkdirSync(join(stylesDir, 'wip'), { recursive: true })
+    writeFileSync(join(stylesDir, 'wip/example.html'), '<!doctype html><script>window.film = { duration: 2, ready: Promise.resolve(), frame() {} };</script>')
+
+    studio = await startStudioServer({
+      rootDir: root,
+      port: 0,
+      capabilities: createCapabilities({ env: {}, fetchImpl }),
+      llm: new ScriptedLLM([final('听到你的感觉了:先在右边聊,或者从已有条目开始改。'), final('好,就按这一版定稿。')]),
+    })
+    browser = await chromium.launch({ headless: true, executablePath: executablePath! })
+    const page = await browser.newPage({ viewport: { width: 1280, height: 900 } })
+    const pageErrors: string[] = []
+    page.on('pageerror', (error) => pageErrors.push(error.message))
+
+    const library = page.waitForResponse((response) => response.url().includes('/api/library') && response.ok())
+    await page.goto(studio.url, { waitUntil: 'domcontentloaded' })
+    await library
+    // 左侧栏入口打开风格库页:跨工作区,不靠工作区选择
+    await page.click('#navStyles')
+    await page.waitForSelector('#stylePage:not([hidden]) .stp-item', { timeout: 20_000 })
+    expect(await page.getAttribute('#navStyles', 'class')).toContain('on')
+    expect(await page.textContent('#wsTitle')).toContain('风格库')
+    expect(await page.textContent('#stylePage .stp-list')).toContain('墨夜')
+    expect(await page.locator('#stylePage .stp-list .stp-item').count()).toBe(2)
+    // 默认落在草稿上并露出「定稿」;点已定稿条目看到版本、字体与真实预览图
+    expect(await page.textContent('#stylePage .stp-info')).toContain('草稿')
+    await page.click('#stylePage [data-style-pick="ink-night"]')
+    await page.waitForSelector('#stylePage .stp-info:has-text("第 1 版")')
+    expect(await page.textContent('#stylePage .stp-info')).toContain('Noto Serif SC')
+    await expect.poll(() => page.locator('#stylePage .stp-preview img').evaluate((img) => {
+      const el = img as unknown as { complete: boolean; naturalWidth: number }
+      return el.complete && el.naturalWidth > 0
+    })).toBe(true)
+    expect(await page.locator('#stylePage [data-style-finalize]').count()).toBe(0)
+
+    // 「从零做一套」把输入框填成开头;在风格库发一句,回复留在库级对话里
+    await page.click('#stylePage .stp-head [data-style-start]')
+    expect(await page.inputValue('#draft')).toContain('从零做一套风格')
+    await page.fill('#draft', '我想要暖色、慢推、衬线大字')
+    await page.click('#send')
+    await page.waitForSelector('#msgs .m-agent:has-text("听到你的感觉了")', { timeout: 20_000 })
+
+    // 草稿条目点「定稿」:把「就这套」发给 agent,回复紧接在对话里
+    await page.click('#stylePage [data-style-pick="wip"]')
+    await page.waitForSelector('#stylePage .stp-info [data-style-finalize]')
+    await page.click('#stylePage .stp-info [data-style-finalize]')
+    await page.waitForSelector('#msgs .m-user:has-text("定稿")')
+    await page.waitForSelector('#msgs .m-agent:has-text("就按这一版定稿")', { timeout: 20_000 })
+
+    // 刷新:选择(库级)与对话都从磁盘恢复,还停在风格库页
+    await page.reload({ waitUntil: 'domcontentloaded' })
+    await page.waitForSelector('#stylePage:not([hidden]) .stp-item', { timeout: 20_000 })
+    await page.waitForSelector('#msgs .m-agent:has-text("就按这一版定稿")', { timeout: 10_000 })
+    expect(await page.getAttribute('#navStyles', 'class')).toContain('on')
+    expect(pageErrors).toEqual([])
+  }, 60_000)
 })

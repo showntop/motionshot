@@ -7,6 +7,7 @@ import { checkTools } from './checks.js'
 import { creditTools } from './credits.js'
 import { engineTools } from './engine.js'
 import { shotTools } from './shots.js'
+import { styleScopeTools, styleTools } from './styles.js'
 import { filmTools } from './film.js'
 import { fontTools } from './fonts.js'
 import { libTools } from './libs.js'
@@ -26,7 +27,7 @@ import { fail, invalidArgs, validateArgs, type ToolContext, type ToolDefinition,
 
 export * from './shared.js'
 export * from './beats.js'
-export { workspaceScopeTools }
+export { workspaceScopeTools, styleScopeTools }
 
 const TOOLS: ToolDefinition[] = [...workspaceTools, ...referenceTools, ...videoTools, ...researchTools, ...memoryTools, ...recallTools, ...materialTools, ...assetTools, ...filmTools, ...mixTools, ...checkTools, ...scriptTools, ...beatTools, ...engineTools, ...shotTools, ...creditTools, ...subtitleTools, ...libTools, ...fontTools, ...partTools, ...voiceTools, createFilmTool, updateFilmTool]
 

@@ -5,6 +5,9 @@ import { join, resolve } from 'node:path'
 /** 整个库就在 <库根>/.motionshot/ 之下:工作区、片子与库文件(db/)都在里面 */
 export const LIBRARY_DIR = '.motionshot'
 
+/** 库级风格库目录:与工作区同级,在 <库根>/.motionshot/ 之下 */
+export const STYLES_DIR = 'styles'
+
 /**
  * 每个对象(工作区、片子)自己的状态目录,内容与状态在同一个文件夹里用它隔开。
  * 必须是点前缀:分段缓存键、全片缓存键与源文件清单都按「. 开头」跳过目录,

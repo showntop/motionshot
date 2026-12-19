@@ -259,6 +259,75 @@ describe('工作台:两级库', () => {
     expect((await fetch(`${base}/api/workspaces/nope/cover`)).status).toBe(404)
   })
 
+  it('工作区风格:能存能读能清;给了但类型不对的字段既不写也不留锁', async () => {
+    await post('/api/workspaces', { film: true, title: 'brand', style: '深色底、衬线大字' })
+    expect(await get('/api/workspaces/brand')).toMatchObject({ style: '深色底、衬线大字' })
+    const patch = (body: unknown): Promise<Response> => fetch(`${base}/api/workspaces/brand`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+    const patched = (await (await patch({ style: '暖色、慢推' })).json()) as { workspace: Record<string, unknown> }
+    expect(patched.workspace).toMatchObject({ style: '暖色、慢推' })
+    // 类型不对的字段:值不写,锁也不加——锁只跟着真的落进 workspace.json 的值
+    await patch({ style: 123 })
+    const saved = JSON.parse(readFileSync(join(root, 'brand/.state/workspace.json'), 'utf8')) as { style?: string; human_locks?: string[] }
+    expect(saved.style).toBe('暖色、慢推')
+    expect(saved.human_locks).toEqual(['style'])
+    // 给了空串就是清掉
+    const cleared = (await (await patch({ style: '' })).json()) as { workspace: Record<string, unknown> }
+    expect(cleared.workspace.style).toBeNull()
+  })
+
+  it('风格库:条目列表、真实预览与文件路由、指南面板注册、风格画面;库级对话能用风格库层工具', async () => {
+    const stylesDir = join(root, 'styles/ink-night')
+    mkdirSync(stylesDir, { recursive: true })
+    writeFileSync(join(stylesDir, 'style.json'), JSON.stringify({ id: 'ink-night', title: '墨夜', summary: '近黑底、暖白衬线', version: 1, palette: ['#0b0d12', '#e8e2d4'], type: { display: 'Noto Serif SC', body: 'Noto Sans SC' }, motion: '极慢推近', keywords: ['暗色', '衬线'] }))
+    writeFileSync(join(stylesDir, 'guide.md'), '# 墨夜\n近黑底、暖白衬线。')
+    writeFileSync(join(stylesDir, 'preview.png'), 'png')
+    writeFileSync(join(stylesDir, 'example.html'), PAGE)
+
+    const state = await get('/api/styles')
+    expect(state.entries).toEqual([expect.objectContaining({ id: 'ink-night', title: '墨夜', summary: '近黑底、暖白衬线', version: 1, draft: false, archived: false })])
+    expect(state.entries[0].previewUrl).toContain('/api/styles/ink-night/preview')
+    const image = await fetch(`${base}/api/styles/ink-night/preview`)
+    expect(await image.text()).toBe('png')
+    expect(await fetch(`${base}/api/styles/file?path=ink-night/guide.md`).then((res) => res.text())).toContain('# 墨夜')
+    // 越界路径取不到
+    expect((await fetch(`${base}/api/styles/file?path=${encodeURIComponent('../brand/.state/workspace.json')}`)).status).toBe(404)
+    // 指南面板补上库级条目;风格确认页的图直接用它自己的 preview.png
+    const refs = await get('/api/references')
+    expect(refs.references).toEqual(expect.arrayContaining([expect.objectContaining({ id: 'guide:style-ink-night', kind: 'style', source: 'style-lib' }), expect.objectContaining({ id: 'example:style-ink-night', kind: 'example-src', source: 'style-lib' })]))
+    expect(await fetch(`${base}/api/style-frame/${encodeURIComponent('guide:style-ink-night')}`).then((res) => res.text())).toBe('png')
+    // 工作区列表里不会多出一个叫 styles 的工作区
+    expect((await get('/api/library')).workspaces.some((workspace: { name: string }) => workspace.name === 'styles')).toBe(false)
+
+    // 库级对话:脚本模型调用 list_styles,回执成功;对话落在 styles/.state/ 下
+    const llm = new ScriptedLLM([
+      { role: 'assistant', content: null, tool_calls: [toolCall('t1', 'list_styles', {})] },
+      { role: 'assistant', content: '看到了一套墨夜。' },
+    ])
+    const talking = await open({ llm })
+    try {
+      const at = `http://127.0.0.1:${talking.url.split(':').pop()}`
+      const res = await fetch(`${at}/api/styles/agent`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ message: '看看风格库' }) })
+      expect(res.headers.get('content-type')).toContain('text/event-stream')
+      const events = (await res.text()).split('\n').filter((line) => line.startsWith('data: ')).map((line) => JSON.parse(line.slice(6)) as Record<string, any>)
+      const tool = events.find((event) => event.type === 'tool')
+      expect(tool).toMatchObject({ name: 'list_styles', ok: true })
+      expect(tool?.note).toContain('ink-night')
+      // 系统提示是风格库层的,工具清单也只用风格库层的
+      const request = llm.requests[0]!
+      expect(request.messages[0]!.role).toBe('system')
+      expect(String(request.messages[0]!.content)).toContain('风格库')
+      expect((request as unknown as { tools?: Array<{ function: { name: string } }> }).tools?.map((item) => item.function.name).sort()).toEqual([
+        'ask_user', 'list_references', 'list_styles', 'log_decision', 'read_reference', 'read_style', 'render_style_preview', 'save_style', 'write_style_file',
+      ])
+      expect(existsSync(join(root, 'styles/.state'))).toBe(true)
+      const after = (await (await fetch(`${at}/api/styles`)).json()) as { conversation: Array<{ kind: string; text?: string }> }
+      expect(after.conversation.map((item) => item.kind)).toEqual(['user', 'agent', 'agent'])
+      expect(after.conversation[2]!.text).toContain('看到了一套墨夜')
+    } finally {
+      await talking.close()
+    }
+  })
+
   it('长片的制作段落只在内部:状态里不暴露,也没有确认接口;没有模型不能按段推进', async () => {
     await post('/api/workspaces', { title: 'brand', film: true })
     await get('/api/workspaces/brand/films/main')

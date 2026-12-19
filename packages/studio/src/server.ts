@@ -7,16 +7,16 @@ import { spawn } from 'node:child_process'
 import { copyFileSync, createReadStream, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { dirname, extname, join, resolve } from 'node:path'
-import { Agent, FilmWorkspace, MAX_ATTACHMENTS, NOTES_FILE, REASONING_EFFORTS, SCRIPT_STATE_FILE, approvalDecisionOf, audioSources, beatsOnTimeline, fillOpenClips, llmFromEnv, llmProviders, lookDecisionOf, lookStatus, materialsReport, modeOf, normalizeReasoningEffort, providerBaseUrl, readAgentBefore, readPending, readScriptDoc, readScriptLocks, readScriptNotes, readViews, resolveLLMProvider, roundLabel, runParts, runShots, scriptStatus, shardFile, shotLlmFromEnv, storeAttachments, usageLabel, voicesByBeat, workspaceScopeTools, workspaceSystemPrompt, type AgentEvent, type AgentOutcome, type ConversationItem, type LLM, type Pause, type RoundUsage, type ScriptNote, type StoredAttachment } from '@motionshot/agent'
+import { Agent, FilmWorkspace, MAX_ATTACHMENTS, NOTES_FILE, REASONING_EFFORTS, SCRIPT_STATE_FILE, approvalDecisionOf, audioSources, beatsOnTimeline, fillOpenClips, llmFromEnv, llmProviders, lookDecisionOf, lookStatus, materialsReport, modeOf, normalizeReasoningEffort, providerBaseUrl, readAgentBefore, readPending, readScriptDoc, readScriptLocks, readScriptNotes, readViews, resolveLLMProvider, roundLabel, runParts, runShots, scriptStatus, shardFile, shotLlmFromEnv, storeAttachments, styleScopeTools, styleSystemPrompt, usageLabel, voicesByBeat, workspaceScopeTools, workspaceSystemPrompt, type AgentEvent, type AgentOutcome, type ConversationItem, type LLM, type Pause, type RoundUsage, type ScriptNote, type StoredAttachment } from '@motionshot/agent'
 import { capabilitySummary, createCapabilities, selectTts, type Capabilities } from '@motionshot/capabilities'
-import { lemoPackInfo, lemoStyleFrame, listReferences, type ReferenceOptions } from '@motionshot/guides'
+import { lemoPackInfo, listReferences, styleFrame, styleLibEntries, styleLibInfo, styleLibRefs, type ReferenceOptions } from '@motionshot/guides'
 import { filmKey, pruneSegmentCache, renderFilmSmart, renderStills } from '@motionshot/render'
 import { SETTING_GROUPS, SETTING_KEYS, SettingsError, formatEnvValue, settingsView, updateEnv, validateSettings } from './settings.js'
 import { createHotFeed, listShowcase } from './inspiration.js'
 import { filmRecord, humanDecisions, libraryService, openLibraryDatabase, workspaceRecord, type FilmRow, type FilmStatus, type HumanDecisions, type WorkspaceRow } from '@motionshot/store'
 import { ffmpegPath, grabFrame, probe, review } from '@motionshot/review'
 import {
-  BEAT_FIELDS, BEAT_ID, BRIEF_MAX, FILM_FILE, PLAN_NOTE_LOCK, STATE_DIR, autoBeatId, beatHash, cleanFilmTitle, clipLength, filmDuration, findFilm, isCapabilityQuestion, isChitchat, isPureDirective, libraryRoot, listCases, listWorkspaces, normalizePlan, parseFilm, planRowLock, prunePlanLocks, readCase, readFilmMeta, readPlan, readProject, readWorkspaceInfo, renderScriptDoc, serializeFilm, slug, uniqueName, validName, writeFilmMeta, writePlan, writeWorkspaceInfo,
+  BEAT_FIELDS, BEAT_ID, BRIEF_MAX, FILM_FILE, PLAN_NOTE_LOCK, STATE_DIR, STYLES_DIR, autoBeatId, beatHash, cleanFilmTitle, clipLength, filmDuration, findFilm, isCapabilityQuestion, isChitchat, isPureDirective, libraryRoot, listCases, listWorkspaces, normalizePlan, parseFilm, planRowLock, prunePlanLocks, readCase, readFilmMeta, readPlan, readProject, readWorkspaceInfo, renderScriptDoc, serializeFilm, slug, uniqueName, validName, writeFilmMeta, writePlan, writeWorkspaceInfo,
   type Beat, type BeatField, type Clip, type FilmDoc, type FilmMode, type Override, type PlanShot, type WorkspaceEntry, type WorkspaceInfo, type WorkspacePlan,
 } from '@motionshot/protocol'
 
@@ -122,10 +122,10 @@ function json(res: ServerResponse, status: number, body: unknown): void {
 }
 
 /** 请求体里的工作区层字段:只取有内容的,空的不写进 workspace.json */
-type WorkspaceFields = Partial<Pick<WorkspaceInfo, 'description' | 'background' | 'intent' | 'audience' | 'platform' | 'goals'>>
+type WorkspaceFields = Partial<Pick<WorkspaceInfo, 'description' | 'background' | 'intent' | 'audience' | 'platform' | 'style' | 'goals'>>
 function workspaceFields(body: Record<string, unknown>): WorkspaceFields {
   const fields: WorkspaceFields = {}
-  for (const key of ['description', 'background', 'intent', 'audience', 'platform'] as const) {
+  for (const key of ['description', 'background', 'intent', 'audience', 'platform', 'style'] as const) {
     const value = typeof body[key] === 'string' ? (body[key] as string).trim() : ''
     if (value) fields[key] = value
   }
@@ -820,6 +820,11 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
   // 库:结构升级失败就拒绝启动,不带着半新半旧的结构跑
   const database = openLibraryDatabase(root)
   const library = libraryService(root, database.driver)
+  // 库级风格库:与工作区同级,<库根>/.motionshot/styles/;它不是工作区(listWorkspaces 会按没有 workspace.json 过滤掉)
+  const stylesDir = join(root, STYLES_DIR)
+  mkdirSync(stylesDir, { recursive: true })
+  /** 参考从哪来:统一带上案例目录、库级风格库目录与调用方给的覆盖项 */
+  const refOptions = (extra: ReferenceOptions = {}): ReferenceOptions => ({ casesDir, stylesDir, ...(options.references ?? {}), ...extra })
   // 磁盘上已有的工作区与片子先补上行:用户自己拷进来的文件夹、agent 开的片子
   library.sync()
   /** 片子在库里的那一行;库里没有就先把磁盘上有的补上(agent 刚开的片子、用户拷进来的文件夹) */
@@ -920,7 +925,7 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
               capabilities,
               workspace,
               human,
-              references: { casesDir, ...(options.references ?? {}) },
+              references: refOptions(),
               ...(options.maxSteps ? { maxSteps: options.maxSteps } : {}),
               onEvent: (event) => session.emit?.(decorate(ws, film, workspace)(event)),
             })
@@ -928,6 +933,86 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
       agent: null,
       workspace,
       human,
+      busy: false,
+      directing: false,
+      directNote: null,
+      roundBefore: 0,
+      events: [],
+      seq: 0,
+      viewers: new Set(),
+      emit: null,
+      stale: false,
+      autopilot: kept?.autopilot ?? false,
+      usage: kept?.usage ?? null,
+    }
+    sessions.set(key, session)
+    evictSessions()
+    return session
+  }
+
+  /** 风格库在库里的记录:用一个隐藏的工作区行(叫 styles)装对话与决策日志,不在磁盘建工作区 */
+  const stylesRecord = (): ReturnType<typeof workspaceRecord> => {
+    const row = library.findWorkspace('styles') ?? library.library.createWorkspace({ slug: 'styles' })
+    return workspaceRecord(database.driver, row.id)
+  }
+
+  /** 风格库层的事件:工具图片换成风格库文件地址 */
+  const decorateStyle = (workspace: FilmWorkspace) => (event: AgentEvent | StudioEvent): AgentEvent | StudioEvent =>
+    event.type === 'tool' ? { ...event, images: event.images.flatMap((path) => styleImageUrl(workspace, path) ?? []) } : event
+
+  /** 风格库文件的地址:路径落在风格库内直接给地址,落在外面(临时文件)先拷进 .state/stills */
+  const styleImageUrl = (workspace: FilmWorkspace, path: string): string | null => {
+    if (!existsSync(path)) return null
+    let ref = workspace.rel(path)
+    if (ref.startsWith('..')) {
+      ref = `${STILLS}/tool-${shortHash(path)}${extname(path) || '.png'}`
+      mkdirSync(dirname(workspace.path(ref)), { recursive: true })
+      copyFileSync(path, workspace.path(ref))
+    }
+    return `/api/styles/file?path=${encodeURIComponent(ref)}`
+  }
+
+  /**
+   * 风格库层的会话:单例,不属于任何工作区;对话与决策日志落在 <库根>/.motionshot/styles/.state/。
+   * 只给风格库层的工具:看已有条目、写条目里的页面、真实渲预览、定稿、查参考。
+   */
+  const styleSessionOf = (): Session => {
+    const key = 'styles'
+    const existing = sessions.get(key)
+    if (existing) return touch(key, existing)
+    mkdirSync(join(stylesDir, STATE_DIR), { recursive: true })
+    const space = new FilmWorkspace(stylesDir, stylesRecord())
+    const kept = sticky.get(key)
+    const session: Session = {
+      key,
+      workspaceSlug: 'styles',
+      filmSlug: null,
+      makeAgent: () =>
+        llm
+          ? new Agent({
+              llm,
+              capabilities,
+              workspace: space,
+              references: refOptions(),
+              ...(options.maxSteps ? { maxSteps: options.maxSteps } : {}),
+              scope: 'styles',
+              tools: styleScopeTools,
+              system: () => {
+                const pack = lemoPackInfo(refOptions())
+                return (
+                  styleSystemPrompt({
+                    references: listReferences(refOptions({ filmDir: stylesDir }), '').map(({ id, kind, title, description, source }) => ({ id, kind, title, description, source })),
+                    externalStyles: pack ? { count: pack.styles, indexId: pack.indexId } : null,
+                    libraryStyles: styleLibInfo(refOptions()),
+                  }) + `\n\n可用能力:${JSON.stringify(capabilitySummary(capabilities))}`
+                )
+              },
+              onEvent: (event) => session.emit?.(decorateStyle(space)(event)),
+            })
+          : null,
+      agent: null,
+      workspace: space,
+      human: null,
       busy: false,
       directing: false,
       directNote: null,
@@ -969,16 +1054,17 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
               llm,
               capabilities,
               workspace: space,
-              references: { casesDir, ...(options.references ?? {}) },
+              references: refOptions(),
               ...(options.maxSteps ? { maxSteps: options.maxSteps } : {}),
               scope: 'workspace',
               tools: workspaceScopeTools,
               system: () => {
-                const pack = lemoPackInfo({ casesDir, ...(options.references ?? {}) })
+                const pack = lemoPackInfo(refOptions())
                 return (
                   workspaceSystemPrompt({
-                    references: listReferences({ casesDir, ...(options.references ?? {}), filmDir: entry.dir }, '').map(({ id, kind, title, description, source }) => ({ id, kind, title, description, source })),
+                    references: listReferences(refOptions({ filmDir: entry.dir }), '').map(({ id, kind, title, description, source }) => ({ id, kind, title, description, source })),
                     externalStyles: pack ? { count: pack.styles, indexId: pack.indexId } : null,
+                    libraryStyles: styleLibInfo(refOptions()),
                   }) + `\n\n可用能力:${JSON.stringify(capabilitySummary(capabilities))}`
                 )
               },
@@ -1019,6 +1105,7 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
       goals: info?.goals ?? [],
       audience: info?.audience ?? null,
       platform: info?.platform ?? null,
+      style: info?.style ?? null,
       cover: info?.cover ?? null,
       coverUrl: info?.cover ? `/api/workspaces/${name}/cover` : null,
       /** 工作区层的整体规划:打算做哪些片子、每部表达什么。只是参考,不与片子绑定。humanLocks 跟着带出来:哪些是用户手改的 */
@@ -1088,7 +1175,7 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
 
   /** 一轮收尾:片子与工作区现在的摘要写回库里 */
   const reindex = (session: Session): void => {
-    indexWorkspace(session.workspaceSlug)
+    if (session.workspaceSlug !== 'styles') indexWorkspace(session.workspaceSlug)
     const row = session.filmSlug ? filmRowOf(session.workspaceSlug, session.filmSlug) : null
     if (row) indexFilm(row, session.workspace)
   }
@@ -1326,12 +1413,59 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
     }
   }
 
+  /** 风格库条目的展示视图:列表、预览与对话页都读它 */
+  const styleEntriesView = (): Array<Record<string, unknown>> =>
+    styleLibEntries(stylesDir).map((entry) => ({
+      id: entry.id,
+      title: entry.title,
+      summary: entry.summary,
+      version: entry.version,
+      palette: entry.palette,
+      type: entry.type,
+      motion: entry.motion,
+      keywords: entry.keywords,
+      archived: entry.archived,
+      draft: entry.draft,
+      previewUrl: entry.preview ? `/api/styles/${entry.id}/preview?v=${Math.round(entry.updatedAt)}` : null,
+      updatedAt: entry.updatedAt,
+      style: entry.meta,
+    }))
+
+  /** 风格库层的状态:条目、对话与等待中的问题 */
+  const styleStateOf = (): Record<string, unknown> => {
+    const session = styleSessionOf()
+    const agent = session.agent
+    const rounds = aliveRounds(session.workspace)
+    const items = conversationItemsOf(session.workspace.home, rounds)
+    const shown = session.busy ? items.filter((item) => item.round <= session.roundBefore) : items
+    const pending = agent?.pending?.pause ?? pendingOf(session.workspace.home, rounds)
+    const usages = usageByRound(session.workspace)
+    return {
+      entries: styleEntriesView(),
+      busy: session.busy,
+      llm: Boolean(llm),
+      conversation: chatOfItems('styles', '', session.workspace, shown, usages, (path) => styleImageUrl(session.workspace, path)),
+      pending,
+      autopilot: session.autopilot,
+      usage: session.usage,
+      roundUsage: usageRounds(usages),
+      seq: session.seq,
+    }
+  }
+
   /**
    * 分片里给人看的那一半 → 聊天气泡:用户气泡、agent 的文字,工具行挂在最近一条 agent 气泡下。
    * 工具行的参数与结果在落盘时已经裁剪过,这里只负责把图片路径换成可访问的地址。
    * 每轮的用量接在这一轮最后一条气泡上:它属于这一轮,不该占顶栏。
    */
-  const chatOfItems = (ws: string, film: string, workspace: FilmWorkspace, items: ConversationItem[], usages: Map<number, RoundUsage>): ChatItem[] => {
+  const chatOfItems = (
+    ws: string,
+    film: string,
+    workspace: FilmWorkspace,
+    items: ConversationItem[],
+    usages: Map<number, RoundUsage>,
+    imageOf?: (path: string) => string | null,
+  ): ChatItem[] => {
     const out: ChatItem[] = []
     /** 这一轮在 out 里从哪一条开始:只有这一轮真留下了气泡,才把用量接上去 */
     let roundStart = 0
@@ -1352,7 +1486,7 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
           args: item.args,
           ok: item.ok,
           note,
-          images: item.images.map((path) => imageUrl(ws, film, workspace, workspace.path(path))).filter((url): url is string => url !== null),
+          images: item.images.map((path) => (imageOf ? imageOf(workspace.path(path)) : imageUrl(ws, film, workspace, workspace.path(path)))).filter((url): url is string => url !== null),
         }
         const last = out.at(-1)
         if (last && last.kind === 'agent') last.tools!.push(tool)
@@ -1627,15 +1761,59 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
         return json(res, 200, { files: existsSync(dir) ? readdirSync(dir).filter((name) => statSync(join(dir, name)).isFile()).sort() : [] })
       }
       if (path === '/api/references' && req.method === 'GET') {
-        return json(res, 200, { references: listReferences({ casesDir, ...(options.references ?? {}) }, '').map(({ id, kind, title, description, source }) => ({ id, kind, title, description, source })) })
+        // 库级风格库条目默认隐藏(数量会多),指南面板单独把它们列出来
+        const all = [...listReferences(refOptions(), ''), ...styleLibRefs(refOptions())]
+        return json(res, 200, { references: all.map(({ id, kind, title, description, source }) => ({ id, kind, title, description, source })) })
       }
-      // 外部风格包自带的成片画面:给风格参考 id 换图,切换风格时直接看图挑。
-      // 只认包内 styles/<slug>/ 里真实存在的帧;模型编的 id 与越界路径都取不到
-      const styleFrame = /^\/api\/style-frame\/(.+)$/.exec(path)
-      if (styleFrame && req.method === 'GET') {
-        const found = lemoStyleFrame(decodeURIComponent(styleFrame[1]!), options.references ?? {})
+      // 风格参考的真实画面:风格库条目用 preview.png,外部风格包用成片里的帧;模型编的 id 与越界路径都取不到
+      const styleFramePath = /^\/api\/style-frame\/(.+)$/.exec(path)
+      if (styleFramePath && req.method === 'GET') {
+        const found = styleFrame(decodeURIComponent(styleFramePath[1]!), refOptions())
         if (!found) return json(res, 404, { error: '没有这张风格示意' })
         return serveFile(found.path, req, res)
+      }
+      // 风格库:条目预览图与条目里的文件(预览渲染产物、范例页等)
+      const stylePreview = /^\/api\/styles\/([a-z0-9][a-z0-9-]*)\/preview$/.exec(path)
+      if (stylePreview && req.method === 'GET') {
+        const file = join(stylesDir, stylePreview[1]!, 'preview.png')
+        if (!existsSync(file)) return json(res, 404, { error: '这套风格还没有预览图' })
+        return serveFile(file, req, res)
+      }
+      if (path === '/api/styles/file' && req.method === 'GET') {
+        const rel = url.searchParams.get('path') ?? ''
+        const target = resolve(stylesDir, rel)
+        if (!target.startsWith(resolve(stylesDir) + '/') || !existsSync(target) || !statSync(target).isFile()) return json(res, 404, { error: '没有这个文件' })
+        return serveFile(target, req, res)
+      }
+      // 风格库层的对话:单例会话,和片子的对话一样有状态、事件流与叫停
+      const stylesApi = /^\/api\/styles(?:\/(agent|answer|events|stop))?$/.exec(path)
+      if (stylesApi) {
+        const [, action] = stylesApi as unknown as [string, string | undefined]
+        const session = styleSessionOf()
+        if (!action) {
+          if (req.method !== 'GET') return json(res, 405, { error: '不支持的方法' })
+          return json(res, 200, styleStateOf())
+        }
+        if (action === 'events') {
+          if (req.method !== 'GET') return json(res, 405, { error: '不支持的方法' })
+          const asked = req.headers['last-event-id'] ?? url.searchParams.get('after')
+          const after = asked === undefined ? Number.NaN : Number(asked)
+          return subscribe(res, session, Number.isFinite(after) ? after : null, false)
+        }
+        if (req.method !== 'POST') return json(res, 405, { error: '不支持的方法' })
+        const body = await readBody(req, maxBody)
+        if (action === 'stop') {
+          if (!session.busy || !session.agent) return json(res, 409, { error: '现在没有在进行的一轮' })
+          session.agent.abort()
+          return json(res, 200, { ok: true })
+        }
+        const message = String(body.message ?? body.text ?? '').trim()
+        if (!message) return json(res, 400, { error: '内容不能为空' })
+        startRound(session, res, body.stream !== false, message, (active) => {
+          const agent = active.agent!
+          return agent.pending ? agent.answer(message, typeof body.choice === 'string' ? body.choice : undefined) : agent.send(message)
+        }, typeof body.autopilot === 'boolean' ? body.autopilot : undefined)
+        return
       }
       if (path === '/api/library' && req.method === 'GET') return json(res, 200, libraryView())
       // 案例:可以照着开工的灵感。fork 把案例的片子带进一个新的工作区
@@ -1847,24 +2025,26 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
         const body = await readBody(req, maxBody)
         const info = readWorkspaceInfo(entry.dir) ?? { name: entry.name, createdAt: new Date().toISOString() }
         const next: WorkspaceInfo = { ...info, ...workspaceFields(body) }
+        /** 这次真的落进 workspace.json 的字段:只有它们才上锁——给了但类型不对的字段不该留一把没有值的锁 */
+        const applied = new Set<string>()
         // 没提到的字段不动;给了空串的清掉
-        for (const key of ['title', 'description', 'background', 'intent', 'audience', 'platform'] as const) {
+        for (const key of ['title', 'description', 'background', 'intent', 'audience', 'platform', 'style'] as const) {
           if (typeof body[key] !== 'string') continue
           const value = (body[key] as string).trim()
           if (value) next[key] = value
           else delete next[key]
+          applied.add(key)
         }
         if (Array.isArray(body.goals)) {
           const goals = (body.goals as unknown[]).filter((goal): goal is string => typeof goal === 'string' && goal.trim() !== '').map((goal) => goal.trim())
           if (goals.length > 0) next.goals = goals
           else delete next.goals
+          applied.add('goals')
         }
         if (!next.title) next.title = entry.name
         // 手改过的字段上锁:agent 的 update_workspace 不再覆盖它们。锁和值在同一次原子写里落盘
         const locks = new Set(info.humanLocks ?? [])
-        for (const key of ['title', 'description', 'background', 'intent', 'audience', 'platform', 'style', 'goals']) {
-          if (body[key] !== undefined) locks.add(key)
-        }
+        for (const key of applied) locks.add(key)
         next.humanLocks = [...locks]
         writeWorkspaceInfo(entry.dir, next)
         indexWorkspace(entry.name)
@@ -2168,7 +2348,7 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
             ...(session.human ? { human: session.human } : {}),
             llm,
             capabilities,
-            references: { casesDir, ...(options.references ?? {}) },
+            references: refOptions(),
             autoAnswer: body.autoAnswer === true,
             ...(session.autopilot ? { autopilot: true, autoApprove: true, autoAnswer: true } : {}),
           })
@@ -2210,7 +2390,7 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
             // 写手可以换模型:配了 MOTIONSHOT_LLM_SHOT_MODEL 就用它,没配还是导演这个
             llm: shotLlmFromEnv(process.env) ?? llm,
             capabilities,
-            references: { casesDir, workspaceDir: resolve(session.workspace.home, '..'), ...(options.references ?? {}) },
+            references: refOptions({ workspaceDir: resolve(session.workspace.home, '..') }),
             ...(typeof body.workers === 'number' ? { workers: body.workers } : {}),
           })
             .then((result) => {

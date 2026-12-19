@@ -10,7 +10,7 @@ import { SpanLog, type SpanHandle } from './otel.js'
 import { countImageMessages, hydrateImages, pruneImages, visionMessage, IMAGE_CAPTION, LLMTimeoutError, type LLM, type LLMMessage, type LLMProgress, type LLMStreamStats } from './llm.js'
 import { llmFromProviders } from './providers.js'
 import { resetVideoReads } from './materials.js'
-import { lemoPackInfo, listReferences, type ReferenceOptions } from '@motionshot/guides'
+import { lemoPackInfo, listReferences, styleLibInfo, type ReferenceOptions } from '@motionshot/guides'
 import { type CheckpointDecision, type PlanOption, type StyleOption } from '@motionshot/protocol'
 import type { HumanDecisions, LibraryRecord } from '@motionshot/store'
 import { capabilitySummary, createCapabilities, type Capabilities } from '@motionshot/capabilities'
@@ -111,7 +111,7 @@ export interface AgentOptions {
   maxFixRounds?: number
   onEvent?: (event: AgentEvent) => void
   /** 这一轮在讨论哪一层:缺省 'film'(某部片子);'workspace' 是工作区层的对话 */
-  scope?: 'film' | 'workspace'
+  scope?: 'film' | 'workspace' | 'styles'
   /** 只给这些工具;缺省全部 */
   tools?: ToolDefinition[]
   /** 系统提示;缺省按片子层生成 */
@@ -457,9 +457,12 @@ export class Agent {
     }
   }
 
-  /** 参考从哪来:调用方给的优先;案例目录缺省用仓库里的;工作区目录就是这部片子的上一级 */
+  /** 参考从哪来:调用方给的优先;案例目录缺省用仓库里的;工作区目录就是这部片子的上一级;风格库目录由层级推出 */
   private get references(): ReferenceOptions {
-    return { casesDir: DEFAULT_CASES_DIR, workspaceDir: resolve(this.workspace.home, '..'), ...this.options.references }
+    const scope = this.options.scope ?? 'film'
+    const home = resolve(this.workspace.home)
+    const defaultStylesDir = scope === 'styles' ? home : scope === 'workspace' ? resolve(home, '..', 'styles') : resolve(home, '..', '..', 'styles')
+    return { casesDir: DEFAULT_CASES_DIR, workspaceDir: resolve(home, '..'), stylesDir: defaultStylesDir, ...this.options.references }
   }
 
   /**
@@ -475,7 +478,8 @@ export class Agent {
       // 外部风格库装了多少个风格要说出来:它们默认不在常驻清单里,不说模型不会想到去检索
       const pack = lemoPackInfo(this.references)
       const externalStyles = pack ? { count: pack.styles, indexId: pack.indexId } : null
-      this.systemCache = { round: this.round, text: systemPrompt({ references, externalStyles })+`\n\n可用能力:${JSON.stringify(capabilitySummary(this.options.capabilities))}` }
+      const libraryStyles = styleLibInfo(this.references)
+      this.systemCache = { round: this.round, text: systemPrompt({ references, externalStyles, libraryStyles })+`\n\n可用能力:${JSON.stringify(capabilitySummary(this.options.capabilities))}` }
     }
     return this.systemCache.text
   }

@@ -2,7 +2,7 @@
 import { existsSync, readdirSync } from 'node:fs'
 import { basename, dirname, join, posix } from 'node:path'
 import { capabilitySummary } from '@motionshot/capabilities'
-import { lemoStyleFrame } from '@motionshot/guides'
+import { styleFrame } from '@motionshot/guides'
 import { BRIEF_MAX, FILM_META_FILE, PLAN_NOTE_LOCK, PLAN_ROW_PREFIX, addFilm, normalizeFileName, cleanFilmTitle, filmDuration, normalizePlan, planRowLock, prunePlanLocks, readFilmMeta, readPlan, readWorkspaceInfo, slug, uniqueName, validName, writePlan, writeWorkspaceInfo, type FilmDoc, type PlanRow, type WorkspaceInfo, type WorkspacePlan } from '@motionshot/protocol'
 import type { Credit, FilmWorkspace, Stage } from '../film-workspace.js'
 import { lookDecisionOf, lookStatus, modeOf, readScriptDoc, scriptStatus } from '../script.js'
@@ -337,7 +337,7 @@ export const workspaceTools: ToolDefinition[] = [
     name: 'propose_options',
     description:
       '给用户 2–3 个风格或分镜版本让他挑一个:structure 写标题、一句说明、镜头清单、字幕、旁白、配乐;style 写风格名、色板、字体与运动。用户在界面上逐个切换着看,选定之后你才继续做;选中项会记成 treatment 的决定,不用再单独申请 treatment 审批。讲法或风格真有 2–3 种都成立的选择时用;只有一版就直接做。问是非题用 ask_user,请用户批准阶段用 request_approval。' +
-      '风格取自外部风格包时,把 read_reference 读过的那个风格 id 写进 from,色板与字体照那份写:界面上会让用户直接看到那个包的成片画面。自拟的风格留空,界面画一张示意。',
+      '风格取自外部风格包或风格库条目时,把 read_reference 读过的那个风格 id 写进 from(如 guide:lemo-style-ascii-crt 或 guide:style-<id>),色板与字体照那份写:界面上会让用户直接看到那份真实画面。自拟的风格留空,界面画一张示意。',
     parameters: schema(
       {
         question: str('给用户看的一句话:这几个版本分别适合什么、怎么挑'),
@@ -414,7 +414,7 @@ export const workspaceTools: ToolDefinition[] = [
           if (!motion) return fail(`风格「${name}」缺运动说明`)
           const references = lines(style.references)
           const from = line(style.from)
-          const sourced = from ? lemoStyleFrame(from, ctx.references) : null
+          const sourced = from ? styleFrame(from, ctx.references) : null
           if (from && !sourced) unsourced += 1
           styles.push({
             id,
@@ -434,7 +434,7 @@ export const workspaceTools: ToolDefinition[] = [
           {
             waiting: true,
             styles: styles.length,
-            ...(unsourced > 0 ? { note: `${unsourced} 个风格写的来源在风格包里找不到,已当自拟风格处理:界面上画示意,不用包里的图。` } : {}),
+            ...(unsourced > 0 ? { note: `${unsourced} 个风格写的来源在风格包与风格库里找不到,已当自拟风格处理:界面上画示意,不用那份图。` } : {}),
           },
           [],
           { kind: 'options', subject: 'style', stage: 'treatment', question, styles },
@@ -714,7 +714,7 @@ export const workspaceTools: ToolDefinition[] = [
   {
     name: 'update_workspace',
     description:
-      '把工作区层的信息写回 workspace.json:名称、一句话描述、背景、意图、目标、受众、平台。它们是所有片子共同的约束,和用户讨论出来后就写回来,后面的片子直接读。风格按片定,不写在这一层——上一部的风格不该约束下一部。用户在工作台手改过的字段不会覆盖(列在 skipped 里),除非传 force=true。空串不清空:清空是用户的操作。',
+      '把工作区层的信息写回 workspace.json:名称、一句话描述、背景、意图、目标、受众、平台、风格。它们是所有片子共同的约束,和用户讨论出来后就写回来,后面的片子直接读。风格写的是这个工作区统一的调性要求(色调、字体、节奏这类);某一部片子自己的风格仍按片定,不在这一层。用户在工作台手改过的字段不会覆盖(列在 skipped 里),除非传 force=true。空串不清空:清空是用户的操作。',
     parameters: schema({
       title: str('工作区名称(只改显示名,文件夹名不动)'),
       description: str('一句话描述:这是什么工作区'),
@@ -723,6 +723,7 @@ export const workspaceTools: ToolDefinition[] = [
       goals: { type: 'array', items: { type: 'string' }, description: '目标:想达成什么' },
       audience: str('受众:给谁看'),
       platform: str('平台与画幅:横屏、竖屏或两者'),
+      style: str('风格:色调、字体、节奏这类统一要求'),
       force: { type: 'boolean', description: '用户手改过的字段也覆盖;只在用户明确要求时用' },
     }),
     async run(args, ctx) {
@@ -735,7 +736,7 @@ export const workspaceTools: ToolDefinition[] = [
       const next: WorkspaceInfo = { ...info }
       const written: string[] = []
       const skipped: Array<{ field: string; reason: string }> = []
-      for (const field of ['title', 'description', 'background', 'intent', 'audience', 'platform'] as const) {
+      for (const field of ['title', 'description', 'background', 'intent', 'audience', 'platform', 'style'] as const) {
         if (typeof args[field] !== 'string') continue
         const value = (args[field] as string).trim()
         if (!value) continue

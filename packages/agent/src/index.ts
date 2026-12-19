@@ -33,4 +33,4 @@ export {
   type StoredAttachment,
 } from './materials.js'
 export type { PromptContext } from './prompt.js'
-export { systemPrompt, workspaceSystemPrompt, shotWorkerPrompt } from './prompt.js'
+export { systemPrompt, workspaceSystemPrompt, styleSystemPrompt, shotWorkerPrompt } from './prompt.js'

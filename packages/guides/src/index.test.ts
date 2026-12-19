@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { listReferences, lemoStyleFrame, readReference } from './index.js'
+import { lemoStyleFrame, listReferences, readReference, styleFrame, styleLibEntries, styleLibInfo } from './index.js'
 
 let home = ''
 beforeEach(() => {
@@ -134,5 +134,54 @@ describe('参考注册表', () => {
     const refs = listReferences({ home, lemoLib: null, filmDir: film })
     expect(refs.at(-1)).toMatchObject({ id: 'guide:film-my-style', source: 'film', kind: 'method' })
     expect(readReference(refs, 'guide:film-my-style').text).toBe('# mine')
+  })
+})
+
+describe('库级风格库', () => {
+  it('定稿条目以 guide:style-<id> 与 example:style-<id> 注册:默认隐藏,检索得到;草稿与归档不列', () => {
+    const stylesDir = join(home, 'styles')
+    const entry = join(stylesDir, 'ink-night')
+    mkdirSync(entry, { recursive: true })
+    writeFileSync(join(entry, 'style.json'), JSON.stringify({ id: 'ink-night', title: '墨夜', summary: '近黑底、暖白衬线、极慢推近', version: 1, palette: ['#0b0d12', '#e8e2d4'], motion: '极慢推近', keywords: ['暗色', '衬线'] }))
+    writeFileSync(join(entry, 'guide.md'), '# 墨夜\n近黑底。')
+    writeFileSync(join(entry, 'preview.png'), 'png')
+    writeFileSync(join(entry, 'example.html'), '<script>window.film={duration:1,ready:Promise.resolve(),frame(){}}</script>')
+    // 草稿与归档:不是参考
+    mkdirSync(join(stylesDir, 'wip'), { recursive: true })
+    writeFileSync(join(stylesDir, 'wip', 'example.html'), 'wip')
+    mkdirSync(join(stylesDir, 'old'), { recursive: true })
+    writeFileSync(join(stylesDir, 'old', 'style.json'), JSON.stringify({ id: 'old', title: '旧风格', version: 1, archived: { at: '2026-01-01', reason: '过时' } }))
+    writeFileSync(join(stylesDir, 'old', 'guide.md'), 'old')
+
+    const options = { home, lemoLib: null, stylesDir }
+    // 不带检索词不列(数量会多)
+    expect(listReferences(options).some((ref) => ref.source === 'style-lib')).toBe(false)
+    expect(listReferences(options, '墨夜').map((ref) => ref.id)).toEqual(['guide:style-ink-night', 'example:style-ink-night'])
+    expect(listReferences(options, '暗色').filter((ref) => ref.source === 'style-lib').map((ref) => ref.id)).toEqual(['guide:style-ink-night', 'example:style-ink-night'])
+    expect(listReferences(options, 'wip')).toEqual([])
+    expect(listReferences(options, '旧风格')).toEqual([])
+
+    const found = listReferences(options, '墨夜')
+    expect(readReference(found, 'guide:style-ink-night').text).toContain('# 墨夜')
+    expect(readReference(found, 'example:style-ink-night').files).toEqual(expect.arrayContaining(['example.html', 'style.json', 'guide.md']))
+    expect(styleLibInfo(options)).toEqual({ count: 1 })
+    expect(styleLibEntries(stylesDir).map((item) => [item.id, item.draft, item.preview])).toEqual([
+      ['ink-night', false, true],
+      ['old', false, false],
+      ['wip', true, false],
+    ])
+  })
+
+  it('styleFrame 优先给风格库条目的 preview.png;不存在的 id 与越界路径取不到', () => {
+    const stylesDir = join(home, 'styles')
+    mkdirSync(join(stylesDir, 'ink-night'), { recursive: true })
+    writeFileSync(join(stylesDir, 'ink-night', 'preview.png'), 'png')
+    writeFileSync(join(stylesDir, 'ink-night', 'style.json'), JSON.stringify({ title: '墨夜' }))
+    const found = styleFrame('guide:style-ink-night', { home, lemoLib: null, stylesDir })
+    expect(found?.slug).toBe('ink-night')
+    expect(found?.path).toBe(join(stylesDir, 'ink-night', 'preview.png'))
+    expect(styleFrame('guide:style-nope', { home, lemoLib: null, stylesDir })).toBeNull()
+    expect(styleFrame('guide:style-..%2Fetc', { home, lemoLib: null, stylesDir })).toBeNull()
+    expect(styleFrame('guide:lemo-style-nope', { home, lemoLib: null, stylesDir })).toBeNull()
   })
 })
