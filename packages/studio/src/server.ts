@@ -7,7 +7,7 @@ import { spawn } from 'node:child_process'
 import { copyFileSync, createReadStream, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { dirname, extname, join, resolve } from 'node:path'
-import { Agent, FilmWorkspace, MAX_ATTACHMENTS, NOTES_FILE, REASONING_EFFORTS, SCRIPT_STATE_FILE, approvalDecisionOf, audioSources, beatsOnTimeline, fillOpenClips, llmFromEnv, llmProviders, materialsReport, modeOf, normalizeReasoningEffort, providerBaseUrl, readAgentBefore, readPending, readScriptDoc, readScriptLocks, readScriptNotes, readViews, resolveLLMProvider, roundLabel, runParts, runShots, scriptStatus, shardFile, shotLlmFromEnv, storeAttachments, usageLabel, voicesByBeat, workspaceScopeTools, workspaceSystemPrompt, type AgentEvent, type AgentOutcome, type ConversationItem, type LLM, type Pause, type RoundUsage, type ScriptNote, type StoredAttachment } from '@motionshot/agent'
+import { Agent, FilmWorkspace, MAX_ATTACHMENTS, NOTES_FILE, REASONING_EFFORTS, SCRIPT_STATE_FILE, approvalDecisionOf, audioSources, beatsOnTimeline, fillOpenClips, llmFromEnv, llmProviders, lookDecisionOf, lookStatus, materialsReport, modeOf, normalizeReasoningEffort, providerBaseUrl, readAgentBefore, readPending, readScriptDoc, readScriptLocks, readScriptNotes, readViews, resolveLLMProvider, roundLabel, runParts, runShots, scriptStatus, shardFile, shotLlmFromEnv, storeAttachments, usageLabel, voicesByBeat, workspaceScopeTools, workspaceSystemPrompt, type AgentEvent, type AgentOutcome, type ConversationItem, type LLM, type Pause, type RoundUsage, type ScriptNote, type StoredAttachment } from '@motionshot/agent'
 import { capabilitySummary, createCapabilities, selectTts, type Capabilities } from '@motionshot/capabilities'
 import { lemoPackInfo, lemoStyleFrame, listReferences, type ReferenceOptions } from '@motionshot/guides'
 import { filmKey, pruneSegmentCache, renderFilmSmart, renderStills } from '@motionshot/render'
@@ -282,7 +282,7 @@ export interface MakeProgress {
   mode: FilmMode
   /** 执行文档(script.md / storyboard.md)已写 */
   scriptDoc: boolean
-  /** 文案驱动的文案已确认且没改过;画面驱动恒为 false(分镜表随 look 确认) */
+  /** 文案驱动的文案已确认且没改过;画面驱动没有文案门禁,恒为 false(分镜表与关键帧一起在 look 确认) */
   script: boolean
   /** 关键帧张数(不含海报) */
   stills: number
@@ -482,7 +482,7 @@ const progressOf = (workspace: FilmWorkspace): MakeProgress => {
     credits: files.includes('credits.md'),
     sampleMade: files.includes('sample.mp4'),
     seconds: doc ? filmDuration(doc) : null,
-    look: checkpoints.look?.approved === true,
+    look: lookStatus(workspace).approved,
     sample: checkpoints.sample?.approved === true,
   }
 }
@@ -522,22 +522,33 @@ function cuesOf(dir: string, doc: FilmDoc | null): Array<{ clipId: string; at: n
   return cues
 }
 
-/** 文案页要的全部东西:逐拍内容、确认指纹、人工锁、批注、旁白与逐拍退回的可用性 */
+/** 文案 / 分镜页要的全部东西:逐拍内容、确认指纹、人工锁、批注、旁白与逐拍退回的可用性 */
 function scriptViewOf(workspace: FilmWorkspace) {
   const mode = modeOf(workspace)
   const view = readScriptDoc(workspace, mode)
   const status = scriptStatus(workspace, mode)
+  const look = lookStatus(workspace, mode)
   const locks = new Set(readScriptLocks(workspace))
   const notes = readScriptNotes(workspace)
   const voices = voicesByBeat(workspace)
   const before = readAgentBefore(workspace)
-  const approval = status.approval
+  // 画面驱动没有文案门禁:分镜页的确认状态读分镜与关键帧确认(look),逐拍状态同样按 look 的指纹算
+  const approval = mode === 'script'
+    ? status.approval
+    : look.approval
+      ? { at: look.approval.at, beats: look.approval.beats }
+      : null
+  const changed = mode === 'script' ? status.changed : look.changed
+  const removed = mode === 'script' ? status.removed : look.removed
+  const approved = mode === 'script' ? status.approved : look.approved
+  const stale = mode === 'script' ? status.stale : look.stale
+  const approvedAt = mode === 'script' ? status.approvedAt : look.approvedAt
   const sameSay = (left: string, right: string): boolean => left.replace(/\s+/g, '') === right.replace(/\s+/g, '')
   const beats = view.doc.beats.map((beat) => {
     const hash = beatHash(beat)
     const say = beat.fields.say?.trim() ?? ''
     const voice = voices.get(beat.id) ?? null
-    const state = !approval ? 'draft' : status.changed.includes(beat.id) ? (approval.beats[beat.id] ? 'edited' : 'added') : 'approved'
+    const state = !approval ? 'draft' : changed.includes(beat.id) ? (approval.beats[beat.id] ? 'edited' : 'added') : 'approved'
     return {
       id: beat.id,
       title: beat.title,
@@ -549,6 +560,9 @@ function scriptViewOf(workspace: FilmWorkspace) {
       revertable: Boolean(before && beat.id in before.beats),
       notes: notes.filter((note) => note.beat === beat.id).map((note) => note.id),
       voice: voice ? { ref: voice.ref, duration: voice.duration, text: voice.text, matches: sameSay(voice.text, say) } : null,
+      /** 关键帧:这一镜的图片相对路径列表(按挂接顺序),没有就是空数组;确认之后变过 / 缺失都标出来给确认页用 */
+      stills: look.stills[beat.id] ?? [],
+      stillChanged: look.stale && look.changedStills.includes(beat.id),
     }
   })
   return {
@@ -558,11 +572,13 @@ function scriptViewOf(workspace: FilmWorkspace) {
     preamble: view.doc.preamble,
     beats,
     totalSeconds: status.totalSeconds,
-    approved: status.approved,
-    stale: status.stale,
-    approvedAt: status.approvedAt,
-    changed: status.changed,
-    removed: status.removed,
+    approved,
+    stale,
+    approvedAt,
+    changed,
+    removed,
+    changedStills: look.changedStills,
+    missingStills: look.missingStills,
     notes,
     locks: [...locks],
     agentBeforeRound: before?.round ?? null,
@@ -1198,6 +1214,7 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
     const images = workspace.images()
     const fileRefs = files.map((file) => file.ref)
     const script = scriptViewOf(workspace)
+    const look = lookStatus(workspace)
     return {
       name: film,
       title: meta.label ?? film,
@@ -1238,7 +1255,9 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
       files: fileRefs,
       savedAt,
       /** 步骤条:定方案、文案确认(文案驱动)、看画面是否已过,做片子与交付哪一步在进行 */
-      steps: { treatment: checkpoints.treatment?.approved === true || Boolean(checkpoints.treatment?.decision) || fileRefs.includes('treatment.md'), script: script.mode === 'script' ? script.approved : null, look: checkpoints.look?.approved === true, now: delivered ? null : 'making' },
+      steps: { treatment: checkpoints.treatment?.approved === true || Boolean(checkpoints.treatment?.decision) || fileRefs.includes('treatment.md'), script: script.mode === 'script' ? script.approved : null, look: look.approved, now: delivered ? null : 'making' },
+      /** 分镜与关键帧确认状态:是否有效、是否因文档/关键帧改动而过期、哪些拍/关键帧变了 */
+      look,
       /** 用户在提案里选中的风格/结构:主区与进度读它,不再回头猜 */
       decision: workspace.decision('treatment'),
       /** 制作进度卡:每一步都按落盘的实物算 */
@@ -1980,7 +1999,7 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
         }
         return json(res, 200, { name })
       }
-      const api = /^\/api\/workspaces\/([a-z0-9-]+)\/films\/([a-z0-9-]+)(?:\/(agent|answer|attachments|events|stop|overrides|undo|render|rename|voice|thumb|direct|shots|fix-clips|mode|notes|script-beat|script-revert|script-approve|script-quick))?$/.exec(path)
+      const api = /^\/api\/workspaces\/([a-z0-9-]+)\/films\/([a-z0-9-]+)(?:\/(agent|answer|attachments|events|stop|overrides|undo|render|rename|voice|thumb|direct|shots|fix-clips|mode|notes|script-beat|script-revert|script-approve|script-quick|look-approve))?$/.exec(path)
       if (api) {
         const [, ws, film, action] = api as unknown as [string, string, string, string | undefined]
         const session = sessionOf(ws, film)
@@ -2247,7 +2266,7 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
         }
         if (action === 'script-approve') {
           const mode = modeOf(session.workspace)
-          if (mode !== 'script') return json(res, 400, { error: '画面驱动没有逐句文案:分镜表随分镜确认一起确认' })
+          if (mode !== 'script') return json(res, 400, { error: '画面驱动没有逐句文案:分镜表与关键帧在「确认」页一起确认' })
           if (session.agent?.pending?.pause.kind === 'approval' && session.agent.pending.pause.stage === 'script') {
             return json(res, 409, { error: 'agent 正在等你确认文案:请在对话里点「批准」,它会接着往下做' })
           }
@@ -2258,6 +2277,24 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
           if (!session.human) return json(res, 500, { error: '没有接上人的决定通道:文案确认只能由人来做' })
           session.human.approve('script', { summary: typeof body.summary === 'string' && body.summary.trim() ? body.summary.trim() : '文案已确认', decision: approvalDecisionOf(view.doc.beats) })
           session.workspace.appendDecision({ category: 'approval', subject: 'script', choice: '批准', reason: '工作台文案页确认' })
+          return json(res, 200, { ok: true, state: stateOf(ws, film) })
+        }
+        if (action === 'look-approve') {
+          // 没有待确认请求时,也可以直接在确认页批准当前分镜与关键帧(与文案页的直接确认一致)
+          const mode = modeOf(session.workspace)
+          const view = readScriptDoc(session.workspace, mode)
+          if (!view.exists || view.doc.beats.length === 0) return json(res, 400, { error: '还没有执行文档:先让 agent 把逐拍内容写出来' })
+          if (mode === 'script' && !scriptStatus(session.workspace, mode).approved) {
+            return json(res, 400, { error: '文案还没确认:先确认文案,再确认分镜与关键帧' })
+          }
+          if (session.agent?.pending?.pause.kind === 'approval' && session.agent.pending.pause.stage === 'look') {
+            return json(res, 409, { error: 'agent 正在等你确认分镜与关键帧:请在确认页点「批准并继续」,它会接着往下做' })
+          }
+          const look = lookStatus(session.workspace, mode)
+          if (look.missingStills.length > 0) return json(res, 400, { error: `这些拍还没有关键帧,出齐再确认:${look.missingStills.join('、')}` })
+          if (!session.human) return json(res, 500, { error: '没有接上人的决定通道:分镜与关键帧确认只能由人来做' })
+          session.human.approve('look', { summary: typeof body.summary === 'string' && body.summary.trim() ? body.summary.trim() : '分镜与关键帧已确认', decision: lookDecisionOf(session.workspace) })
+          session.workspace.appendDecision({ category: 'approval', subject: 'look', choice: '批准', reason: '工作台确认页确认' })
           return json(res, 200, { ok: true, state: stateOf(ws, film) })
         }
         if (action === 'script-quick') {

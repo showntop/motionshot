@@ -64,13 +64,19 @@ function closeRound(id: string): void {
 }
 
 describe('素材索引与渲染记录', () => {
-  it('联系表:镜头 id → 关键帧,记在库里的素材索引中;换一张就覆盖', () => {
+  it('联系表:镜头 id → 关键帧列表,记在库里的素材索引中;换一张就覆盖,多张整组替换', () => {
     workspace.write('.state/stills/a.png', 'png')
     workspace.attachStill('01', '.state/stills/a.png')
-    expect(workspace.stillsByShot()).toEqual({ '01': '.state/stills/a.png' })
+    expect(workspace.stillsByShot()).toEqual({ '01': ['.state/stills/a.png'] })
     workspace.write('.state/stills/b.png', 'png')
     workspace.attachStill('01', '.state/stills/b.png')
-    expect(workspace.stillsByShot()).toEqual({ '01': '.state/stills/b.png' })
+    expect(workspace.stillsByShot()).toEqual({ '01': ['.state/stills/b.png'] })
+    workspace.write('.state/stills/c.png', 'png')
+    workspace.write('.state/stills/d.png', 'png')
+    workspace.attachStills('01', ['.state/stills/c.png', '.state/stills/d.png'])
+    expect(workspace.stillsByShot()).toEqual({ '01': ['.state/stills/c.png', '.state/stills/d.png'] })
+    workspace.attachStills('01', [])
+    expect(workspace.stillsByShot()).toEqual({})
   })
 
   it('调用级缓存:同一个键不重复产出;命中记次数;文件没了就当没有', () => {

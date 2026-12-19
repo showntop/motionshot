@@ -18,7 +18,7 @@ import { partSpan } from './parts.js'
 import { densityOf, localScripts } from './checks.js'
 import { POSTER, clipProblems, commitFilm, done, fail, fileHash, fillOpenClips, filmProblems, guardedOut, mediaIssues, num, numbers, qualityProfile, schema, str, text, tryRead, type ToolDefinition } from './shared.js'
 import type { FilmWorkspace } from '../film-workspace.js'
-import { modeOf, scriptStatus } from '../script.js'
+import { lookStatus, modeOf, scriptStatus } from '../script.js'
 
 /** 数值收成数字:filmProblems 已经保证它是数字或数字字符串;缺的字段原样留着,由序列化与解析按缺省处理 */
 function toNumber(value: unknown): number {
@@ -306,7 +306,7 @@ export const filmTools: ToolDefinition[] = [
   {
     name: 'render_stills',
     description:
-      '出页面在几个时刻的静帧,排成一张图并回传给你看。写完页面先自己看:风格、文字、构图。页面内容与时刻都没变时直接用缓存。src 用 shots/<镜头 id>.html:分镜墙按这个 id 把关键帧挂到镜头上。' +
+      '出页面在几个时刻的静帧,排成一张图并回传给你看。写完页面先自己看:风格、文字、构图。页面内容与时刻都没变时直接用缓存。src 用 shots/<镜头 id>.html:每一镜的关键帧按这个 id 挂到镜头上;同一次调用里同一镜给多次(batch 里同 src 多行,或单次多个 ts 太挤时分开出)会挂成多张,确认页可切换或宫格查看,下一次调用整组替换这一镜的关键帧。' +
       `一次要看几页就用 batch(每项 { src, ts },最多 ${MAX_BATCH_STILLS} 页):一次调用、一次回执,比一页一次省掉几次往返——每次往返都要把已有上下文重发一遍。`,
     parameters: schema(
       {
@@ -382,14 +382,21 @@ export const filmTools: ToolDefinition[] = [
           })
         }
         const images: Array<{ src: string; shot: string; image: string; cached: boolean }> = []
+        const byShot = new Map<string, string[]>()
         for (const [index, request] of requests.entries()) {
           const image = cached[index] ?? rendered.get(keys[index]!)
           if (!image) continue
           if (!cached[index]) workspace.remember(keys[index]!, image)
           const shot = shots[index]!
-          if (shot) workspace.attachStill(shot, image)
+          if (shot) {
+            const list = byShot.get(shot) ?? []
+            list.push(image)
+            byShot.set(shot, list)
+          }
           images.push({ src: request.src, shot, image, cached: Boolean(cached[index]) })
         }
+        // 同一次调用里同一镜出现多次就挂成多张关键帧;下一次调用整组替换这一镜的图
+        for (const [shot, refs] of byShot) workspace.attachStills(shot, refs)
         if (images.length === 0) return fail(failed.map((item) => `${item.src}:${item.error}`).join('\n') || '没有出任何静帧')
         // 单页保持原来的回执形状
         if (!rawBatch) {
@@ -469,8 +476,21 @@ export const filmTools: ToolDefinition[] = [
           )
         }
       }
-      if (!range && !workspace.approved('look')) {
-        return fail('整片渲染需要用户先确认分镜与关键帧:调 request_approval(stage="look") 给用户看分镜表和关键帧,确认后再渲')
+      if (!range) {
+        const look = lookStatus(workspace)
+        if (!look.approved) {
+          if (look.stale) {
+            const where = [
+              look.changed.length ? `分镜改过:${look.changed.join('、')}` : '',
+              look.changedStills.length ? `关键帧变了:${look.changedStills.join('、')}` : '',
+              look.removed.length ? `分镜删了:${look.removed.join('、')}` : '',
+            ].filter(Boolean).join(';')
+            return fail(
+              `分镜与关键帧确认之后又改过(${where}):整片渲染前要让用户重新确认。改过的拍先重出关键帧,再调 request_approval(stage="look") 请用户确认,确认后再渲`,
+            )
+          }
+          return fail('整片渲染需要用户先确认分镜与关键帧:先给每一拍出关键帧,再调 request_approval(stage="look") 给用户看分镜表和关键帧,确认后再渲')
+        }
       }
       // 样片(range)不需要整片时长;整片渲染必须拿得到确切时长,拿不到就不渲
       if (!range) {

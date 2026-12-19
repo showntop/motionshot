@@ -117,6 +117,11 @@ describe('长片内部拆段', () => {
 
   it('创作阶段确认会停下等用户;autoApprove 才自动批准', async () => {
     const { dir, workspace, record, human } = filmWithParts(1)
+    // look 确认绑定执行文档与每一镜的关键帧:先写好分镜并挂上关键帧
+    writeFileSync(join(dir, 'storyboard.md'), '## 01 · 开场 · 2s\n画面: 黑底出一行字\n短标题字: 开场\n关键帧: 1s 出字\n')
+    mkdirSync(join(dir, '.state/stills'), { recursive: true })
+    writeFileSync(join(dir, '.state/stills/01.png'), 'png')
+    workspace.attachStill('01', '.state/stills/01.png')
     const stopped = await runParts({ filmDir: dir, record, llm: new ScriptedLLM([askApproval('look')]), capabilities: createCapabilities({ env: {} }) })
     expect(stopped.stopped).toContain('等用户确认')
     expect(workspace.approved('look')).toBe(false)

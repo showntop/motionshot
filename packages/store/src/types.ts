@@ -108,7 +108,7 @@ export interface ConversationRow extends ConversationUsage {
 export interface AssetRow {
   id: string
   filmId: string
-  /** 调用级缓存键;联系表用 shot:<镜头 id> */
+  /** 调用级缓存键;关键帧用 shot:<镜头 id>:<000 起三位序号> */
   callKey: string
   /** 相对路径或对象存储 key */
   ref: string

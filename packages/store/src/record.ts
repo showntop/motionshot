@@ -54,7 +54,7 @@ export interface LibraryRecord {
   pendingRollbacks(): Array<{ conversationId: string; round: number }>
   /** 变更集还在引用的改前内容(去重):objects/ 的保留策略按它算 */
   referencedObjects(): string[]
-  /** 素材索引:调用键 → 片子里的文件(同一句话、同一音色不重复合成);联系表用 shot:<镜头 id> */
+  /** 素材索引:调用键 → 片子里的文件(同一句话、同一音色不重复合成);关键帧用 shot:<镜头 id>:<000 起三位序号> */
   findAsset(callKey: string): AssetRow | null
   /** 记下这次调用的产物:同一个调用键下次直接用它 */
   rememberAsset(input: { callKey: string; ref: string; sha256?: string; bytes?: number }): AssetRow

@@ -42,10 +42,10 @@ describe('素材索引', () => {
 
   it('按调用键排;别的片子看不到这部的索引;删片子跟着没', () => {
     const { library, assets, film, other } = setup()
-    assets.remember({ filmId: film.id, callKey: 'shot:02', ref: '.state/stills/b.png' })
-    assets.remember({ filmId: film.id, callKey: 'shot:01', ref: '.state/stills/a.png' })
-    assets.remember({ filmId: other.id, callKey: 'shot:01', ref: '.state/stills/c.png' })
-    expect(assets.list(film.id).map((row) => row.callKey)).toEqual(['shot:01', 'shot:02'])
+    assets.remember({ filmId: film.id, callKey: 'shot:02:000', ref: '.state/stills/b.png' })
+    assets.remember({ filmId: film.id, callKey: 'shot:01:000', ref: '.state/stills/a.png' })
+    assets.remember({ filmId: other.id, callKey: 'shot:01:000', ref: '.state/stills/c.png' })
+    expect(assets.list(film.id).map((row) => row.callKey)).toEqual(['shot:01:000', 'shot:02:000'])
     expect(assets.list(other.id).map((row) => row.ref)).toEqual(['.state/stills/c.png'])
 
     library.deleteFilm(film.id)

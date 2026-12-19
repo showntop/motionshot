@@ -5,7 +5,7 @@ import { join, resolve, sep } from 'node:path'
 import type { Capabilities } from '@motionshot/capabilities'
 import { listReferences, type Reference, type ReferenceOptions } from '@motionshot/guides'
 import { FILM_FILE, SCRIPT_FILE, STORYBOARD_FILE, parseFilm, workspaceOf, readFilmMeta, readPage, readPlan, readProject, readWorkspaceInfo, serializeFilm, validName, VOICE_FILE, type Clip, type FilmDoc, type Issue, type Override, type PlanOption, type StyleOption } from '@motionshot/protocol'
-import { modeOf, scriptStatus } from '../script.js'
+import { modeOf, scriptStatus, type LookApproval } from '../script.js'
 import { probe } from '@motionshot/review'
 import { overrideEntry, overrideField } from '@motionshot/store'
 import { FilmWorkspace, type Stage } from '../film-workspace.js'
@@ -26,6 +26,8 @@ export interface Pause {
   plans?: PlanOption[]
   /** kind='options' 时的候选风格 */
   styles?: StyleOption[]
+  /** kind='approval' 且 stage='look' 时:发起确认那一刻的分镜文档与关键帧快照(界面据此标出等待期间被改过的镜头) */
+  look?: LookApproval
 }
 
 export interface ToolResult {

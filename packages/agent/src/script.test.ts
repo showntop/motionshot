@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -7,7 +7,7 @@ import { createCapabilities } from '@motionshot/capabilities'
 import { filmRecord, humanDecisions, libraryStore, openDatabase, openSqlite, type HumanDecisions } from '@motionshot/store'
 import { audioSources } from './audio.js'
 import { FilmWorkspace } from './film-workspace.js'
-import { approvalDecisionOf, NOTES_FILE, readScriptDoc, readScriptLocks, readScriptNotes, SCRIPT_STATE_FILE, scriptStatus } from './script.js'
+import { approvalDecisionOf, lookDecisionOf, lookStatus, NOTES_FILE, readScriptDoc, readScriptLocks, readScriptNotes, SCRIPT_STATE_FILE, scriptStatus } from './script.js'
 import { executeTool } from './tools/index.js'
 import type { LLM } from './llm.js'
 
@@ -152,10 +152,18 @@ describe('文案驱动:patch_script 按拍写与改', () => {
     // 未确认:不能申请 look,整片渲染也被拒
     expect((await run('request_approval', { stage: 'look', summary: '看画面' })).result.error).toContain('文案还没确认')
     expect((await run('render_film', {})).result.error).toContain('确认文案')
-    // 批准文案:可以进 look
+    // 批准文案:可以进 look;look 还要求每一拍都有关键帧
     human.approve('script', { summary: '文案已确认', decision: approvalDecisionOf(readScriptDoc(workspace, 'script').doc.beats) })
     expect(scriptStatus(workspace).approved).toBe(true)
-    expect((await run('request_approval', { stage: 'look', summary: '看画面' })).pause).toMatchObject({ kind: 'approval', stage: 'look' })
+    expect((await run('request_approval', { stage: 'look', summary: '看画面' })).result.error).toContain('关键帧')
+    mkdirSync(join(dir, '.state/stills'), { recursive: true })
+    writeFileSync(join(dir, '.state/stills/01.png'), 'png')
+    writeFileSync(join(dir, '.state/stills/02.png'), 'png')
+    workspace.attachStill('01', '.state/stills/01.png')
+    workspace.attachStill('02', '.state/stills/02.png')
+    const paused = await run('request_approval', { stage: 'look', summary: '看画面' })
+    expect(paused.pause).toMatchObject({ kind: 'approval', stage: 'look' })
+    expect(paused.pause?.look).toMatchObject({ mode: 'script', file: 'script.md', stills: { '01': ['.state/stills/01.png'], '02': ['.state/stills/02.png'] } })
     // 只改一拍:只有这一拍过期
     await run('patch_script', { edits: [{ id: '02', fields: { say: '换了一句话' } }] })
     const status = scriptStatus(workspace)
@@ -190,5 +198,51 @@ describe('画面驱动:storyboard.md 与文案准入', () => {
     const shots = await run('write_shots', {})
     expect(shots.result.ok).toBe(false)
     expect(String(shots.result.error)).toContain('没有可用的模型')
+  })
+
+  it('画面驱动:分镜表与关键帧一起在 look 确认;确认绑定文档与关键帧,改任一处都过期', async () => {
+    await run('patch_script', {
+      add: [
+        { title: '开场', seconds: 4, fields: { visual: '黑底出一行字', screen: '开场', keyframe: '2s 出字' } },
+        { title: '收尾', seconds: 3, fields: { visual: '白底收束', screen: '收尾', keyframe: '1.5s 收束' } },
+      ],
+    })
+    // 每一拍都有关键帧才能申请 look
+    expect((await run('request_approval', { stage: 'look', summary: '看分镜' })).result.error).toContain('01、02')
+    mkdirSync(join(dir, '.state/stills'), { recursive: true })
+    writeFileSync(join(dir, '.state/stills/01.png'), 'png')
+    writeFileSync(join(dir, '.state/stills/02.png'), 'png')
+    workspace.attachStill('01', '.state/stills/01.png')
+    workspace.attachStill('02', '.state/stills/02.png')
+    const paused = await run('request_approval', { stage: 'look', summary: '看分镜' })
+    expect(paused.pause).toMatchObject({
+      kind: 'approval',
+      stage: 'look',
+      look: { mode: 'visual', file: 'storyboard.md', stills: { '01': ['.state/stills/01.png'], '02': ['.state/stills/02.png'] } },
+    })
+    // 批准时记下当前文档与每一镜的关键帧
+    human.approve('look', { summary: '分镜与关键帧已确认', decision: lookDecisionOf(workspace) })
+    expect(lookStatus(workspace)).toMatchObject({ approved: true, stale: false, missingStills: [] })
+    // 只改一拍分镜:只有这一拍过期
+    await run('patch_script', { edits: [{ id: '02', fields: { screen: '改过的收尾' } }] })
+    expect(lookStatus(workspace)).toMatchObject({ approved: false, stale: true, changed: ['02'], changedStills: [] })
+    // 重出 02 的关键帧:关键帧变化也过期
+    writeFileSync(join(dir, '.state/stills/02-v2.png'), 'png')
+    workspace.attachStill('02', '.state/stills/02-v2.png')
+    expect(lookStatus(workspace).changedStills).toEqual(['02'])
+    // 重新确认这一版
+    human.approve('look', { summary: '重新确认', decision: lookDecisionOf(workspace) })
+    expect(lookStatus(workspace).approved).toBe(true)
+    // 同一镜换成多张关键帧:整组替换也过期,确认记录顺序
+    writeFileSync(join(dir, '.state/stills/01-b.png'), 'png')
+    workspace.attachStills('01', ['.state/stills/01.png', '.state/stills/01-b.png'])
+    expect(lookStatus(workspace).stills['01']).toEqual(['.state/stills/01.png', '.state/stills/01-b.png'])
+    expect(lookStatus(workspace)).toMatchObject({ approved: false, stale: true, changedStills: ['01'] })
+    human.approve('look', { summary: '多张一起确认', decision: lookDecisionOf(workspace) })
+    expect(lookStatus(workspace).approved).toBe(true)
+    // 加一拍:新拍缺关键帧,既过期也不能申请 look
+    await run('patch_script', { add: [{ title: '新拍', seconds: 2, fields: { visual: '新画面', screen: '新拍' } }] })
+    expect(lookStatus(workspace)).toMatchObject({ approved: false, stale: true, changed: ['03'], missingStills: ['03'] })
+    expect((await run('request_approval', { stage: 'look', summary: '再确认' })).result.error).toContain('03')
   })
 })

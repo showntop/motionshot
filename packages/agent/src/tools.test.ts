@@ -15,6 +15,7 @@ import { readMaterials, recordVideoRead, resetVideoReads, videoReadsUsed, writeM
 import type { LLM } from './llm.js'
 import { LLMTimeoutError } from './llm.js'
 import { buildCommand, executeTool, qualityProfile, readOnlyToolNames, toolDefinitions, workspaceScopeTools } from './tools/index.js'
+import { lookDecisionOf, lookStatus } from './script.js'
 import { MAX_BATCH_STILLS, limitsFrom, sampleOut, fontFindings } from './tools/film.js'
 import { beatsOnTimeline } from './tools/beats.js'
 import { densityOf } from './tools/checks.js'
@@ -91,6 +92,21 @@ function openRound(): void {
 function closeRound(): void {
   workspace.endChanges()
   workspace.record.commitRound(workspace.record.rounds().at(-1)!.id)
+}
+
+/** 写好逐拍文档并给每一拍挂上关键帧:分镜确认要求文档有拍、关键帧出齐 */
+async function seedLookDoc(): Promise<void> {
+  const saved = await run('patch_script', { add: [{ title: '开场', seconds: 4, fields: { visual: '黑底出一行字', screen: '开场', keyframe: '2s 出字' } }] })
+  expect(saved.result.ok, JSON.stringify(saved.result)).toBe(true)
+  mkdirSync(join(dir, '.state/stills'), { recursive: true })
+  writeFileSync(join(dir, '.state/stills/01.png'), 'png')
+  workspace.attachStill('01', '.state/stills/01.png')
+}
+
+/** 走一遍文档 + 关键帧并批准 look:确认记录绑定当前文档与每一镜的关键帧 */
+async function approveLook(): Promise<void> {
+  await seedLookDoc()
+  human.approve('look', { summary: '分镜与关键帧已确认', decision: lookDecisionOf(workspace) })
 }
 
 /** 外部写手(渲染器)落成片:先写进缓存目录,再按内容记账搬进片子 */
@@ -1330,7 +1346,10 @@ describe('片子文件', () => {
     expect((await run('render_film', { part: 'nope' })).result.error).toContain('没有这一段')
     // 批准只保留创作阶段,制作段落不再是用户确认项
     expect((await run('request_approval', { stage: 'part:p-01', summary: '第一段好了' })).result.ok).toBe(false)
-    expect((await run('request_approval', { stage: 'look', summary: '分镜与关键帧' })).result.ok).toBe(true)
+    await seedLookDoc()
+    const look = await run('request_approval', { stage: 'look', summary: '分镜与关键帧' })
+    expect(look.result.ok).toBe(true)
+    expect(look.pause).toMatchObject({ kind: 'approval', stage: 'look', look: { mode: 'visual', file: 'storyboard.md', stills: { '01': ['.state/stills/01.png'] } } })
   })
 
   it('update_workspace:把讨论出来的工作区层信息写回;用户手改过的字段不覆盖', async () => {
@@ -1790,7 +1809,7 @@ describe('剪辑单与门禁', () => {
     await run('write_file', { file: 'shots/one.html', content: PAGE })
     // 绕过 put_film 直接落一份没写起止、素材也不存在的剪辑单(存量片子或用户手改)
     writeFileSync(join(dir, 'film.html'), '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=1280, height=720"></head><body><section><iframe id="shot-one" data-shot="one" src="shots/gone.html"></iframe></section></body></html>')
-    human.approve('look')
+    await approveLook()
     human.approve('sample')
     const blocked = await run('render_film')
     expect(blocked.result.ok).toBe(false)
@@ -1816,7 +1835,7 @@ describe('剪辑单与门禁', () => {
     const hand: FilmDoc = film()
     hand.tracks[1]!.clips = [{ id: 'sfx-1', kind: 'audio', src: sfx.result.ref as string, at: 0.3, start: 0, end: 30, overrides: [], extra: {} }]
     writeFilm(dir, hand)
-    human.approve('look')
+    await approveLook()
     human.approve('sample')
     const blocked = await run('render_film')
     expect(blocked.result.ok).toBe(false)
@@ -1836,14 +1855,24 @@ describe('剪辑单与门禁', () => {
     expect(fontFindings(workspace, film())).toEqual([])
   })
 
-  it('look 未批准时整片渲染被拒绝;批准后放行到缓存判断', async () => {
+  it('look 未批准时整片渲染被拒绝;批准绑定文档与关键帧,之后改了关键帧就过期', async () => {
     await run('write_file', { file: 'shots/one.html', content: PAGE })
     await run('put_film', { film: film() })
     const blocked = await run('render_film')
     expect(blocked.result.ok).toBe(false)
     expect(blocked.result.error).toContain('look')
+    // 没有确认记录里的文档与关键帧指纹的旧批准不算数
     human.approve('look')
-    expect(workspace.approved('look')).toBe(true)
+    expect(lookStatus(workspace).approved).toBe(false)
+    await approveLook()
+    expect(lookStatus(workspace).approved).toBe(true)
+    // 重出这一镜的关键帧:确认过期,整片渲染要重新确认
+    writeFileSync(join(dir, '.state/stills/01-v2.png'), 'png')
+    workspace.attachStill('01', '.state/stills/01-v2.png')
+    expect(lookStatus(workspace)).toMatchObject({ approved: false, stale: true, changedStills: ['01'] })
+    const stale = await run('render_film')
+    expect(stale.result.ok).toBe(false)
+    expect(stale.result.error).toContain('关键帧')
   })
 
   it('range 盖住整片时按整片处理:look 门禁照样生效', async () => {
@@ -1862,7 +1891,7 @@ describe('剪辑单与门禁', () => {
   it('长片不再强制样片:look 批准后没有 sample 也能整片渲染', async () => {
     await run('write_file', { file: 'shots/one.html', content: PAGE.replace('duration: 4', 'duration: 40') })
     await run('put_film', { film: film(35) })
-    human.approve('look')
+    await approveLook()
     expect(workspace.approved('sample')).toBe(false)
     // 命中缓存,不真的渲:门禁这一层只看到"没有被样片拦住"
     const out = defaultOut(dir)
@@ -1889,7 +1918,7 @@ describe('剪辑单与门禁', () => {
       ],
     }
     expect((await run('put_film', { film: sparse })).result.ok).toBe(true)
-    human.approve('look')
+    await approveLook()
     const out = defaultOut(dir)
     writeFileSync(join(dir, out), '')
     workspace.rememberRender(filmKey(dir), out)
@@ -2428,6 +2457,7 @@ describe('参考', () => {
   it('ask_user 与 request_approval 不改片子,只挂起', async () => {
     const question = await run('ask_user', { question: '要竖屏吗?', options: '竖屏\n横屏' })
     expect(question.pause).toEqual({ kind: 'question', question: '要竖屏吗?', options: ['竖屏', '横屏'] })
+    await seedLookDoc()
     const approval = await run('request_approval', { stage: 'look', summary: '两个镜头的静帧' })
     expect(approval.pause).toMatchObject({ kind: 'approval', stage: 'look' })
   })
@@ -2622,7 +2652,7 @@ describe.skipIf(!process.env.MOTIONSHOT_NET)('真实出图', () => {
   it('长片的两个门禁都批准后整片渲染放行(命中缓存,不真的渲)', async () => {
     await run('write_file', { file: 'shots/one.html', content: PAGE.replace('duration: 4', 'duration: 40') })
     await run('put_film', { film: film(35) })
-    human.approve('look')
+    await approveLook()
     human.approve('sample')
     const out = defaultOut(dir)
     writeFileSync(join(dir, out), '')

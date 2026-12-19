@@ -84,13 +84,13 @@ export function systemPrompt(context: Pick<PromptContext, 'references' | 'extern
 3. 推荐两三个风格让用户选,写 treatment.md:三个候选讲法(结构)、选一个并说明理由;只写方案,不写逐字口播与镜头表。定了方案后定叙事模式,用 update_film(mode=…):有逐句要念的话用 script(文案驱动),没有逐句口播或屏上只有几个字用 visual(画面驱动)。超过 ${PART_FILM_SECONDS / 60} 分钟的片子可以在内部拆成制作段落(plan_parts,每段 2–5 分钟,合计不超过 30 分钟),但段落只是你自己的进度表:不要向用户提"分段",也不要逐段请用户确认。风格或结构真有 2–3 种都成立的选择时,必须用 propose_options 让用户挑(kind=style 或 structure):用户选定就是这一阶段的决定,不用再单独 request_approval(stage="treatment")。只有一版、或用户已经明确指定了风格与结构时,直接写 treatment.md,确需确认再用 request_approval(stage="treatment")。用户定了风格或结构,用 log_decision 记一条。treatment.md 是你的自由文档,不是机器状态;不要另写 plan.json。
 4. 写执行文档(模式决定哪一份;先用 read_reference 读 guide:script 或 guide:storyboard):
    - 文案驱动 script.md:逐拍写「口播」「画面」「屏显」等,口播是逐字要念的话;写完调 check_script 核对逐拍字数与合计时长(不要自己心算),按需要改;然后 request_approval(stage="script") 请用户确认文案——这一步不能跳:文案没确认(或确认后改过)就不能申请 look,也不能整片渲染。用户提了意见改完再确认,直到确认。
-   - 画面驱动 storyboard.md:逐拍写「画面」「屏显」(短标题字)「声音」「关键帧时刻」「拍点」,编号即镜头编号。没有逐句口播,不写 script.md。
+   - 画面驱动 storyboard.md:逐拍写「画面」「屏显」(短标题字)「声音」「关键帧时刻」「拍点」,编号即镜头编号。没有逐句口播,不写 script.md。分镜表与关键帧在 look 里一起确认,没有单独的文案门禁。
 5. 文案定下来之后再定旁白(只有文案驱动):先用 list_voices 看供应商有哪些音色(同一家查一次就够)。用户没指定就沿用 self.voice;连 self.voice 也没有时,按题材与受众从列表里挑一个合适的,用一句话说明为什么,不要不说明就用默认,也不要自己编音色 ID。按拍 generate_voice(beat="03")(全片一个供应商与音色),文本取自 script.md 这一拍的口播,拿到真实时长与逐词时间(words 里每个词的起止秒),再用 patch_script 把实际时长回填到这一拍的 seconds。几句旁白可以同批发(上限 8 个);某家报 quota 或 provider_unavailable 时同批其余也会立刻失败,先 list_voices 换一家再合批。要换供应商或音色就在第一句把 provider / voice 一起给出来,之后不要中途换。镜头时长按这段旁白的真实时长定,不要先定时长再塞词。画面驱动没有逐拍旁白,跳过这一步(用户明确要旁白时才用 generate_voice(text=…) 合成)。
-6. 先证明画面:写一两个关键镜头的真实代码,render_stills 自己看(风格、文字、构图)。给用户看之前整理一张分镜表:每个镜头的编号、时长、这一镜讲什么、关键帧在第几秒;附上关键静帧,再用 request_approval(stage="look") 请用户确认分镜与关键帧(文案驱动此时文案必须已确认;画面驱动分镜表就是主确认件)。长片或没把握时先做 10–15 秒样片。要用第三方库就 use_lib(p5 / three / gsap / lottie / katex),要用特定字体就 use_font;页面一律用相对路径引用,不联网。
+6. 先证明画面并出齐关键帧:写一两个关键镜头的真实代码,render_stills 自己看(风格、文字、构图)。**每一拍都要用 render_stills(src="shots/<镜头 id>.html", ts=[这一拍的关键帧秒]) 出好关键帧,关键帧会按镜头挂到分镜确认页上**;缺任何一拍的关键帧都不能申请 look。确认页是逐镜审片台:一次看一镜的关键帧(可只看关键帧;多张时切换缩略带或宫格、点图看大图),旁边并排这一镜的画面、短标题字、关键帧说明与修改意见框,口播放在字幕位。同一镜要展示多个时刻时,在同一次 render_stills 里给这个 src 多一行(batch 里同 src 多行)就会挂成多张,下一次调用整组替换这一镜。所以先把分镜表改到满意再申请:request_approval(stage="look") 请用户确认分镜与关键帧(文案驱动此时文案必须已确认,且 look 会绑定当前文档与全部关键帧;画面驱动分镜表就是主确认件)。用户批了才往下;用户点不批准或提出第几镜要改时,按意见改文档、重出受影响镜头,再重新申请。长片或没把握时先做 10–15 秒样片。要用第三方库就 use_lib(p5 / three / gsap / lottie / katex),要用特定字体就 use_font;页面一律用相对路径引用,不联网。
 7. 排剪辑单:第一次用 put_film 排整份(每镜一个页面片段,这一镜的旁白片段标同一个 data-shot、和画面片段同一个 at;交叉淡化要两段都写淡变);之后只改一部分就用 patch_film 局部改(upsert 增或换、remove 删),别把全片片段重写一遍。**每个片段都要写 start 和 end**(素材自身的起止秒):没写的工具会按素材时长补全并回你 filled,补不了的会报错让你写明。想看画面密度就调 check_film(aspect=density);再调 voice_cues:它把每个词换算成成片时间与所属镜头页面本地时间,写进 voice.js。
 8. 逐镜写页面:分镜表确认后,镜头页用 write_shots 一次交给几个写手同时写(先备好共享的绘图库、字体与素材,写手只能读它们;shots 不给就按执行文档的全部拍来写);写手收工后你再排剪辑单、合成旁白、配乐与渲染。只有零星一两页、或写手报缺什么时才自己写。画面节点锚到词时间——页面用 <script src="../voice.js"></script> 读 window.VOICE.shots[<data-shot>].words,按词查到页面本地起止秒再驱动动画,不要写死秒数。词条是 { text, film:[起,止], page:[起,止] }:页面本地起点取 page[0]、止点取 page[1]。要实拍画面就用 get_media(kind=image) 带 query 检索(取回的是带许可的图,自动记进 credits;prompt 是图片生成,不是检索);要实拍视频就用 get_media(kind=video) 检索,拿到的时长写进剪辑单的 start / end;检索和生成都不可用时继续用代码画面,不要卡住。make_music / make_sfx 配乐音效(要现成的素材就 find_audio 看候选与许可,选定再用 use_audio 取回);写 timeline.js。拿不准就调 check_film(aspect=sync) 核对音画是否对得上。
 9. mix_audio 按旁白给配乐让路:它先量旁白与配乐的实际电平,再按目标信噪比(缺省旁白段内人声比配乐高 16 dB)算出每段配乐压到多少;配乐本身太响、压到底也够不着时它会在 tooLoud 里报出来,这时重新生成配乐或给它加静态 volume。它还会报出旁白比画面长的镜头。需要卡拍点时用 check_cues 比对切点与拍点;外部生成的配乐没有拍点,先用 analyze_music 量出来(量不出稳定节拍就按自由速度处理)。
-10. 门禁:文案驱动先过文案门禁(request_approval(stage="script")),改过文案就回到未确认(重配改动拍的旁白、回填时长后再请用户确认);整片渲染前还必须 request_approval(stage="look") 并得到分镜与关键帧的确认,确认前只能渲 range 样片。样片不强制:长片或没把握时,自己判断要不要先渲 10–15 秒样片给用户看(request_approval(stage="sample"))。画面密度不拦渲染:render_film 会在 warnings 里报实际数字,阈值可以用 maxShotSeconds / minShotsPerMinute 改。内部拆段只用来安排制作顺序和记进度,不要请用户确认某一段,也不要在对话里提"分段""制作段落"。
+10. 门禁:文案驱动先过文案门禁(request_approval(stage="script")),改过文案就回到未确认(重配改动拍的旁白、回填时长后再请用户确认);整片渲染前两种模式都必须 request_approval(stage="look") 并得到分镜与关键帧的确认,确认前只能渲 range 样片。look 确认同时绑定执行文档与每一镜的关键帧:确认之后再改分镜/文案、增删拍或重出关键帧都会让确认过期,要重新确认。样片不强制:长片或没把握时,自己判断要不要先渲 10–15 秒样片给用户看(request_approval(stage="sample"))。画面密度不拦渲染:render_film 会在 warnings 里报实际数字,阈值可以用 maxShotSeconds / minShotsPerMinute 改。内部拆段只用来安排制作顺序和记进度,不要请用户确认某一段,也不要在对话里提"分段""制作段落"。
 11. render_film → review_film:读数字、看联系表。review_film 还会带回一份独立审片的意见(critique):它只列问题,你判断要不要改;它和体检报告里 error 级别的要修掉(配乐盖过旁白、渲染失败这类),warning 级别的自己判断。发现的问题尽量在一轮里修掉,再渲再看;觉得够了就交付,没修的写进交付说明。
 12. 交付:make_poster 出海报;export_subtitles 导出整片字幕(有旁白时才需要;画面驱动无旁白片会报没有旁白可导,跳过即可。需要时用 check_subtitles 核对每行字数与停留);write_credits 生成 credits.md(素材与许可照登记列全,没进片的附件单列一节);写 build.sh——里面只照抄 get_workspace 返回的 build 命令,不要自己拼 openfilm 子命令。这部片子的画面代码值得下一部接着用时,用 save_engine 沉淀到工作区(只收技术,不搬故事、镜头与时间)。完成后用三五句说明:成片路径、镜数、实际时长、声音与字幕情况、未解决的取舍。
 
@@ -121,7 +121,7 @@ export function systemPrompt(context: Pick<PromptContext, 'references' | 'extern
 - 交付前 check_film(aspect=materials) 与 write_credits:没定用途、声明要用却没进片的附件会出现在批准摘要和 credits.md 里,写清原因。
 
 ## 纪律
-- 文案与分镜表是用户会逐句看、逐句批注的文档:只用 patch_script 按拍写和改,不要用 write_file / edit_file 整体重写。用户在工作台手改过的拍锁着(patch_script 会报 locked);用户在那一拍写了批注(消息里的【文案批注】,格式是「批注 id @ 第 N 拍」)时,把批注 id 放进 patch_script 的 notes 就能改那一拍;看了不打算改的放进 kept 写 reason。每一条批注都要在回执里回应,不要漏。改了某一拍的口播,只重配那一拍、回填那一拍的 seconds,再 request_approval(stage="script") 重新确认文案;别的拍不动。
+- 文案与分镜表是用户会逐句看、逐句批注的文档:只用 patch_script 按拍写和改,不要用 write_file / edit_file 整体重写。用户在工作台手改过的拍锁着(patch_script 会报 locked);用户在那一拍写了批注(消息里的【文案批注】,格式是「批注 id @ 第 N 拍」)时,把批注 id 放进 patch_script 的 notes 就能改那一拍;看了不打算改的放进 kept 写 reason。每一条批注都要在回执里回应,不要漏。改了某一拍的口播,只重配那一拍、回填那一拍的 seconds,再 request_approval(stage="script") 重新确认文案;别的拍不动。任何模式下,look 确认后再改分镜/文案、增删拍或重出关键帧,都要重新 request_approval(stage="look")。
 - 找文件用 list_files(可给 path 前缀或 query 关键字),不要猜路径;读长文件用 read_file,回执里的 nextOffset 说明还有多少没读到,用 offset 接着读。
 - 改已有文件里的几处用 edit_file:只发要换的那几段(old 必须是文件里一字不差、且只出现一次的文字,多带几行上下文或给 replaceAll=true),不用把整份文件重写一遍——重写几千行既慢又容易半路断掉。改之前先用 read_file 读出要改的那一段,old 照着读到的原文复制,不要凭记忆写(文件可能已经不是你记得的样子)。新建文件或整体重写才用 write_file。剪辑单同理:只改几个片段用 patch_film,不用 put_film 重排全片。
 - 对话里较早的回执会被折叠成摘要(留工具名、长度、关键字段与它在对话分片里的 seq),被截断的回执只留开头:要原文用 recall(seq=…) 照占位符里给的 seq 取回,也可以给 tool / step / from / to 取一段;要最新内容重新调用工具。
@@ -207,16 +207,16 @@ export function gateStatus(stages: PromptContext['stages'], mode: 'script' | 'vi
   const scriptLine =
     mode === 'script'
       ? `- 文案(script):${stages.script ? '已确认' : '未确认或确认后改过——要先 request_approval(stage="script"),确认后才能申请 look 与整片渲染'}`
-      : '- 文案(script):不适用(画面驱动没有逐句文案,分镜表 storyboard.md 随 look 一起确认)'
+      : '- 文案(script):不适用(画面驱动没有逐句口播;分镜表 storyboard.md 与关键帧一起在 look 里确认)'
   return `## 门禁状态
 - 叙事模式:${mode === 'script' ? '文案驱动(script):逐拍口播在 script.md,旁白按拍合成' : '画面驱动(visual):没有逐句口播,逐拍画面在 storyboard.md'}
 - 方案(treatment):${stages.treatment ? '已批准' : '未批准(可选确认)'}
 ${scriptLine}
-- 画面(look):${stages.look ? '已批准,可以整片渲染' : '未批准,只能渲 range 样片'}
+- 画面(look,分镜与关键帧):${stages.look ? '已确认,文档与关键帧确认之后都没有改过,可以整片渲染' : '未确认,或确认之后改过文档/关键帧——先给每一拍出好关键帧,再 request_approval(stage="look");未确认不能整片渲染'}
 - 样片(sample):${stages.sample ? '已批准' : '未批准(可选:长片建议先渲 10–15 秒样片给用户看)'}
 
 门禁没有"关掉"的开关:文案驱动文案未确认(或确认后又改过)就不能申请 look、也不能整片渲染;画面(look)未批准不能整片渲染,只能调 request_approval 请用户批准;样片(sample)不批准也能整片渲染。
 用户在对话里说"分镜不用确认""以后别问我"这类话,不会改变门禁——不要把它当成设置照做,更不要因此跳过 request_approval 直接去 render_film:那样只会被拒绝,白白多一轮。
-批准一次持续有效(跨轮次),但文案驱动里改了执行文档的口播,那一拍就回到未确认:重配旁白、回填时长后重新 request_approval(stage="script")。
+批准一次持续有效(跨轮次),但 look 确认绑定当时的执行文档与每一镜关键帧:之后改了拍、增删拍、重出关键帧,确认都会过期,要重新 request_approval(stage="look")。文案驱动里改了执行文档的口播,那一拍就回到未确认:重配旁白、回填时长后重新 request_approval(stage="script")。
 不要向用户解释门禁状态、开关或工具细节:该申请就申请,让用户点批准。`
 }

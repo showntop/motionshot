@@ -65,6 +65,14 @@ const aliveRounds = (): number[] =>
     .filter((row) => row.status !== 'voided')
     .map((row) => row.round)
 
+/** 分镜确认的前置:执行文档有拍,且每一拍都出好了关键帧(确认会绑定文档与关键帧) */
+function seedLook(): void {
+  writeFileSync(join(dir, 'storyboard.md'), '## 01 · 开场 · 2s\n画面: 黑底出一行字\n短标题字: 开场\n关键帧: 1s 出字\n')
+  mkdirSync(join(dir, '.state/stills'), { recursive: true })
+  writeFileSync(join(dir, '.state/stills/01.png'), 'png')
+  workspace.attachStill('01', '.state/stills/01.png')
+}
+
 /** 这几轮分片里的全部事件行(按轮次从旧到新) */
 const shardLines = (rounds: number[] = aliveRounds()): Array<Record<string, any>> => rounds.flatMap((round) => readShard(dir, round) as unknown as Array<Record<string, any>>)
 
@@ -399,6 +407,7 @@ describe('工具循环', () => {
   })
 
   it('门禁只能由用户批准:拒绝后未通过,批准后才通过', async () => {
+    seedLook()
     const ask = { role: 'assistant', content: null, tool_calls: [toolCall('g1', 'request_approval', { stage: 'look', summary: '静帧' }) ] } as LLMMessage
     const loop = agent([ask, final('继续改'), ask, final('开渲')])
     expect((await loop.send('做片')).status).toBe('paused')
@@ -420,6 +429,7 @@ describe('工具循环', () => {
   })
 
   it('"按你的建议来"也算批准:不会让模型反复请求批准', async () => {
+    seedLook()
     const ask = { role: 'assistant', content: null, tool_calls: [toolCall('g2', 'request_approval', { stage: 'look', summary: '静帧' }) ] } as LLMMessage
     const loop = agent([ask, final('开渲')])
     await loop.send('做片')
@@ -478,6 +488,7 @@ describe('托管', () => {
     })
 
   it('门禁自动批准:这一轮不停下来,检查点写上,决策日志写明是托管批的', async () => {
+    seedLook()
     const events: unknown[] = []
     const loop = autoAgent(
       [
@@ -552,6 +563,7 @@ describe('托管', () => {
   })
 
   it('托管连续答复有上限:超过就停下来交回用户,不会无限自己批准下去', async () => {
+    seedLook()
     const ask = (id: string): LLMMessage => ({ role: 'assistant', content: null, tool_calls: [toolCall(id, 'request_approval', { stage: 'look', summary: '再确认一次' })] })
     const responses = Array.from({ length: 20 }, (_, index) => ask(`a${index}`))
     const loop = autoAgent(responses)
@@ -562,6 +574,7 @@ describe('托管', () => {
   })
 
   it('关掉托管就回到手动:每个挂起都停下来等用户', async () => {
+    seedLook()
     const loop = autoAgent([
       { role: 'assistant', content: null, tool_calls: [toolCall('a', 'request_approval', { stage: 'look', summary: '分镜好了' })] },
       final('做完了'),

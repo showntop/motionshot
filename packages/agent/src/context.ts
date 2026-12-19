@@ -7,7 +7,7 @@ import type { FilmWorkspace } from './film-workspace.js'
 import { materialsReport, usageLabel } from './materials.js'
 import type { LLMMessage } from './llm.js'
 import { gateStatus } from './prompt.js'
-import { modeOf, readScriptDoc, readScriptLocks, readScriptNotes, scriptStatus } from './script.js'
+import { lookStatus, modeOf, readScriptDoc, readScriptLocks, readScriptNotes, scriptStatus } from './script.js'
 
 /** 单条记忆的字数上限:记结论,不记正文 */
 export const MEMORY_TEXT_LIMIT = 80
@@ -275,6 +275,7 @@ function scriptSection(workspace: FilmWorkspace): string {
   if (!status.exists) {
     lines.push(`叙事模式:${label}——还没有 ${status.file}。`)
   } else {
+    const look = lookStatus(workspace, mode)
     const approval =
       mode === 'script'
         ? status.approved
@@ -282,8 +283,22 @@ function scriptSection(workspace: FilmWorkspace): string {
           : status.stale
             ? `文案确认之后又改过(${status.changed.join('、')}):要重新 request_approval(stage="script")`
             : '文案未确认'
-        : '分镜表还没确认(随 look 一起确认)'
+        : look.approved
+          ? '分镜与关键帧已确认'
+          : look.stale
+            ? `分镜与关键帧确认之后又改过(分镜:${look.changed.join('、') || '无'};关键帧:${look.changedStills.join('、') || '无'}):要重出关键帧并重新 request_approval(stage="look")`
+            : '分镜与关键帧还没确认(出齐每拍关键帧后 request_approval(stage="look") 一起确认)'
     lines.push(`叙事模式:${label},${status.beats.length} 拍,合计 ${status.totalSeconds} 秒;${approval}。`)
+    if (mode === 'script') {
+      const lookLine = look.approved
+        ? '分镜与关键帧已确认'
+        : look.stale
+          ? `分镜与关键帧确认之后又改过(分镜:${look.changed.join('、') || '无'};关键帧:${look.changedStills.join('、') || '无'}):要重新 request_approval(stage="look")`
+          : '分镜与关键帧未确认'
+      lines.push(`${lookLine};还没出关键帧的拍:${look.missingStills.join('、') || '无'}(每拍用 render_stills 出关键帧后才能申请 look)。`)
+    } else if (look.missingStills.length > 0) {
+      lines.push(`还没出关键帧的拍:${look.missingStills.join('、')}(每拍用 render_stills(src="shots/<镜头 id>.html", ts=[关键帧秒]) 出好关键帧才能申请 look)。`)
+    }
   }
   if (locks.length > 0) lines.push(`用户手改过的拍(locked,patch_script 不能动,除非这一拍有批注):${locks.join('、')}`)
   if (notes.length > 0) {
@@ -306,14 +321,26 @@ function gaps(workspace: FilmWorkspace): string[] {
   const out: string[] = []
   const mode = modeOf(workspace)
   const script = scriptStatus(workspace, mode)
+  const look = lookStatus(workspace, mode)
   const planning = workspace.sourceFiles().includes('treatment.md') || Object.values(workspace.checkpoints()).some((row) => row.approved === true || Boolean(row.decision))
   if (!script.exists) {
     // 只有已经开工定方案(或明确是文案驱动)时才催执行文档:空片子和已有画面的存量片子不在这里报缺口
     if (mode === 'script' || planning) {
-      out.push(mode === 'script' ? '还没写文案 script.md:先把逐拍口播与画面写出来,check_script 核对后请用户确认。' : '还没写分镜表 storyboard.md:先把逐拍画面与声音写出来,再出关键帧请用户确认分镜。')
+      out.push(mode === 'script' ? '还没写文案 script.md:先把逐拍口播与画面写出来,check_script 核对后请用户确认。' : '还没写分镜表 storyboard.md:先把逐拍画面与声音写出来,再出关键帧请用户确认分镜与关键帧。')
     }
   } else {
-    if (script.stale) out.push(`文案确认之后改过 ${script.changed.length} 拍(${script.changed.join('、')}):重新确认后才能进入分镜确认与整片渲染。`)
+    if (mode === 'script' && script.stale) out.push(`文案确认之后改过 ${script.changed.length} 拍(${script.changed.join('、')}):重新确认后才能进入分镜确认与整片渲染。`)
+    if (look.stale) {
+      const bits = [
+        look.changed.length ? `分镜改过:${look.changed.join('、')}` : '',
+        look.changedStills.length ? `关键帧变了:${look.changedStills.join('、')}` : '',
+        look.removed.length ? `分镜删了:${look.removed.join('、')}` : '',
+      ].filter(Boolean)
+      out.push(`分镜与关键帧确认之后又改过(${bits.join(';')}):退回未确认,要重出关键帧并重新 request_approval(stage="look") 才能整片渲染。`)
+    }
+    if (look.missingStills.length > 0 && (mode === 'visual' || look.approval || workspace.images().length > 0 || (mode === 'script' && script.approved))) {
+      out.push(`这些拍还没有关键帧:${look.missingStills.join('、')}。用 render_stills(src="shots/<镜头 id>.html", ts=[这一拍的关键帧秒]) 出齐;申请 look 时每一拍都必须有关键帧。`)
+    }
     if (mode === 'script') {
       const noSay = script.beats.filter((beat) => !beat.fields.say?.trim()).map((beat) => beat.id)
       if (noSay.length > 0) out.push(`这些拍还没有口播:${noSay.join('、')}。`)
@@ -739,7 +766,8 @@ export function contextViewWithStats(
   // 门禁状态也放末尾:它每一步都在变,写进系统提示会让整段前缀缓存失效
   const mode = modeOf(workspace)
   const script = scriptStatus(workspace, mode)
-  const gate = gateStatus({ treatment: workspace.approved('treatment'), script: script.mode === 'script' ? script.approved : null, look: workspace.approved('look'), sample: workspace.approved('sample') }, mode)
+  const look = lookStatus(workspace, mode)
+  const gate = gateStatus({ treatment: workspace.approved('treatment'), script: script.mode === 'script' ? script.approved : null, look: look.approved, sample: workspace.approved('sample') }, mode)
   // 今天是哪天也放末尾:模型没有时钟,写「截至某天」只能凭印象猜年份。日期每天变,同样不能进前缀缓存
   const tail = [`今天 ${localToday()}(写「截至某天」就用它,不要凭印象写年份)`, state, gate].filter(Boolean).join('\n\n')
   const stateMessage = tail ? { role: 'user' as const, content: `${STATE_HEAD}\n${tail}\n${STATE_TAIL}` } : null

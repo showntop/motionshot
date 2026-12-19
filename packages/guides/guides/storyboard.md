@@ -37,7 +37,9 @@
 
 1. 定方案(`treatment.md`)→ 用 `update_film(mode="visual")` 定成画面驱动。
 2. 写 `storyboard.md`,用 `patch_script` 按拍写。
-3. 推荐风格与结构(`propose_options`),出关键帧(`render_stills`),`request_approval(stage="look")` 确认分镜表与关键帧。
+3. 推荐风格与结构(`propose_options`),然后给**每一拍**出好关键帧:`render_stills(src="shots/<镜头 id>.html", ts=[这一拍的关键帧秒])`。关键帧按镜头挂接,缺任何一拍都不能申请确认。同一镜要展示多个时刻就一次调用里给同一个 `src` 多一行(batch),会挂成多张;下一次调用整组替换这一镜。出齐后 `request_approval(stage="look")` 请用户确认分镜表与关键帧。
+   - 确认页是逐镜审片台:一次看一镜,舞台是关键帧(点图看大图;多张可切缩略带或宫格;可只看关键帧),短标题字等字段与这一镜的修改意见框并排,底部逐拍轨道可切镜。确认绑定当时的 `storyboard.md` 与每一镜关键帧(张数和顺序都算)。确认之后改分镜、增删拍或重出关键帧都会让确认过期,要重新出关键帧并重新申请 `look`。
+   - 用户不批准或指出第几镜要改:按意见改 `storyboard.md`,重出受影响镜头的关键帧,再重新申请 `look`。
 4. 确认后用 `write_shots` 让写手并行写镜头页(不传 shots 就按分镜表的拍来写),再排剪辑单、配乐、渲染。
 5. 没有逐句旁白,不需要 `generate_voice`;只有一段用户明确要的旁白时才用 `generate_voice(text=…)`。
 

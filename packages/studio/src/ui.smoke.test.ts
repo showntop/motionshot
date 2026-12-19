@@ -1,14 +1,15 @@
 // 工作台 UI 冒烟:只覆盖黄金路径(首页 → 开片 → 发一句 → 看到回复 → 刷新还在)。
 // 默认跳过,避免每次离线测试都起浏览器;本地用 MOTIONSHOT_UI=1 pnpm smoke:ui 跑。
 // 浏览器优先用 MOTIONSHOT_CHROME / 系统 Chrome / 本机 ms-playwright 缓存;都没有就跳过。
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { chromium, type Browser } from 'playwright-core'
-import { ScriptedLLM, type LLMMessage } from '@motionshot/agent'
+import { FilmWorkspace, ScriptedLLM, toolCall, type LLMMessage } from '@motionshot/agent'
 import { createCapabilities } from '@motionshot/capabilities'
 import { libraryRoot, writeFilmMeta } from '@motionshot/protocol'
+import { filmRecord, libraryService, openLibraryDatabase } from '@motionshot/store'
 import { startStudioServer } from './server.js'
 
 const fetchImpl = (async () => new Response('{}', { status: 200 })) as unknown as typeof fetch
@@ -38,6 +39,24 @@ const executablePath = chromePath()
 const enabled = process.env.MOTIONSHOT_UI === '1' && Boolean(executablePath)
 
 const final = (text: string): LLMMessage => ({ role: 'assistant', content: text })
+
+/** 往服务端自己的库里给这部片子挂关键帧:确认页按镜头取关键帧(可一镜多张) */
+function attachStills(workspace: string, film: string, dir: string, stills: Record<string, string | string[]>): void {
+  const libRoot = libraryRoot(root)
+  const database = openLibraryDatabase(libRoot)
+  try {
+    const found = libraryService(libRoot, database.driver).findFilm(workspace, film)
+    if (!found) throw new Error(`库里没有这部片子:${workspace}/${film}`)
+    const ws = new FilmWorkspace(dir, filmRecord(database.driver, found.film.id))
+    for (const [shot, refs] of Object.entries(stills)) {
+      const list = Array.isArray(refs) ? refs : [refs]
+      if (list.length === 1) ws.attachStill(shot, list[0]!)
+      else ws.attachStills(shot, list)
+    }
+  } finally {
+    database.close()
+  }
+}
 
 let browser: Browser | null = null
 let studio: Awaited<ReturnType<typeof startStudioServer>> | null = null
@@ -299,11 +318,160 @@ describe.skipIf(!enabled)('工作台 UI 冒烟', () => {
     expect(await page.textContent('#scriptView .sc-stage-beat[data-beat="02"] [data-beat-state]')).toBe('已改')
     await selectBeat('01')
     expect(await page.textContent('#scriptView .sc-stage-beat[data-beat="01"] [data-beat-state]')).toBe('已确认')
+    // 文案已确认后仍可批注:新批注落在这一拍,随下一条消息交给 agent
+    await page.hover('#scriptView [data-beat="01"] [data-sfield="visual"]')
+    await page.click('#scriptView [data-beat="01"] [data-field-note="visual"]')
+    await page.waitForSelector('#scFloat:not([hidden]) [data-note-text]')
+    await page.fill('#scFloat [data-note-text]', '确认后再补一条批注')
+    await page.click('#scFloat [data-sc-act="note-save"]')
+    await page.waitForSelector('#scAnnots [data-note-chip="n2"]')
+    expect(await page.textContent('#scriptView .sc-top')).toContain('改动了 1 拍')
     // 新建片子:上一部的文案、视图与舞台立刻清掉,落到新片子的起手页
     await page.click('.wsfilm.add')
     await page.waitForSelector('#wsFilmTitle:has-text("新片子")', { timeout: 10_000 })
     await page.waitForSelector('#scriptView', { state: 'hidden' })
     expect(await page.locator('#scriptView .sc-beat').count()).toBe(0)
+    expect(pageErrors).toEqual([])
+  }, 90_000)
+
+  it('分镜与关键帧确认页:逐镜核对、写意见、批准并过期重新确认', async () => {
+    root = mkdtempSync(join(tmpdir(), 'motionshot-ui-'))
+    studio = await startStudioServer({
+      rootDir: root,
+      port: 0,
+      capabilities: createCapabilities({ env: {}, fetchImpl }),
+      llm: new ScriptedLLM([
+        { role: 'assistant', content: null, tool_calls: [toolCall('a', 'request_approval', { stage: 'look', summary: '分镜与关键帧好了' })] },
+        final('分镜已确认,继续做'),
+        final('已按意见修改'),
+      ]),
+    })
+    const base = `http://127.0.0.1:${studio.url.split(':').pop()}`
+    await fetch(`${base}/api/workspaces`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ title: 'demo', film: true }) })
+    const dir = join(libraryRoot(root), 'demo/main')
+    writeFilmMeta(dir, { mode: 'visual' })
+    writeFileSync(
+      join(dir, 'storyboard.md'),
+      ['## 01 · 开场 · 3s', '画面: 黑底出一行字', '短标题字: 开场', '关键帧: 2s 出字', '拍点: 0, 1.5, 3', '', '## 02 · 收尾 · 3s', '画面: 白底收束', '短标题字: 收尾', '关键帧: 1.5s 收束', ''].join('\n'),
+    )
+    mkdirSync(join(dir, '.state/stills'), { recursive: true })
+    const tinyPng = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64')
+    writeFileSync(join(dir, '.state/stills/01.png'), tinyPng)
+    writeFileSync(join(dir, '.state/stills/01-b.png'), tinyPng)
+    writeFileSync(join(dir, '.state/stills/02.png'), tinyPng)
+    attachStills('demo', 'main', dir, { '01': ['.state/stills/01.png', '.state/stills/01-b.png'], '02': '.state/stills/02.png' })
+    // 让 agent 挂起一次 look 确认
+    const talk = await fetch(`${base}/api/workspaces/demo/films/main/agent`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ message: '请把分镜发来确认' }),
+    })
+    await talk.text()
+    browser = await chromium.launch({ headless: true, executablePath: executablePath! })
+    const page = await browser.newPage({ viewport: { width: 1280, height: 900 } })
+    const pageErrors: string[] = []
+    page.on('pageerror', (error) => pageErrors.push(error.message))
+    await page.addInitScript(() => localStorage.setItem('motionshot.selection', JSON.stringify({ workspace: 'demo', film: 'main' })))
+    await page.goto(studio.url, { waitUntil: 'domcontentloaded' })
+    // 默认落在分镜页:页头读 look 状态并给确认页入口;对话栏里是逐镜确认卡
+    await page.waitForSelector('#scriptView:not([hidden]) .sc-beat', { timeout: 20_000 })
+    expect(await page.textContent('#scriptView .sc-top')).toContain('待你确认')
+    await page.waitForSelector('#msgs .lk-ask .lk-ask-row')
+    expect(await page.locator('#msgs .lk-ask .lk-ask-row').count()).toBe(2)
+    // 确认卡里每镜带关键帧缩略图,能直接看效果;缺关键帧不会误报「已齐」
+    expect(await page.locator('#msgs .lk-ask .lk-ask-thumb img').count()).toBe(2)
+    expect(await page.textContent('#msgs .lk-ask .lk-ask-meta')).toContain('关键帧已齐')
+    expect(await page.textContent('#viewReview')).toContain('关键帧')
+    // 有画面时确认卡浮在舞台上:能收起成细栏再展开,不挡画面
+    mkdirSync(join(dir, 'shots'), { recursive: true })
+    writeFileSync(join(dir, 'shots/01.html'), '<!doctype html><html><body style="background:#111"></body></html>')
+    writeFileSync(join(dir, 'shots/02.html'), '<!doctype html><html><body style="background:#222"></body></html>')
+    writeFileSync(join(dir, 'film.html'), '<!doctype html><html><body><section id="shots"><iframe at="0" data-shot="01" id="shot-01" src="shots/01.html#t=0,3"></iframe><iframe at="3" data-shot="02" id="shot-02" src="shots/02.html#t=0,3"></iframe></section></body></html>')
+    await page.reload({ waitUntil: 'domcontentloaded' })
+    await page.waitForSelector('#overlay:not([hidden]) .lk-ask .lk-ask-row', { timeout: 20_000 })
+    expect(await page.locator('#overlay .lk-ask .lk-ask-thumb img').count()).toBe(2)
+    await page.click('#overlay .lk-ask [data-ask-toggle]')
+    await page.waitForSelector('#overlay .ask-mini')
+    expect(await page.locator('#overlay .lk-ask').count()).toBe(0)
+    expect(await page.getAttribute('#overlay', 'class')).toContain('is-collapsed')
+    await page.click('#overlay .ask-mini')
+    await page.waitForSelector('#overlay .lk-ask .lk-ask-row')
+    expect(await page.locator('#overlay .ask-mini').count()).toBe(0)
+    // 切到确认页:逐镜审片台,一次看一镜;画面/时间线/浮层让开
+    await page.click('#viewReview')
+    await page.waitForSelector('#lookView:not([hidden]) .lk-stage')
+    expect(await page.locator('#lookView .lk-shot-cell').count()).toBe(2)
+    expect(await page.locator('#screen').isHidden()).toBe(true)
+    expect(await page.locator('#timeline').isHidden()).toBe(true)
+    expect(await page.locator('#overlay').isHidden()).toBe(true)
+    const info01 = await page.textContent('#lookView .lk-info')
+    expect(info01).toContain('画面')
+    expect(info01).toContain('短标题字')
+    expect(info01).toContain('关键帧')
+    // 第一镜有两张关键帧:舞台一张 + 下面缩略带;只看关键帧收起文字叠加;宫格展示两张点开看大图
+    expect(await page.locator('#lookView .lk-main-shot').count()).toBe(1)
+    expect(await page.locator('#lookView .lk-strip-thumb').count()).toBe(2)
+    expect(await page.locator('#lookView .lk-stage-head').count()).toBe(1)
+    await page.click('#lookView [data-look-only]')
+    await page.waitForSelector('#lookView .lk-stage.only')
+    expect(await page.locator('#lookView .lk-stage-head').count()).toBe(0)
+    expect(await page.locator('#lookView .lk-info').isHidden()).toBe(true)
+    await page.click('#lookView [data-look-only]')
+    await page.waitForSelector('#lookView .lk-stage:not(.only) .lk-stage-head')
+    await page.click('#lookView [data-look-grid]')
+    await page.waitForSelector('#lookView .lk-grid-stills .lk-grid-cell')
+    expect(await page.locator('#lookView .lk-grid-cell').count()).toBe(2)
+    await page.click('#lookView [data-look-grid]')
+    await page.waitForSelector('#lookView .lk-main-shot')
+    await page.click('#lookView [data-look-still="1"]')
+    await page.waitForSelector('#lookView .lk-strip-thumb.on[data-look-still="1"]')
+    expect(await page.textContent('#lookView .lk-stage-head')).toContain('关键帧 2/2')
+    // 切到第 02 镜写意见后直接批准并继续:记录绑定的文档与关键帧
+    await page.click('#lookView .lk-shot-cell[data-look-beat="02"]')
+    await page.waitForSelector('#lookView .lk-stage-head:has-text("收尾")')
+    expect(await page.textContent('#lookView #lkBarHint')).toContain('逐镜看分镜和关键帧')
+    // 修改意见输入框默认收起,右下角按钮常驻;点开写意见并确认后才记下
+    expect(await page.locator('#lookView .lk-opinion-pop').isHidden()).toBe(true)
+    await page.click('#lookView [data-look-opinion-toggle]')
+    await page.waitForSelector('#lookView .lk-opinion-pop:not([hidden]) [data-look-opinion="02"]')
+    await page.fill('#lookView [data-look-opinion="02"]', '短标题字改成收尾(改)')
+    await page.click('#lookView [data-look-opinion-confirm]')
+    await page.waitForSelector('#lookView .lk-opinion-pop', { state: 'hidden' })
+    expect(await page.getAttribute('#lookView .lk-shot-cell[data-look-beat="02"]', 'class')).toContain('noted')
+    expect(await page.getAttribute('#lookView [data-look-opinion-toggle]', 'class')).toContain('has')
+    expect(await page.textContent('#lookView .lk-op-cell[data-look-beat="02"]')).toContain('短标题字改成收尾')
+    await page.click('#lookView [data-look-approve]')
+    await page.waitForSelector('#lookView .lk-top .sc-pill.ok', { timeout: 20_000 })
+    await page.waitForSelector('#msgs .m-agent:has-text("分镜已确认,继续做")', { timeout: 20_000 })
+    const approved = (await fetch(`${base}/api/workspaces/demo/films/main`).then((res) => res.json())) as Record<string, any>
+    expect(approved.pending).toBeNull()
+    expect(approved.look).toMatchObject({ approved: true, stale: false })
+    // 改一拍分镜:确认过期,确认页标出改过的那一镜
+    const beat = approved.script.beats[0]
+    await fetch(`${base}/api/workspaces/demo/films/main/script-beat`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ op: 'save', id: '01', baseHash: beat.hash, fields: { visual: '改成暖色底', screen: '开场', keyframe: '2s 出字' } }),
+    })
+    await page.reload({ waitUntil: 'domcontentloaded' })
+    await page.waitForSelector('#viewScript:not([hidden])', { timeout: 20_000 })
+    await page.click('#viewScript')
+    await page.waitForSelector('#scriptView:not([hidden]) .sc-beat', { timeout: 20_000 })
+    expect(await page.textContent('#scriptView .sc-top')).toContain('已确认 · 有改动')
+    await page.click('#viewReview')
+    await page.waitForSelector('#lookView:not([hidden]) .lk-stage')
+    expect(await page.textContent('#lookView .lk-top')).toContain('有改动')
+    expect(await page.textContent('#lookView .lk-stage-head')).toContain('确认后改过')
+    expect(await page.textContent('#lookView .lk-top [data-look-approve]')).toContain('重新确认')
+    // 不满意:当前镜点右下角按钮写意见、确认添加,再发给 agent 改
+    await page.click('#lookView [data-look-opinion-toggle]')
+    await page.fill('#lookView [data-look-opinion="01"]', '画面再亮一点')
+    await page.click('#lookView [data-look-opinion-confirm]')
+    await page.click('#lookView [data-look-reject]')
+    await page.waitForSelector('#msgs .m-agent:has-text("已按意见修改")', { timeout: 20_000 })
+    expect(await page.textContent('#msgs')).toContain('不批准,我要改')
+    expect(await page.textContent('#msgs')).toContain('第 01 镜')
+    expect(await page.textContent('#msgs')).toContain('画面再亮一点')
     expect(pageErrors).toEqual([])
   }, 90_000)
 })

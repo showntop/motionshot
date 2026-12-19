@@ -392,18 +392,38 @@ export class FilmWorkspace {
     this.record.rememberAsset({ callKey: key, ref, sha256: hashOf(content), bytes: content.length })
   }
 
-  /** 镜头 id → 关键帧(联系表)相对路径:分镜墙按它取图 */
-  stillsByShot(): Record<string, string> {
-    const out: Record<string, string> = {}
+  /** 镜头 id → 关键帧列表(按挂接顺序):分镜墙与确认页按它取图 */
+  stillsByShot(): Record<string, string[]> {
+    const grouped = new Map<string, Array<{ index: number; ref: string }>>()
     for (const row of this.record.assets()) {
-      if (row.callKey.startsWith(STILL_KEY)) out[row.callKey.slice(STILL_KEY.length)] = row.ref
+      if (!row.callKey.startsWith(STILL_KEY)) continue
+      const rest = row.callKey.slice(STILL_KEY.length)
+      const sep = rest.lastIndexOf(':')
+      if (sep <= 0) continue
+      const shot = rest.slice(0, sep)
+      const index = Number(rest.slice(sep + 1))
+      if (!shot || !Number.isInteger(index) || index < 0) continue
+      const list = grouped.get(shot) ?? []
+      list.push({ index, ref: row.ref })
+      grouped.set(shot, list)
     }
+    const out: Record<string, string[]> = {}
+    for (const [shot, list] of grouped) out[shot] = list.sort((a, b) => a.index - b.index).map((item) => item.ref)
     return out
   }
 
-  /** 把关键帧挂到镜头上:联系表按镜头 id 记,换了关键帧就覆盖 */
+  /** 把一组关键帧挂到镜头上:整组替换这一镜之前的图,顺序就是展示顺序 */
+  attachStills(shot: string, refs: string[]): void {
+    const prefix = `${STILL_KEY}${shot}:`
+    for (const row of this.record.assets()) {
+      if (row.callKey.startsWith(prefix)) this.record.forgetAsset(row.id)
+    }
+    refs.forEach((ref, index) => this.remember(`${prefix}${String(index).padStart(3, '0')}`, ref))
+  }
+
+  /** 把一张关键帧挂到镜头上:替换这一镜之前的图 */
   attachStill(shot: string, ref: string): void {
-    this.remember(`${STILL_KEY}${shot}`, ref)
+    this.attachStills(shot, [ref])
   }
 
   /** 上一次成功渲染的成片:整片键与输出文件名;记的成片不在了就算没有 */

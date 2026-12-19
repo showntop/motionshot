@@ -19,7 +19,7 @@ import { systemPrompt } from './prompt.js'
 import { audioSources } from './audio.js'
 import { budgetVerdict, costBudgetFromEnv, currencyFromEnv, estimateCost, formatCost, paidToolThresholdFromEnv, pricesFromEnv, toolCostsFromEnv, type CostBudget } from './cost.js'
 import { FilmWorkspace } from './film-workspace.js'
-import { approvalDecisionOf, modeOf, readScriptDoc } from './script.js'
+import { approvalDecisionOf, lookDecisionOf, modeOf, readScriptDoc } from './script.js'
 
 export type AgentEvent =
   | { type: 'assistant'; text: string }
@@ -553,7 +553,12 @@ export class Agent {
       const approved = choice === 'approve' ? true : choice === 'reject' ? false : isApproval(text)
       if (approved) {
         // 文案确认记下确认那一刻每一拍的内容指纹:之后改哪一拍,只有那一拍过期
-        const decision = stage === 'script' ? approvalDecisionOf(readScriptDoc(this.workspace, modeOf(this.workspace)).doc.beats) : undefined
+        // 分镜与关键帧确认同时记下每一拍与每个镜头的关键帧:文档或关键帧变了都要重新确认
+        const decision = stage === 'script'
+          ? approvalDecisionOf(readScriptDoc(this.workspace, modeOf(this.workspace)).doc.beats)
+          : stage === 'look'
+            ? lookDecisionOf(this.workspace)
+            : undefined
         this.human().approve(stage, { summary: pending.pause.question, ...(decision ? { decision } : {}) })
       }
       this.workspace.appendDecision({

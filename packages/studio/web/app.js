@@ -65,6 +65,9 @@ const S = {
   roundStart: null,
   /** 进度卡是否收起成画面角上的圆形进度 */
   makeCollapsed: false,
+  /** 舞台上的确认卡是否收起成一条细栏;记着是哪一次挂起,换一次就重新展开 */
+  askCollapsed: false,
+  askKey: '',
   /** 这部片子的事件订阅与已收到的最后一条事件序号 */
   es: null,
   lastId: 0,
@@ -93,6 +96,14 @@ const S = {
   docPreambleOpen: false,
   docPlaying: false,
   docPlayTime: 0,
+  /** 分镜与关键帧确认页:当前选中镜、每镜意见、单图/宫格/只看关键帧与当前对应哪一次确认 */
+  lookBeat: null,
+  lookNotes: {},
+  lookKey: '',
+  lookOnlyStill: false,
+  lookGrid: false,
+  lookStillAt: {},
+  lookOpinionOpen: false,
 }
 const clock = { t: 0, total: 0, playing: false }
 let docPlayRaf = 0
@@ -182,10 +193,19 @@ async function open(workspace, film, options = {}) {
   S.inflight = null
   S.roundStart = null
   S.makeCollapsed = false
+  S.askCollapsed = false
+  S.askKey = ''
   S.pendingFilm = null
   S.pendingFilmKickoff = false
   S.docFloat = null
   S.factCheck.clear()
+  S.lookBeat = null
+  S.lookNotes = {}
+  S.lookKey = ''
+  S.lookOnlyStill = false
+  S.lookGrid = false
+  S.lookStillAt = {}
+  S.lookOpinionOpen = false
   resetDocView()
   pausePlayback()
   // 返修态是某一部片子的:换片或回工作区就退出,免得在新片子上误加返修位置
@@ -203,6 +223,7 @@ async function open(workspace, film, options = {}) {
   S.progress = null
   S.view = null
   $('scriptView')?.replaceChildren()
+  $('lookView')?.replaceChildren()
   renderAll()
   await reload()
   const attached = attach()
@@ -255,10 +276,19 @@ async function openWorkspace(workspace) {
   S.inflight = null
   S.roundStart = null
   S.makeCollapsed = false
+  S.askCollapsed = false
+  S.askKey = ''
   S.pendingFilm = null
   S.pendingFilmKickoff = false
   S.docFloat = null
   S.factCheck.clear()
+  S.lookBeat = null
+  S.lookNotes = {}
+  S.lookKey = ''
+  S.lookOnlyStill = false
+  S.lookGrid = false
+  S.lookStillAt = {}
+  S.lookOpinionOpen = false
   resetDocView()
   pausePlayback()
   // 返修态属于刚才那部片子:回到工作区就退出
@@ -354,8 +384,17 @@ function goHome() {
   S.inflight = null
   S.roundStart = null
   S.makeCollapsed = false
+  S.askCollapsed = false
+  S.askKey = ''
   S.docFloat = null
   S.factCheck.clear()
+  S.lookBeat = null
+  S.lookNotes = {}
+  S.lookKey = ''
+  S.lookOnlyStill = false
+  S.lookGrid = false
+  S.lookStillAt = {}
+  S.lookOpinionOpen = false
   resetDocView()
   pausePlayback()
   // 回首页就把上次的落点忘掉:刷新回来还是首页,而不是又跳回那部片子
@@ -1587,14 +1626,33 @@ function scriptHeadHtml(st, script) {
   const busy = Boolean(S.streaming || st?.busy)
   const pause = S.streaming ? S.livePause : st?.pending
   const pendingScript = pause?.kind === 'approval' && pause.stage === 'script'
+  const pendingLook = pause?.kind === 'approval' && pause.stage === 'look'
+  const look = st?.look ?? null
   const need = needsVoiceBeats(script)
   const changed = [...(script.changed ?? []), ...(script.removed ?? []).map((id) => `${id}(删)`)]
   const modeTip = mode === 'script'
     ? '文案驱动:逐拍写口播,确认后按拍合成旁白'
-    : '画面驱动:分镜表随「分镜与关键帧」确认一起确认;这里可以改每一拍的画面、短标题字与拍点'
+    : '画面驱动:分镜表与关键帧一起在「分镜与关键帧」确认;这里可以改每一拍的画面、短标题字与拍点,改完要重新确认'
   let status = '<span class="sc-pill">还没写</span>'
   if (script.exists) {
-    if (script.approved && !script.stale) {
+    if (mode === 'visual') {
+      // 画面驱动没有文案门禁:页头状态读分镜与关键帧确认(look),改了文档或关键帧就过期
+      if (look?.approved && !look.stale) {
+        const when = look.approvedAt ? ` · ${new Date(look.approvedAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })}` : ''
+        status = `<span class="sc-pill ok" title="分镜与关键帧已确认。之后改了分镜表或重出关键帧,这里会变回待确认。">${ic('i-check')}已确认${when}</span>`
+      } else if (look?.stale) {
+        const bits = [
+          look.changed?.length ? `分镜改过 ${look.changed.join('、')}` : '',
+          look.changedStills?.length ? `关键帧变了 ${look.changedStills.join('、')}` : '',
+          look.removed?.length ? `删了 ${look.removed.join('、')}` : '',
+        ].filter(Boolean)
+        status = `<span class="sc-pill warn" title="${esc(`分镜与关键帧确认之后又改过:${bits.join(';')}。改了分镜或重出关键帧后要重新确认。`)}">已确认 · 有改动</span>`
+      } else if (pendingLook) {
+        status = `<span class="sc-pill warn" title="分镜与关键帧正在等你确认:在确认页逐镜看一遍,批准或提出要改的镜头。">待你确认</span>`
+      } else {
+        status = `<span class="sc-pill" title="分镜与关键帧还没确认:出齐每拍关键帧后,在确认页一起确认分镜表与关键帧。">未确认</span>`
+      }
+    } else if (script.approved && !script.stale) {
       const when = script.approvedAt ? ` · ${new Date(script.approvedAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })}` : ''
       const tip = `文案已确认${script.approvedAt ? `(${new Date(script.approvedAt).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })})` : ''}。改哪一拍只有那一拍会过期,旁白与时长照旧。`
       status = `<span class="sc-pill ok" title="${esc(tip)}">${ic('i-check')}已确认${when}</span>`
@@ -1602,9 +1660,7 @@ function scriptHeadHtml(st, script) {
       const tip = `确认之后又改了 ${changed.length} 拍:${changed.join('、')}。改动的拍要重新配旁白并回填时长。`
       status = `<span class="sc-pill warn" title="${esc(tip)}">已确认 · 改动了 ${changed.length} 拍</span>`
     } else {
-      const tip = mode === 'script'
-        ? `文案还没确认${pendingScript ? ':agent 正在等你确认' : ''}。确认后才能进分镜确认与整片渲染。`
-        : modeTip
+      const tip = `文案还没确认${pendingScript ? ':agent 正在等你确认' : ''}。确认后才能进分镜确认与整片渲染。`
       status = `<span class="sc-pill" title="${esc(tip)}">未确认</span>`
     }
   }
@@ -1639,6 +1695,16 @@ function scriptHeadHtml(st, script) {
               : '确认文案后 agent 才能进分镜确认与整片渲染'
       const voiceWhy = !done && !missing.length && !busy && need.length ? ` · 这些拍要配旁白:${need.join('、')}` : ''
       confirm = `<button class="btn btn-accent" type="button" data-script-confirm ${disabled ? 'disabled' : ''} title="${esc(why + voiceWhy)}">${esc(label)}</button>`
+    }
+  } else if (mode === 'visual' && script.exists) {
+    if (pendingLook) {
+      confirm = `<button class="btn btn-accent" type="button" data-open-look title="逐镜看分镜与关键帧,批准或提出要改的镜头">看确认页</button>`
+    } else if (!(look?.approved && !look.stale)) {
+      const missing = look?.missingStills?.length ?? 0
+      const tip = missing > 0
+        ? `还有 ${missing} 拍没有关键帧:先去确认页看分镜,缺的关键帧让 agent 补`
+        : look?.stale ? '确认之后又改过分镜或关键帧:去确认页核对并重新确认' : '逐镜核对分镜与关键帧并确认'
+      confirm = `<button class="btn btn-accent" type="button" data-open-look title="${esc(tip)}">看确认页</button>`
     }
   }
   const seconds = Math.round((script.totalSeconds ?? 0) * 10) / 10
@@ -2466,6 +2532,554 @@ function jumpToBeat(id) {
   setTimeout(() => stage.classList.remove('flash'), 1200)
 }
 
+// ───────── 关键帧页(逐镜审片台):一次看一镜,背景是这一镜的关键帧 ─────────
+const LOOK_FIELDS = {
+  visual: ['visual', 'screen', 'keyframe', 'sound', 'transition', 'beat', 'facts'],
+  script: ['visual', 'say', 'screen', 'keyframe', 'sound', 'transition', 'beat', 'facts'],
+}
+const cleanNote = (value) => String(value ?? '').replace(/\s+/g, ' ').trim()
+/** 这一镜的关键帧列表:优先逐拍给的,读不到再退回库里的镜头索引 */
+const stillsOf = (beat) => {
+  if (Array.isArray(beat?.stills)) return beat.stills.filter(Boolean)
+  const fallback = S.state?.stillsByShot?.[beat?.id]
+  return Array.isArray(fallback) ? fallback.filter(Boolean) : []
+}
+const sameStills = (left, right) => {
+  const a = Array.isArray(left) ? left : []
+  const b = Array.isArray(right) ? right : []
+  return a.length === b.length && a.every((ref, index) => ref === b[index])
+}
+const keyframeSecOf = (beat) => {
+  const match = /(\d+(?:\.\d+)?)/.exec(String(beat?.fields?.keyframe ?? ''))
+  return match ? match[1] : ''
+}
+function lookFieldList(mode, beat) {
+  const base = LOOK_FIELDS[mode] ?? LOOK_FIELDS.visual
+  const extra = Object.keys(beat?.fields ?? {}).filter((key) => !base.includes(key) && key !== 'say' && String(beat.fields?.[key] ?? '').trim())
+  return [...base, ...extra]
+}
+const lookTime = (value) => (value ? new Date(value).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }) : '')
+const pendingLookOf = (pause) => (pause?.kind === 'approval' && pause.stage === 'look' ? pause : null)
+
+/** 一键确认页:从状态里的 look 与执行文档算出等待期间被改过的镜头 */
+function lookSnapshotDiff(beats, snapshot) {
+  if (!snapshot) return null
+  const ids = new Set(beats.map((beat) => beat.id))
+  const docs = []
+  const stills = []
+  for (const beat of beats) {
+    if ((snapshot.beats?.[beat.id] ?? '') !== beat.hash) docs.push(beat.id)
+    if (!sameStills(snapshot.stills?.[beat.id] ?? [], stillsOf(beat))) stills.push(beat.id)
+  }
+  const removed = Object.keys(snapshot.beats ?? {}).filter((id) => !ids.has(id))
+  return { docs, stills, removed, any: docs.length + stills.length + removed.length > 0 }
+}
+
+/** 一次挂起的身份:同一份问题重复渲染时保持收起/展开状态,换一次挂起就重新展开 */
+const askKeyOf = (pause) => `${pause?.kind ?? ''}:${pause?.stage ?? ''}:${String(pause?.question ?? '').slice(0, 80)}`
+
+/** 舞台确认卡收起后只留一条细栏:点一下展开,不挡画面 */
+function askMiniHtml(pause) {
+  const approval = pause.kind === 'approval'
+  const label = `等你确认 · ${approval ? (STAGE[pause.stage] ?? '确认') : '回答'}`
+  let peek = ''
+  if (approval && pause.stage === 'look') {
+    const beats = currentScript()?.beats ?? []
+    if (beats.length) {
+      const missing = beats.filter((beat) => stillsOf(beat).length === 0).length
+      peek = `${beats.length} 镜 · ${missing ? `还缺 ${missing} 张关键帧` : '关键帧已齐'}`
+    }
+  } else {
+    peek = shortText(String(pause.question ?? '').replace(/\s+/g, ' '), 42)
+  }
+  return `<div class="card-q qcard ask-mini" data-ask-toggle title="展开确认框">
+    <span class="q-tag">${ic('i-wand')}${esc(label)}</span>
+    <span class="ask-mini-peek">${esc(peek)}</span>
+    <button class="btn btn-compact" type="button" data-ask-toggle>展开</button>
+  </div>`
+}
+
+/** 浮层与对话栏里的 look 确认卡:逐镜缩略图与清单 + 去确认页的入口,批准/不批准照样能直接点 */
+function lookAskCardHtml(pause, overlay = false) {
+  const script = currentScript()
+  const beats = script?.beats ?? []
+  const snapshot = pause.look ?? null
+  const rows = beats.map((beat) => {
+    const stills = stillsOf(beat)
+    const primary = stills[0] ?? ''
+    const docMoved = snapshot ? (snapshot.beats?.[beat.id] ?? '') !== beat.hash : false
+    const stillMoved = snapshot ? !sameStills(snapshot.stills?.[beat.id] ?? [], stills) : false
+    const flag = !primary ? '缺关键帧' : docMoved ? '分镜改过' : stillMoved ? '关键帧变了' : ''
+    const sec = keyframeSecOf(beat)
+    const metaBits = [flag, beat.seconds ? `${beat.seconds}s` : '', sec ? `关键帧 ${sec}s` : '', stills.length > 1 ? `${stills.length} 张` : ''].filter(Boolean).join(' · ')
+    const shotUrl = primary ? fileUrl(primary) : ''
+    const thumb = primary
+      ? `<span class="lk-ask-thumb"><img src="${shotUrl}" alt="第 ${esc(beat.id)} 镜关键帧" loading="lazy" data-look-zoom="${shotUrl}">${stills.length > 1 ? `<i>${stills.length}</i>` : ''}</span>`
+      : '<span class="lk-ask-thumb empty">缺图</span>'
+    return `<div class="lk-ask-row${flag ? ' warn' : ''}">
+      ${thumb}
+      <span class="lk-ask-body">
+        <span class="lk-ask-t"><b>${esc(beat.id)}</b><span class="lk-ask-title">${esc(beat.title || '未命名')}</span></span>
+        <em title="${esc(metaBits)}">${esc(metaBits)}</em>
+      </span>
+    </div>`
+  }).join('')
+  const missing = beats.filter((beat) => stillsOf(beat).length === 0).length
+  const meta = beats.length
+    ? `${beats.length} 镜${missing ? ` · 还缺 ${missing} 张关键帧` : ' · 关键帧已齐'} · 分镜表与关键帧一起确认`
+    : '先等执行文档写出来再确认'
+  const collapse = overlay
+    ? '<button class="q-mini-btn" type="button" data-ask-toggle title="收起确认框,先看画面" aria-label="收起确认框">收起</button>'
+    : ''
+  return `<div class="card-q qcard lk-ask">
+    <div class="q-head"><span class="q-tag">${ic('i-wand')}等你确认 · 分镜与关键帧</span>${collapse}</div>
+    <div class="lk-ask-meta">${esc(meta)}</div>
+    ${rows ? `<div class="lk-ask-list">${rows}</div>` : ''}
+    <div class="q-actions">
+      <button class="btn btn-accent q-strong" type="button" data-open-look>逐镜核对</button>
+      <button class="btn btn-dark q-opt q-strong" type="button" data-answer="批准" data-choice="approve">批准</button>
+      <button class="btn q-opt q-alt" type="button" data-answer="不批准,我要改" data-choice="reject">不批准,我要改</button>
+    </div>
+  </div>`
+}
+
+/** 这一镜在确认页上的状态标 */
+function lookBeatFlags(beat, ctx) {
+  const pendingDoc = Boolean(ctx.diff?.docs.includes(beat.id))
+  const pendingStill = Boolean(ctx.diff?.stills.includes(beat.id))
+  const docMoved = ctx.changedBeats.has(beat.id)
+  const stillMoved = ctx.changedStills.has(beat.id) || Boolean(beat.stillChanged)
+  const isMissing = ctx.missing.has(beat.id)
+  return [
+    pendingDoc ? { text: '等待期间改过分镜', cls: 'warn' } : null,
+    pendingStill ? { text: '等待期间关键帧变了', cls: 'warn' } : null,
+    docMoved ? { text: '确认后改过', cls: 'warn' } : null,
+    stillMoved ? { text: '关键帧变了', cls: 'warn' } : null,
+    isMissing ? { text: '缺关键帧', cls: 'danger' } : null,
+  ].filter(Boolean)
+}
+
+function currentLookBeat(beats = currentScript()?.beats ?? []) {
+  if (!beats.length) return null
+  return beats.find((beat) => beat.id === S.lookBeat) ?? beats[0]
+}
+
+function moveLookBeat(delta) {
+  const beats = currentScript()?.beats ?? []
+  if (!beats.length) return
+  const at = Math.max(0, beats.findIndex((beat) => beat.id === S.lookBeat))
+  const next = beats[Math.min(beats.length - 1, Math.max(0, at + delta))]
+  if (next && next.id !== S.lookBeat) {
+    S.lookBeat = next.id
+    S.lookOpinionOpen = false
+    renderLook()
+  }
+}
+
+/** 关键帧页:逐镜审片台(一次看一镜;舞台卡上半是关键帧,下半字段与修改意见,下面控制条与两轨时间线;批准在页头右上) */
+function renderLook() {
+  const view = $('lookView')
+  const st = S.state
+  const script = st?.script
+  if (!view) return
+  if (!st || !script || S.scope !== 'film') return view.replaceChildren()
+  const mode = script.mode
+  const beats = script.beats ?? []
+  const look = st.look ?? { approved: false, stale: false, changed: [], removed: [], changedStills: [], missingStills: [], stills: {} }
+  const pause = S.streaming ? S.livePause : st.pending
+  const pendingLook = pendingLookOf(pause)
+  const snapshot = pendingLook?.look ?? null
+  const busy = Boolean(S.streaming || st.busy)
+  const missing = new Set(beats.filter((beat) => stillsOf(beat).length === 0).map((beat) => beat.id))
+  const changedBeats = new Set(look.changed ?? [])
+  const changedStills = new Set(look.changedStills ?? [])
+  const diff = lookSnapshotDiff(beats, snapshot)
+  // 每次新的确认请求 / 新一次已确认都换一把钥匙:旧意见不带到下一轮
+  const key = pendingLook ? `p:${snapshot?.at ?? pendingLook.id ?? 'look'}` : `s:${look.approval?.at ?? 'none'}`
+  if (S.lookKey && S.lookKey !== key) {
+    S.lookNotes = {}
+    S.lookStillAt = {}
+    S.lookOpinionOpen = false
+  }
+  S.lookKey = key
+  if (!beats.some((beat) => beat.id === S.lookBeat)) S.lookBeat = beats[0]?.id ?? null
+  const notedTotal = beats.filter((beat) => cleanNote(S.lookNotes[beat.id])).length
+  const previousBody = view.querySelector('.lk-body')
+  const scrollTop = previousBody ? previousBody.scrollTop : 0
+  const have = beats.filter((beat) => stillsOf(beat).length > 0).length
+  const seconds = Math.round((script.totalSeconds ?? 0) * 10) / 10
+  const when = look.approvedAt ? lookTime(look.approvedAt) : ''
+  let status = '<span class="sc-pill">未确认</span>'
+  if (pendingLook) status = '<span class="sc-pill warn" title="分镜与关键帧正在等你确认:逐镜核对后批准,或指出要改的镜头。">待你确认</span>'
+  else if (look.approved && !look.stale) status = `<span class="sc-pill ok" title="分镜与关键帧已确认。之后改了分镜或重出关键帧,会自动退回未确认。">${ic('i-check')}已确认</span>`
+  else if (look.stale) status = '<span class="sc-pill warn" title="确认之后又改过分镜或关键帧,要重新确认。">已确认 · 有改动</span>'
+  const scriptBlocked = mode === 'script' && !script.approved
+  let barHint = ''
+  let barActs = ''
+  if (pendingLook) {
+    const lacks = missing.size > 0
+    barHint = lacks
+      ? `还缺这些拍的关键帧:${[...missing].join('、')}。补上关键帧才能批准;也可以写意见让 agent 补。`
+      : notedTotal
+        ? `已写 ${notedTotal} 镜修改意见:批准会忽略这些意见,按意见改请点右上「按意见修改并重出」。`
+        : diff?.any
+          ? '当前版本在等待期间有改动,批准会按当前版本记录。'
+          : '逐镜看分镜和关键帧:要改就写修改意见,没问题点右上「批准并继续」。'
+    barActs = `<button class="btn btn-dark" type="button" data-look-reject ${busy ? 'disabled' : ''}>${notedTotal ? `按意见修改并重出(${notedTotal} 镜)` : '不批准,我要改'}</button>
+      <button class="btn btn-accent" type="button" data-look-approve ${busy || lacks ? 'disabled' : ''}>批准并继续</button>`
+  } else {
+    const lacks = missing.size > 0
+    const done = look.approved && !look.stale
+    const disabled = busy || done || lacks || scriptBlocked || beats.length === 0
+    const label = done ? '分镜与关键帧已确认'
+      : lacks ? '缺关键帧,不能确认'
+        : scriptBlocked ? '先确认文案'
+          : look.stale ? '重新确认分镜与关键帧' : '确认分镜与关键帧'
+    barHint = done ? '已确认;之后改了分镜或重出关键帧会自动退回未确认。'
+      : lacks ? `还缺这些拍的关键帧:${[...missing].join('、')}`
+        : scriptBlocked ? '文案驱动要先确认文案,再确认分镜与关键帧。'
+          : busy ? '这一轮还在进行,等它结束再确认'
+            : look.stale ? '确认之后又改过:核对后点右上「重新确认分镜与关键帧」;要改就写意见让 agent 重出。'
+              : '逐镜看分镜和关键帧,没问题点右上「确认分镜与关键帧」;要改就写意见让 agent 重出。'
+    barActs = `<button class="btn btn-dark" type="button" data-look-reject ${notedTotal === 0 || busy ? 'disabled' : ''}${notedTotal === 0 ? ' hidden' : ''}>${notedTotal ? `按意见修改并重出(${notedTotal} 镜)` : '写修改意见后可重出'}</button>
+      <button class="btn btn-accent" type="button" data-look-approve ${disabled ? 'disabled' : ''}>${esc(label)}</button>`
+  }
+  const top = `<div class="lk-top">
+    <div class="lk-top-main">
+      <b class="sc-name">分镜与关键帧</b>
+      ${status}
+      <span class="sc-sum">${beats.length} 镜 · ${seconds} 秒 · 关键帧 ${have}/${beats.length}</span>
+    </div>
+    <div class="lk-top-right">
+      ${beats.length ? barActs : ''}
+    </div>
+  </div>`
+  if (beats.length === 0) {
+    view.innerHTML = `${top}<div class="lk-body"><div class="lk-wrap"><div class="lk-stage-miss"><b>还没有逐拍内容</b><span>让 agent 先把${mode === 'script' ? '文案 script.md' : '分镜表 storyboard.md'}写出来。</span></div></div></div>`
+    return
+  }
+  const ctx = { pendingLook, diff, changedBeats, changedStills, missing }
+  const beat = currentLookBeat(beats)
+  const activeIndex = beats.findIndex((item) => item.id === beat.id)
+  const flags = lookBeatFlags(beat, ctx)
+  const badges = flags.map((flag) => `<span class="lk-badge ${flag.cls}">${esc(flag.text)}</span>`).join('')
+  const stills = stillsOf(beat)
+  const stillIdx = Math.min(Math.max(0, Number(S.lookStillAt[beat.id] ?? 0) || 0), Math.max(0, stills.length - 1))
+  const activeStill = stills[stillIdx] ?? ''
+  const kfSec = keyframeSecOf(beat)
+  const onlyStill = Boolean(S.lookOnlyStill)
+  const gridMode = Boolean(S.lookGrid) && stills.length > 1
+  const stageMedia = !stills.length
+    ? `<div class="lk-stage-miss"><b>第 ${esc(beat.id)} 镜还没有关键帧</b><span>出这一拍的关键帧后才能确认:</span><code>render_stills(src="shots/${esc(beat.id)}.html", ts=[${esc(kfSec || '关键帧秒')}])</code></div>`
+    : gridMode
+      ? `<div class="lk-grid-stills">${stills.map((ref, i) => `<button class="lk-grid-cell" type="button" data-look-zoom="${fileUrl(ref)}" title="点开看大图"><img src="${fileUrl(ref)}" alt="第 ${esc(beat.id)} 镜关键帧 ${i + 1}" loading="lazy"><span>${i + 1}/${stills.length}</span></button>`).join('')}</div>`
+      : `<img class="lk-main-shot" src="${fileUrl(activeStill)}" alt="第 ${esc(beat.id)} 镜关键帧" loading="lazy" data-look-zoom="${fileUrl(activeStill)}" onerror="this.closest('.lk-stage').classList.add('empty');this.remove()">`
+  const stageHead = onlyStill || !stills.length
+    ? ''
+    : `<div class="lk-stage-head">
+        <span class="lk-num">${esc(beat.id)}</span>
+        <b class="lk-title">${esc(beat.title || '未命名')}</b>
+        ${beat.seconds ? `<span class="lk-sec">${esc(beat.seconds)}s</span>` : ''}
+        ${badges}
+        ${stills.length > 1 ? `<span class="lk-still-pos">关键帧 ${stillIdx + 1}/${stills.length}</span>` : ''}
+      </div>`
+  const strip = stills.length > 1 && !gridMode
+    ? `<div class="lk-strip" role="tablist" aria-label="这一镜的关键帧">
+        ${stills.map((ref, i) => `<button class="lk-strip-thumb${i === stillIdx ? ' on' : ''}" type="button" data-look-still="${i}" title="看第 ${i + 1} 张关键帧" aria-label="第 ${i + 1} 张关键帧"><img src="${fileUrl(ref)}" alt="" loading="lazy"><span>${i + 1}</span></button>`).join('')}
+      </div>`
+    : ''
+  const fieldsHtml = lookFieldList(mode, beat).map((field) => {
+    const value = String(beat.fields?.[field] ?? '').trim()
+    if (!value) return ''
+    const label = scFieldLabel(field, mode)
+    const shown = field === 'keyframe' && /^\d+(?:\.\d+)?$/.test(value) ? `${value}s` : value
+    const primary = field === 'visual'
+    return `<div class="lk-field lk-f-${esc(field)}${primary ? ' lk-primary' : ''}"><span class="lk-field-label">${esc(label)}</span><span class="lk-field-val">${esc(shown)}</span></div>`
+  }).join('')
+  const openNotes = (script.notes ?? []).filter((note) => note.beat === beat.id && note.status === 'open')
+  const notesHtml = openNotes.length
+    ? `<div class="lk-field lk-f-notes"><span class="lk-field-label">待发批注</span><span class="lk-field-val">${esc(openNotes.map((note) => note.note).join('；'))}</span></div>`
+    : ''
+  const note = S.lookNotes[beat.id] ?? ''
+  const toolBtns = `
+      <span class="sc-transport-hint">← → 切镜 · 点图放大</span>
+      ${stills.length > 1 ? `<button class="sc-mini lk-tool-btn${S.lookGrid ? ' on' : ''}" type="button" data-look-grid title="多张关键帧宫格展示;点图看大图">${ic('i-frame')}${S.lookGrid ? '单图查看' : '宫格展示'}</button>` : ''}
+      <button class="sc-mini lk-tool-btn${onlyStill ? ' on' : ''}" type="button" data-look-only aria-pressed="${onlyStill}" title="收起文字叠层与信息,只看这一镜的关键帧">${ic('i-image')}${onlyStill ? '显示信息' : '只看关键帧'}</button>`
+  const transport = `<div class="sc-transport lk-transport">
+    <button class="sc-tbtn" type="button" data-look-step="-1" title="上一镜(←)" aria-label="上一镜" ${activeIndex <= 0 ? 'disabled' : ''}>${ic('i-left')}</button>
+    <button class="sc-tbtn" type="button" data-look-step="1" title="下一镜(→)" aria-label="下一镜" ${activeIndex >= beats.length - 1 ? 'disabled' : ''}>${ic('i-right')}</button>
+    <span class="sc-beat-pos">第 <b class="mono">${esc(beat.id)}</b> 镜 · <span class="lk-pos-title">${esc(beat.title || '未命名')}</span> · ${activeIndex + 1}/${beats.length}</span>
+    <span class="sc-transport-tail">${toolBtns}</span>
+  </div>`
+  // 时间线与文案/分镜页同一套格子:每拍按秒数分配宽度,点格切镜
+  const spans = []
+  let cursor = 0
+  for (const item of beats) {
+    const dur = Math.max(0.1, Number(item.seconds) || 3)
+    spans.push({ beat: item, start: cursor, seconds: dur, end: cursor + dur })
+    cursor += dur
+  }
+  const ruler = spans
+    .map((span) => `<span class="sc-tick" style="flex:${span.seconds} 1 0">${fmtClock(span.start).replace(/\.\d$/, '')}</span>`)
+    .join('')
+  const mainCells = spans.map((span) => {
+    const item = span.beat
+    const itemStills = stillsOf(item)
+    const itemFlags = lookBeatFlags(item, ctx)
+    const short = [...new Set([...itemFlags.map((flag) => (flag.text.includes('关键帧') || flag.text === '缺关键帧' ? (flag.text === '缺关键帧' ? '缺' : '帧变') : '改过')), ...(missing.has(item.id) && !itemFlags.length ? ['缺'] : [])])].join('·')
+    const hasNote = Boolean(cleanNote(S.lookNotes[item.id]))
+    const badge = hasNote ? `<span class="sc-tl-nb open" title="已写修改意见">${ic('i-note')}</span>` : ''
+    return `<button class="sc-tl-cell main lk-shot-cell${item.id === beat.id ? ' on' : ''}${hasNote ? ' noted' : ''}${!itemStills.length ? ' missing' : ''}${itemFlags.length ? ' flagged' : ''}" type="button" style="flex:${span.seconds} 1 0" data-look-beat="${esc(item.id)}" aria-selected="${item.id === beat.id}" title="第 ${esc(item.id)} 镜 · ${esc(item.title || '未命名')}${item.seconds ? ` · ${item.seconds}s` : ''}${itemFlags.length ? ` · ${itemFlags.map((flag) => flag.text).join('、')}` : ''}">
+      <span class="sc-tl-top"><span class="sc-num mono">${esc(item.id)}</span><b>${esc(shortText(item.title || '未命名', 14))}</b><small>${Math.round(span.seconds * 10) / 10}s</small>${short ? `<em class="lk-tl-flag">${esc(short)}</em>` : ''}${badge}</span>
+    </button>`
+  }).join('')
+  const opCells = spans.map((span) => {
+    const item = span.beat
+    const written = cleanNote(S.lookNotes[item.id])
+    return `<button class="sc-tl-cell lk-op-cell${item.id === beat.id ? ' on' : ''}${written ? ' noted' : ''}" type="button" style="flex:${span.seconds} 1 0" data-look-beat="${esc(item.id)}" title="第 ${esc(item.id)} 镜修改意见${written ? `:${esc(written)}` : ''}">
+      <span class="sc-tl-text${written ? '' : ' lk-tl-op-empty'}">${written ? esc(shortText(written, 18)) : '＋ 写修改意见'}</span>
+    </button>`
+  }).join('')
+  const timeline = `<div class="sc-tl-wrap lk-tl-wrap"${onlyStill ? ' hidden' : ''}>
+    <div class="sc-tl" id="lkTracks">
+      <div class="sc-tl-ruler"><span class="sc-lane-label"></span><div class="sc-lane-track sc-ruler">${ruler}</div></div>
+      <div class="sc-lane"><span class="sc-lane-label">镜头</span><div class="sc-lane-track">${mainCells}</div></div>
+      <div class="sc-lane"><span class="sc-lane-label">意见</span><div class="sc-lane-track">${opCells}</div></div>
+    </div>
+  </div>`
+  const opinionOpen = Boolean(S.lookOpinionOpen)
+  const hasNote = Boolean(cleanNote(note))
+  view.innerHTML = `${top}
+    <div class="lk-body">
+      <div class="lk-wrap">
+        <div class="lk-card">
+          <div class="lk-stage${onlyStill ? ' only' : ''}${stills.length ? '' : ' empty'}${gridMode ? ' grid-mode' : ''}" data-look-stage>
+            ${stageMedia}
+            ${stageHead}
+            <div class="lk-detail"${onlyStill ? ' hidden' : ''}>
+              <div class="lk-info">
+                <div class="lk-fields">${fieldsHtml || '<span class="lk-empty-note">这一镜还没有分镜字段</span>'}${notesHtml}</div>
+              </div>
+            </div>
+            <button class="lk-opinion-btn${hasNote ? ' has' : ''}${opinionOpen ? ' on' : ''}" type="button" data-look-opinion-toggle aria-expanded="${opinionOpen}" title="写第 ${esc(beat.id)} 镜的修改意见">${ic('i-chat')}<span>修改意见</span><i></i></button>
+            <div class="lk-opinion-pop" data-look-opinion-pop${opinionOpen ? '' : ' hidden'}>
+              <div class="lk-opinion-head">
+                <b>第 ${esc(beat.id)} 镜 · 修改意见</b>
+                <button class="lk-opinion-x" type="button" data-look-opinion-close title="收起" aria-label="收起修改意见">×</button>
+              </div>
+              <textarea id="lkOpinion" data-look-opinion="${esc(beat.id)}" rows="3" aria-label="第 ${esc(beat.id)} 镜修改意见" placeholder="要改什么?例如:画面换成……;短标题字改成……;关键帧挪到 2.0s;">${esc(note)}</textarea>
+              <span class="lk-opinion-hint" id="lkBarHint" data-default="${esc(barHint)}">${esc(barHint)}</span>
+              <div class="lk-opinion-acts">
+                <button class="btn btn-compact" type="button" data-look-opinion-cancel>取消</button>
+                <button class="btn btn-accent btn-compact" type="button" data-look-opinion-confirm>确认添加</button>
+              </div>
+            </div>
+          </div>
+          ${strip}
+        </div>
+        ${transport}
+        ${timeline}
+      </div>
+    </div>`
+  const nextBody = view.querySelector('.lk-body')
+  if (nextBody) nextBody.scrollTop = scrollTop
+}
+
+/** 输入意见时只更新底部按钮与那一镜在轨道上的标记,不重建整页(不打断输入) */
+function syncLookBar() {
+  const view = $('lookView')
+  if (!view) return
+  const script = currentScript()
+  const beats = script?.beats ?? []
+  const pause = S.streaming ? S.livePause : S.state?.pending
+  const pending = pendingLookOf(pause)
+  const busy = Boolean(S.streaming || S.state?.busy)
+  const count = beats.filter((beat) => cleanNote(S.lookNotes[beat.id])).length
+  const btn = view.querySelector('[data-look-reject]')
+  if (btn) {
+    btn.textContent = pending
+      ? (count ? `按意见修改并重出(${count} 镜)` : '不批准,我要改')
+      : (count ? `按意见修改并重出(${count} 镜)` : '写修改意见后可重出')
+    btn.disabled = busy || (!pending && count === 0)
+    btn.hidden = !pending && count === 0
+  }
+  const hint = view.querySelector('#lkBarHint')
+  if (hint) {
+    if (pending) {
+      hint.textContent = count
+        ? `已写 ${count} 镜修改意见:批准会忽略这些意见,按意见改请点右上「按意见修改并重出」。`
+        : hint.dataset.default || ''
+    } else {
+      hint.textContent = count ? `已写 ${count} 镜修改意见:点右上「按意见修改并重出」交给 agent 改分镜并重出关键帧。` : hint.dataset.default || ''
+    }
+  }
+}
+
+function clearLookNotes() {
+  S.lookNotes = {}
+}
+
+function approveLookByAnswer() {
+  if (S.streaming) return toast('这一轮还在进行')
+  clearLookNotes()
+  for (const card of document.querySelectorAll('.qcard')) card.classList.add('answered')
+  answer('批准', 'approve')
+}
+
+async function approveLookDirect() {
+  if (S.streaming || S.state?.busy) return toast('这一轮还在进行,等它结束再确认')
+  try {
+    const res = await api(statePath('look-approve'), {})
+    applyScriptState(res.state)
+    toast('分镜与关键帧已确认')
+  } catch (error) {
+    toast(error.message)
+  }
+}
+
+function rejectLook() {
+  if (S.streaming) return toast('这一轮还在进行')
+  const script = currentScript()
+  if (!script) return
+  const beats = script.beats ?? []
+  const noted = beats
+    .map((beat) => ({ beat, note: cleanNote(S.lookNotes[beat.id]) }))
+    .filter((item) => item.note)
+  const pause = S.streaming ? S.livePause : S.state?.pending
+  const pending = pendingLookOf(pause)
+  const message = noted.length
+    ? `不批准,我要改:${noted.map(({ beat, note }) => `\n- 第 ${beat.id} 镜${beat.title ? `《${beat.title}》` : ''}:${note}`).join('')}`
+    : '不批准,我要改'
+  clearLookNotes()
+  if (pending) {
+    for (const card of document.querySelectorAll('.qcard')) card.classList.add('answered')
+    answer(message, 'reject')
+    return
+  }
+  if (noted.length === 0) return toast('先在要改的那一镜写修改意见')
+  if (!S.library?.llm) return toast('没有配置模型:先在左下角「设置」配好模型')
+  S.live = [{ kind: 'user', text: message }]
+  S.livePause = null
+  S.liveError = null
+  S.echo = true
+  renderChat()
+  void run(S.state?.pending ? 'answer' : 'agent', { message, autopilot: autopilotOn() })
+}
+
+/** 打开/收起这一镜的修改意见输入框(只切显隐,不重建页面) */
+function setLookOpinionOpen(open) {
+  const view = $('lookView')
+  if (!view) return
+  S.lookOpinionOpen = Boolean(open)
+  const pop = view.querySelector('[data-look-opinion-pop]')
+  const btn = view.querySelector('[data-look-opinion-toggle]')
+  if (pop) pop.hidden = !S.lookOpinionOpen
+  if (btn) {
+    btn.classList.toggle('on', S.lookOpinionOpen)
+    btn.setAttribute('aria-expanded', String(S.lookOpinionOpen))
+  }
+  if (S.lookOpinionOpen && pop) pop.querySelector('[data-look-opinion]')?.focus()
+}
+
+/** 确认添加这一镜的修改意见:记进 S.lookNotes,同步轨道与右上按钮,再收起输入框 */
+function confirmLookOpinion() {
+  const view = $('lookView')
+  const beat = currentLookBeat()
+  if (!view || !beat) return
+  const area = view.querySelector('[data-look-opinion]')
+  const value = area ? area.value : ''
+  const written = cleanNote(value)
+  if (!written) {
+    toast('先写修改意见')
+    area?.focus()
+    return
+  }
+  S.lookNotes[beat.id] = value
+  const cell = view.querySelector(`.lk-shot-cell[data-look-beat="${CSS.escape(beat.id)}"]`)
+  if (cell) cell.classList.add('noted')
+  const opCell = view.querySelector(`.lk-op-cell[data-look-beat="${CSS.escape(beat.id)}"]`)
+  if (opCell) {
+    opCell.classList.add('noted')
+    const text = opCell.querySelector('.sc-tl-text')
+    if (text) {
+      text.textContent = shortText(value, 18)
+      text.classList.remove('lk-tl-op-empty')
+    }
+  }
+  const noteBtn = view.querySelector('[data-look-opinion-toggle]')
+  if (noteBtn) noteBtn.classList.add('has')
+  syncLookBar()
+  setLookOpinionOpen(false)
+  toast(`已记下第 ${beat.id} 镜修改意见`)
+}
+
+function initLook() {
+  const view = $('lookView')
+  view.onclick = (event) => {
+    const script = event.target.closest('[data-look-script]')
+    if (script) return setView('script')
+    const zoom = event.target.closest('[data-look-zoom]')
+    if (zoom) return lightbox(zoom.dataset.lookZoom)
+    const step = event.target.closest('[data-look-step]')
+    if (step) return moveLookBeat(Number(step.dataset.lookStep))
+    if (event.target.closest('[data-look-opinion-toggle]')) {
+      setLookOpinionOpen(!S.lookOpinionOpen)
+      return
+    }
+    if (event.target.closest('[data-look-opinion-close]') || event.target.closest('[data-look-opinion-cancel]')) {
+      setLookOpinionOpen(false)
+      return
+    }
+    if (event.target.closest('[data-look-opinion-confirm]')) {
+      confirmLookOpinion()
+      return
+    }
+    const cell = event.target.closest('[data-look-beat]')
+    if (cell) {
+      const openOpinion = cell.classList.contains('lk-op-cell')
+      S.lookBeat = cell.dataset.lookBeat
+      S.lookOpinionOpen = openOpinion
+      renderLook()
+      if (openOpinion) view.querySelector('[data-look-opinion]')?.focus()
+      return
+    }
+    if (event.target.closest('[data-look-only]')) {
+      S.lookOnlyStill = !S.lookOnlyStill
+      renderLook()
+      return
+    }
+    if (event.target.closest('[data-look-grid]')) {
+      S.lookGrid = !S.lookGrid
+      renderLook()
+      return
+    }
+    const stillBtn = event.target.closest('[data-look-still]')
+    if (stillBtn) {
+      const beat = currentLookBeat()
+      if (beat) S.lookStillAt[beat.id] = Number(stillBtn.dataset.lookStill)
+      renderLook()
+      return
+    }
+    if (event.target.closest('[data-look-approve]')) {
+      const pause = S.streaming ? S.livePause : S.state?.pending
+      return pendingLookOf(pause) ? approveLookByAnswer() : void approveLookDirect()
+    }
+    if (event.target.closest('[data-look-reject]')) return rejectLook()
+  }
+  document.addEventListener('keydown', (event) => {
+    if (S.view !== 'look' || S.home || S.scope !== 'film') return
+    const tag = event.target?.tagName ?? ''
+    if (tag === 'TEXTAREA' || tag === 'INPUT' || event.target?.isContentEditable) return
+    if (event.key === 'ArrowLeft') {
+      event.preventDefault()
+      moveLookBeat(-1)
+    } else if (event.key === 'ArrowRight') {
+      event.preventDefault()
+      moveLookBeat(1)
+    }
+  })
+}
+
 function initScript() {
   const view = $('scriptView')
   const float = $('scFloat')
@@ -2893,7 +3507,7 @@ function makePlan() {
     { key: 'plan', label: '定方案', done: p.treatment, partial: false },
   ]
   if (p.mode === 'script') steps.push({ key: 'script', label: '确认文案', done: p.script, partial: p.scriptDoc })
-  steps.push({ key: 'look', label: '试画面', done: p.look, partial: p.stills > 0 })
+  steps.push({ key: 'look', label: '确认分镜', done: p.look, partial: p.stills > 0 })
   if (long) steps.push({ key: 'sample', label: '看样片', done: p.sample, partial: p.sampleMade })
   steps.push(
     { key: 'build', label: '做镜头', done: built, partial: p.shotPages > 0 || p.voices > 0 },
@@ -3126,9 +3740,8 @@ function makePanelHtml() {
   }
   return `<div class="make" data-tools="${tools.length}">
     <div class="make-top">
-      <span class="make-orb"><svg class="ic"><use href="#i-clap"/></svg><i class="make-ring"></i></span>
+      <span class="make-orb"><svg class="ic"><use href="#i-clap"/></svg></span>
       <div class="make-title"><b>agent 正在制作</b><small>已运行 <span id="makeElapsed" class="mono">${elapsed}</span><span id="makeMeta">${makeMetaText(tools)}</span></small></div>
-      <span class="make-bars" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
       <button class="make-toggle" data-make-toggle title="收起进度" aria-label="收起进度" aria-expanded="true">${ic('i-down', 'ic')}</button>
       <button class="btn btn-compact make-stop" data-stop title="停下这一轮:做完的改动留在片子里,撤销这一轮可以收回去">停下</button>
     </div>
@@ -3183,6 +3796,8 @@ function updateMake() {
   if (lines && lines.dataset.key !== hintKey) {
     lines.dataset.key = hintKey
     lines.innerHTML = makeLines(tools, plan.hint)
+    // 新的在最上面:重画后回到顶部,别让浏览器滚动锚定把正在做的那一行顶出可视区
+    lines.scrollTop = 0
   }
   const meta = panel.querySelector('#makeMeta')
   if (meta) meta.textContent = makeMetaText(tools)
@@ -3237,7 +3852,7 @@ let canvasCache = ''
 function canvasSlots() {
   const stills = S.state?.stillsByShot ?? {}
   const ids = Object.keys(stills).sort()
-  if (ids.length) return ids.map((id) => ({ id, ref: stills[id] }))
+  if (ids.length) return ids.map((id) => ({ id, ref: stills[id]?.[0] ?? '' }))
   const pages = makeFacts().shotPages ?? 0
   if (pages > 0) return Array.from({ length: pages }, (_, index) => ({ id: String(index + 1).padStart(2, '0'), ref: '' }))
   return []
@@ -3302,7 +3917,7 @@ function watchDock() {
 /** 开工后把进度面板补上:只在它还没浮出来时做一次,之后由 updateMake 增量刷新 */
 function ensureMakePanel() {
   if (S.home || S.scope !== 'film' || !S.state) return
-  if (S.view === 'overview' || S.view === 'script' || (S.streaming ? S.livePause : S.state.pending)) return
+  if (S.view === 'overview' || S.view === 'script' || S.view === 'look' || (S.streaming ? S.livePause : S.state.pending)) return
   if (!$('overlay').hidden || !productionStarted()) return
   renderOverlay()
   renderStart()
@@ -3321,8 +3936,8 @@ function renderOverlay() {
   const making = Boolean(st.busy || S.streaming) && productionStarted()
   // 窄屏对话栏是浮层:有确认卡或候选方案时打开它,不然用户看不到要拍板的东西
   if (pause && window.matchMedia('(max-width: 980px)').matches) app.classList.add('chat-open')
-  // 文案页整页是逐拍文档:不摆浮层(确认卡与进度都在对话栏与文案页顶部)
-  if (S.view === 'script') {
+  // 文案/分镜页与确认页整页是逐拍文档:不摆浮层(确认卡与进度都在对话栏与页面顶部)
+  if (S.view === 'script' || S.view === 'look') {
     stopMakeClock()
     box.hidden = true
     return box.replaceChildren()
@@ -3335,13 +3950,20 @@ function renderOverlay() {
   if (pause) {
     stopMakeClock()
     box.hidden = false
+    const key = askKeyOf(pause)
+    if (S.askKey !== key) {
+      S.askKey = key
+      S.askCollapsed = false
+    }
     // 浮层自己只留 overlay:再挂 make/ask 会撞上后面 .make 的 position,把 absolute 覆盖掉
-    box.className = 'overlay is-ask'
-    box.innerHTML = askCardHtml(pause)
+    box.className = `overlay is-ask${S.askCollapsed ? ' is-collapsed' : ''}`
+    box.innerHTML = S.askCollapsed ? askMiniHtml(pause) : askCardHtml(pause, { overlay: true })
     return
   }
+  S.askKey = ''
+  S.askCollapsed = false
   // 概览页整页都是方案与镜头表:制作进度不摆在这里(确认卡还是要摆,不然用户没法拍板)
-  if (making && S.view !== 'overview' && S.view !== 'script') {
+  if (making && S.view !== 'overview' && S.view !== 'script' && S.view !== 'look') {
     box.hidden = false
     // 舞台上是画面还是空片的分镜纸:卡片据此决定收多紧(有画面时画面是主角)
     const onPaper = !st.out && allClips().length === 0
@@ -3403,11 +4025,12 @@ function initScreen() {
   $('playBtn').onclick = togglePlay
   $('muteBtn').onclick = toggleMute
   $('fullBtn').onclick = $('toolFull').onclick = () => (document.fullscreenElement ? document.exitFullscreen() : screen.requestFullscreen?.())
-  // 视图切换在顶栏那一行:文案/分镜 · 成片 · 实时预览 · 概览
+  // 视图切换在顶栏那一行,按制作顺序:文案/分镜 · 关键帧确认 · 实时预览 · 成片 · 概览
   $('viewScript').onclick = () => setView('script')
   $('viewFilm').onclick = () => setView('film')
   $('viewPreview').onclick = () => setView('preview')
   $('viewOverview').onclick = () => setView('overview')
+  $('viewReview').onclick = () => setView('look')
   $('toolStills').onclick = openStills
   $('toolPoster').onclick = () => (S.state?.posterUrl ? lightbox(S.state.posterUrl) : toast('还没有海报:让 agent 出一张(make_poster)'))
   initCrop()
@@ -3569,6 +4192,7 @@ function addFrameTarget() {
 function screenMode() {
   const hasOut = Boolean(S.state?.out)
   if (S.view === 'script') return 'script'
+  if (S.view === 'look') return 'look'
   if (S.view === 'overview') return 'overview'
   if (S.view === 'preview') return 'preview'
   if (S.view === 'film' && hasOut) return 'film'
@@ -3576,8 +4200,8 @@ function screenMode() {
 }
 
 function setView(view) {
-  // 概览会藏起画面,但不该让隐藏的视频继续出声;文案页同理
-  if (view === 'overview' || view === 'script') pausePlayback()
+  // 概览会藏起画面,但不该让隐藏的视频继续出声;文案/确认页同理
+  if (view === 'overview' || view === 'script' || view === 'look') pausePlayback()
   S.view = view
   if (view !== 'script') {
     S.docFloat = null
@@ -3593,11 +4217,20 @@ function setView(view) {
 function renderViewSeg() {
   const mode = screenMode()
   const script = S.state?.script
+  const look = S.state?.look ?? null
+  const pause = S.streaming ? S.livePause : S.state?.pending
+  const pendingLook = pendingLookOf(pause)
   $('viewScript').textContent = script?.mode === 'visual' ? '分镜' : '文案'
   $('viewScript').classList.toggle('on', mode === 'script')
   $('viewFilm').classList.toggle('on', mode === 'film')
   $('viewPreview').classList.toggle('on', mode === 'preview')
   $('viewOverview').classList.toggle('on', mode === 'overview')
+  const review = $('viewReview')
+  if (review) {
+    review.hidden = !(script?.exists && (script.beats?.length ?? 0) > 0)
+    review.classList.toggle('on', mode === 'look')
+    review.classList.toggle('attn', Boolean(pendingLook) || Boolean(script?.exists && look && (!look.approved || look.stale)))
+  }
   $('viewFilm').disabled = !S.state?.out
   $('viewPreview').disabled = allClips().length === 0
 }
@@ -3614,6 +4247,7 @@ function updateScreen() {
     $('screen').hidden = true
     $('overview').hidden = true
     $('scriptView').hidden = true
+    $('lookView').hidden = true
     $('timeline').hidden = true
     $('overlay').hidden = true
     renderDocFloat()
@@ -3625,32 +4259,37 @@ function updateScreen() {
   const pause = S.streaming ? S.livePause : st?.pending
   // 提案/已选决定:主区整块换成版本页,画面与时间线都让开
   const pending = pause && (pause.plans?.length || pause.styles?.length) ? pause : null
+  // 等你拍板的确认态:底部时间线也一并让开,免得盖住或摆着不可操作
+  const approval = pause?.kind === 'approval' ? pause : null
   const clips = allClips()
   const noMedia = !st?.out && clips.length === 0
   const hasDoc = Boolean(st?.script?.exists)
   const empty = noMedia && !hasDoc
   // 执行文档写出了但还没有画面:默认落在文案/分镜页
+  if (S.view === 'look' && !hasDoc) S.view = null
   if (noMedia && hasDoc && (!S.view || S.view === 'film' || S.view === 'preview')) S.view = 'script'
   renderViewSeg()
   const decision = st.decision ?? null
-  // 还没剪辑时,主区停在已选的风格/结构上;有静帧就带在下面。用户主动看文案/概览时让开
-  const decided = empty && !pending && decision && S.view !== 'script' && S.view !== 'overview'
+  // 还没剪辑时,主区停在已选的风格/结构上;有静帧就带在下面。用户主动看文案/概览/确认页时让开
+  const decided = empty && !pending && decision && S.view !== 'script' && S.view !== 'overview' && S.view !== 'look'
     ? decision.structure ? { decided: true, plan: decision.structure, style: decision.style }
       : decision.style ? { decided: true, style: decision.style }
         : null
     : null
   const view = pending ?? decided
   const docView = !view && S.view === 'script'
+  const lookView = !view && S.view === 'look' && hasDoc
   if (!docView) stopDocPlay()
   $('plans').hidden = !view
-  // 概览与文案页是整页文档:时间线不让位,免得把内容挤成一条
-  $('timeline').hidden = Boolean(view) || empty || S.view === 'overview' || S.view === 'script'
-  $('start').hidden = !empty || Boolean(view) || docView
+  // 概览、文案页与确认页是整页文档:时间线让位,免得把内容挤成一条;确认态下时间线也不摆
+  $('timeline').hidden = Boolean(view) || empty || S.view === 'overview' || S.view === 'script' || lookView || Boolean(approval)
+  $('start').hidden = !empty || Boolean(view) || docView || lookView
   // 有产物之后舞台就不是这张纸了:别把制作中的类留在隐藏的起手页上
   if (!empty) $('start').classList.remove('canvas', 'away')
-  $('screen').hidden = empty || Boolean(view) || S.view === 'overview' || S.view === 'script'
-  $('overview').hidden = empty || Boolean(view) || S.view !== 'overview' || docView
+  $('screen').hidden = empty || Boolean(view) || S.view === 'overview' || S.view === 'script' || lookView
+  $('overview').hidden = empty || Boolean(view) || S.view !== 'overview' || docView || lookView
   $('scriptView').hidden = !docView
+  $('lookView').hidden = !lookView
   renderDocFloat()
   if (view) {
     pausePlayback()
@@ -3666,6 +4305,13 @@ function updateScreen() {
       return
     }
     renderStart()
+    updateTransport()
+    return
+  }
+  if (lookView) {
+    pausePlayback()
+    stopMakeClock()
+    renderLook()
     updateTransport()
     return
   }
@@ -5774,11 +6420,15 @@ function askActionsHtml(pause) {
   return `${picks}<div class="q-foot"><button class="btn btn-dark q-strong" data-confirm>确认${askPicked.size ? `(${askPicked.size})` : ''}</button><button class="btn q-opt q-alt" data-type="">我有别的想法,自己写</button></div>`
 }
 
-/** 确认卡本体:浮在画面上那份与对话栏里那份共用同一份 */
-function askCardHtml(pause) {
+/** 确认卡本体:浮在画面上那份与对话栏里那份共用同一份;浮层那份带收起按钮 */
+function askCardHtml(pause, options = {}) {
+  if (pause.kind === 'approval' && pause.stage === 'look') return lookAskCardHtml(pause, Boolean(options.overlay))
   const approval = pause.kind === 'approval'
   const stills = recentStills()
-  return `<div class="card-q qcard"><span class="q-tag">${ic('i-wand')}等你确认 · ${approval ? (STAGE[pause.stage] ?? '确认') : '回答'}</span><div class="subtle">${mdLite(pause.question)}</div>${stills.length ? thumbsHtml(stills) : ''}<div class="q-actions">${askActionsHtml(pause)}</div></div>`
+  const collapse = options.overlay
+    ? '<button class="q-mini-btn" type="button" data-ask-toggle title="收起确认框,先看画面" aria-label="收起确认框">收起</button>'
+    : ''
+  return `<div class="card-q qcard"><div class="q-head"><span class="q-tag">${ic('i-wand')}等你确认 · ${approval ? (STAGE[pause.stage] ?? '确认') : '回答'}</span>${collapse}</div><div class="subtle">${mdLite(pause.question)}</div>${stills.length ? thumbsHtml(stills) : ''}<div class="q-actions">${askActionsHtml(pause)}</div></div>`
 }
 
 // ───────── 方案/风格选择:主区是版本页,对话栏列候选 + 确认卡 ─────────
@@ -5999,7 +6649,7 @@ function renderPlans(pause, options = {}) {
   const clock = (t) => `${String(Math.floor(t / 60)).padStart(2, '0')}:${String(Math.floor(t % 60)).padStart(2, '0')}`
   const ruler = total > 0 ? `<div class="pl-ruler">${Array.from({ length: 6 }, (_, i) => `<span>${clock((total * i) / 5)}</span>`).join('')}</div>` : ''
   // 每镜的关键帧:render_stills 按 shots/<id>.html 记在库里的素材索引里(调用键 shot:<镜头 id>)
-  const stillOf = (shot, i) => S.state?.stillsByShot?.[shot.id ?? String(i + 1).padStart(2, '0')] ?? ''
+  const stillOf = (shot, i) => S.state?.stillsByShot?.[shot.id ?? String(i + 1).padStart(2, '0')]?.[0] ?? ''
   const wall = plan.shots.some((shot, i) => stillOf(shot, i))
   const wallHtml = `<div class="pl-wall">${plan.shots.map((shot, i) => {
     const id = shot.id ?? String(i + 1).padStart(2, '0')
@@ -6667,13 +7317,19 @@ function subscribe() {
   return new Promise((done, reject) => {
     const es = new EventSource(S.lastId ? `${scopePath('events')}?after=${S.lastId}` : scopePath('events'))
     let opened = false
+    let dropped = false
     const timer = setTimeout(() => reject(new Error('事件流没有连上')), 5000)
     es.onopen = () => {
+      const again = opened || dropped
       opened = true
+      dropped = false
       clearTimeout(timer)
       done()
+      // 断过又连上(比如工作台重启过):重新读一次状态,别让页面停在旧数据上
+      if (again) void refresh()
     }
     es.onerror = () => {
+      dropped = true
       if (!opened) {
         clearTimeout(timer)
         reject(new Error('连不上事件流'))
@@ -6988,10 +7644,27 @@ document.addEventListener('click', (event) => {
     renderOverlay()
     return
   }
+  // 舞台确认卡收起 / 展开:收起后只留一条细栏,不挡画面
+  if (event.target.closest('[data-ask-toggle]')) {
+    S.askCollapsed = !S.askCollapsed
+    renderOverlay()
+    return
+  }
+  // 确认卡与确认页里的关键帧缩略图:点一下放大看
+  const stillZoom = event.target.closest('[data-look-zoom]')
+  if (stillZoom) {
+    lightbox(stillZoom.dataset.lookZoom)
+    return
+  }
   // 进度卡上的「停下」与输入框上的「停下」是同一个动作
   if (event.target.closest('[data-stop]')) return void stopRound()
   // 已选方案页:把这一版的镜头交给几个写手同时写
   if (event.target.closest('[data-shots]')) return void startShots()
+  // 确认页入口:页头、浮层与对话栏里的「逐镜核对」都切到确认页
+  if (event.target.closest('[data-open-look]')) {
+    setView('look')
+    return
+  }
   // 方案版本:主区顶部与对话栏里的方案卡都能切
   const plan = event.target.closest('[data-plan]')
   if (plan) return pickPlan(Number(plan.dataset.plan))
@@ -7143,6 +7816,7 @@ $('rerender').onclick = async () => {
   initWorkspace()
   initOverview()
   initScript()
+  initLook()
   const saved = JSON.parse(localStorage.getItem('motionshot.selection') || 'null') ?? {}
   // 有上次的落点:先摆一个「正在打开」,别让空舞台先画出来(看着像播放器闪一下)
   if (saved.workspace) {

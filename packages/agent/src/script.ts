@@ -50,6 +50,36 @@ export interface ScriptApproval {
   summary?: string
 }
 
+/** 分镜与关键帧确认:同时绑定当时的逐拍文档与每个镜头的关键帧 */
+export interface LookApproval {
+  at: string
+  mode: FilmMode
+  file: string
+  /** 拍 id → 内容指纹 */
+  beats: Record<string, string>
+  /** 镜头 id → 关键帧图相对路径列表(没有就是空数组) */
+  stills: Record<string, string[]>
+}
+
+export interface LookStatus {
+  mode: FilmMode
+  file: string
+  /** 当前已有若干拍的关键帧 */
+  stills: Record<string, string[]>
+  /** 当前拍里还没有关键帧的镜头 id */
+  missingStills: string[]
+  approved: boolean
+  stale: boolean
+  approvedAt: string | null
+  /** 确认之后文本改过的拍(含新加的) */
+  changed: string[]
+  /** 确认之后删掉的拍 */
+  removed: string[]
+  /** 确认之后关键帧变过(含新增、缺失)的拍 */
+  changedStills: string[]
+  approval: LookApproval | null
+}
+
 export interface ScriptDocView {
   /** script.md 或 storyboard.md */
   file: string
@@ -113,6 +143,93 @@ export function scriptApproval(workspace: FilmWorkspace): ScriptApproval | null 
 /** 审批时写进库里的决定:确认那一刻各拍的指纹 */
 export function approvalDecisionOf(beats: Beat[]): ScriptApproval {
   return { at: new Date().toISOString(), beats: fingerprintBeats(beats) }
+}
+
+/** 分镜与关键帧确认记录:必须同时带逐拍文档指纹与每个镜头的关键帧 */
+export function lookApproval(workspace: FilmWorkspace): LookApproval | null {
+  const row = workspace.record.checkpoints().find((item) => item.stage === 'look' && item.approved)
+  if (!row) return null
+  const raw = row.decision as Partial<LookApproval> | null | undefined
+  if (!raw || typeof raw.at !== 'string' || (raw.mode !== 'script' && raw.mode !== 'visual') || typeof raw.file !== 'string') return null
+  if (!raw.beats || typeof raw.beats !== 'object' || Array.isArray(raw.beats)) return null
+  if (!raw.stills || typeof raw.stills !== 'object' || Array.isArray(raw.stills)) return null
+  const beats: Record<string, string> = {}
+  for (const [id, hash] of Object.entries(raw.beats)) if (typeof hash === 'string') beats[id] = hash
+  const stills: Record<string, string[]> = {}
+  for (const [id, list] of Object.entries(raw.stills)) {
+    if (!Array.isArray(list)) continue
+    stills[id] = list.filter((ref): ref is string => typeof ref === 'string' && ref.length > 0)
+  }
+  return { at: raw.at, mode: raw.mode, file: raw.file, beats, stills }
+}
+
+/** 确认那一刻的指纹:当前逐拍文档 + 当前每个镜头的关键帧 */
+export function lookDecisionOf(workspace: FilmWorkspace): LookApproval {
+  const mode = modeOf(workspace)
+  const view = readScriptDoc(workspace, mode)
+  const attached = workspace.stillsByShot()
+  const stills: Record<string, string[]> = {}
+  for (const beat of view.doc.beats) stills[beat.id] = [...(attached[beat.id] ?? [])]
+  return {
+    at: new Date().toISOString(),
+    mode,
+    file: view.file,
+    beats: fingerprintBeats(view.doc.beats),
+    stills,
+  }
+}
+
+/**
+ * 分镜与关键帧现在的状态:确认时绑定了文档与关键帧,
+ * 之后改哪一拍、换/缺哪一镜的关键帧,都只让变过的地方过期。
+ */
+/** 两组关键帧是不是同一份(顺序也算) */
+function sameStills(left: string[], right: string[]): boolean {
+  return left.length === right.length && left.every((ref, index) => ref === right[index])
+}
+
+export function lookStatus(workspace: FilmWorkspace, mode: FilmMode = modeOf(workspace)): LookStatus {
+  const view = readScriptDoc(workspace, mode)
+  const beats = view.doc.beats
+  const attached = workspace.stillsByShot()
+  const stills: Record<string, string[]> = {}
+  for (const beat of beats) stills[beat.id] = attached[beat.id] ?? []
+  const missingStills = beats.filter((beat) => !stills[beat.id]?.length).map((beat) => beat.id)
+  const approval = lookApproval(workspace)
+  if (!approval) {
+    return { mode, file: view.file, stills, missingStills, approved: false, stale: false, approvedAt: null, changed: [], removed: [], changedStills: [], approval: null }
+  }
+  const changed: string[] = []
+  const removed: string[] = []
+  const changedStills: string[] = []
+  const currentIds = new Set(beats.map((beat) => beat.id))
+  for (const beat of beats) {
+    const hash = beatHash(beat)
+    if (!(beat.id in approval.beats) || approval.beats[beat.id] !== hash) changed.push(beat.id)
+    if (!sameStills(approval.stills[beat.id] ?? [], stills[beat.id] ?? [])) changedStills.push(beat.id)
+  }
+  for (const id of Object.keys(approval.beats)) if (!currentIds.has(id)) removed.push(id)
+  // 删掉的拍不再算关键帧变化;缺关键帧或模式/文档文件换掉都让确认失效
+  const swapped = approval.mode !== mode || approval.file !== view.file
+  const stale = swapped || changed.length > 0 || removed.length > 0 || changedStills.length > 0 || missingStills.length > 0
+  return {
+    mode,
+    file: view.file,
+    stills,
+    missingStills,
+    approved: !stale,
+    stale,
+    approvedAt: approval.at,
+    changed: swapped ? beats.map((beat) => beat.id) : changed,
+    removed,
+    changedStills: swapped ? beats.map((beat) => beat.id) : changedStills,
+    approval,
+  }
+}
+
+/** 画面的门禁:分镜与关键帧确认过,且确认之后文档与关键帧都没变过 */
+export function lookApproved(workspace: FilmWorkspace): boolean {
+  return lookStatus(workspace).approved
 }
 
 /** 文案现在的状态:有没有写、批没批、批过之后哪些拍又改过 */

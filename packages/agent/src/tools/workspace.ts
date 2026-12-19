@@ -5,7 +5,7 @@ import { capabilitySummary } from '@motionshot/capabilities'
 import { lemoStyleFrame } from '@motionshot/guides'
 import { BRIEF_MAX, FILM_META_FILE, PLAN_NOTE_LOCK, PLAN_ROW_PREFIX, addFilm, normalizeFileName, cleanFilmTitle, filmDuration, normalizePlan, planRowLock, prunePlanLocks, readFilmMeta, readPlan, readWorkspaceInfo, slug, uniqueName, validName, writePlan, writeWorkspaceInfo, type FilmDoc, type PlanRow, type WorkspaceInfo, type WorkspacePlan } from '@motionshot/protocol'
 import type { Credit, FilmWorkspace, Stage } from '../film-workspace.js'
-import { modeOf, readScriptDoc, scriptStatus } from '../script.js'
+import { lookDecisionOf, lookStatus, modeOf, readScriptDoc, scriptStatus } from '../script.js'
 import { attachmentsSummary, materialOf } from '../materials.js'
 import { referenceTools } from './references.js'
 import { arr, buildCommand, done, errorsFor, fail, guardedFile, invalidArgs, listFilmFiles, LIST_FILES_LIMIT, num, optionList, READ_FILE_DEFAULT_CHARS, workspaceOverview, workspaceSummary, readText, schema, siblingDir, siblingFile, str, text, tryRead, type PlanOption, type PlanShot, type StyleOption, type ToolDefinition } from './shared.js'
@@ -270,7 +270,7 @@ export const workspaceTools: ToolDefinition[] = [
   },
   {
     name: 'request_approval',
-    description: '请用户确认一个创作阶段:script=文案(文案驱动才有,逐拍口播全文),look=分镜与关键帧,sample=样片,treatment=风格与叙事(可选)。文案驱动:文案未确认或确认后又改过时不能申请 look,look 未确认时 render_film 会拒绝整片渲染;超过 30 秒的成片还要 sample 确认。画面驱动的分镜表在 look 里一起确认。不要请用户确认制作段落或技术步骤。',
+    description: '请用户确认一个创作阶段:script=文案(只有文案驱动才有,逐拍口播全文),look=分镜与关键帧(文案驱动先确认文案后再申请;画面驱动没有逐句文案,分镜表与关键帧一起在这一步确认),sample=样片,treatment=风格与叙事(可选)。申请 look 前必须给每一拍都出好关键帧(render_stills 用 shots/<镜头 id>.html);确认记录会同时绑定当前执行文档与每个镜头的关键帧,之后改了文档或换了关键帧都要重新确认。整片渲染要求 look 有效;超过 30 秒的成片还要 sample 确认。不要请用户确认制作段落或技术步骤。',
     parameters: schema({ stage: str('script | look | sample | treatment'), summary: str('给用户看的说明:用文案、分镜、关键帧这些词,不要提工具或文件') }, ['stage', 'summary']),
     async run(args, ctx) {
       const stage = text(args, 'stage')
@@ -278,22 +278,37 @@ export const workspaceTools: ToolDefinition[] = [
       if (!['treatment', 'script', 'look', 'sample'].includes(stage)) return fail('stage 只能是:treatment / script / look / sample')
       const mode = modeOf(ctx.workspace)
       if (stage === 'script') {
-        if (mode !== 'script') return fail('这部片子是画面驱动,没有逐句文案:直接写 storyboard.md,分镜表随 look 一起确认,不用申请 script')
+        if (mode !== 'script') return fail('这部片子是画面驱动,没有逐句文案:直接写 storyboard.md,分镜表与关键帧一起在 look 里确认,不用申请 script')
         if (!readScriptDoc(ctx.workspace, mode).exists) return fail('还没有 script.md:先用 patch_script 写出逐拍文案,check_script 核对后再申请确认')
       }
-      if (stage === 'look' && mode === 'script') {
-        const status = scriptStatus(ctx.workspace, mode)
-        if (!status.exists) return fail('还没有 script.md:文案驱动先写文案、确认文案,再进入分镜与关键帧')
-        if (!status.approved) {
+      if (stage === 'look') {
+        const doc = scriptStatus(ctx.workspace, mode)
+        if (!doc.exists) return fail(`还没有${mode === 'script' ? ' script.md' : ' storyboard.md'}:先把逐拍${mode === 'script' ? '文案' : '分镜表'}写出来,再出关键帧申请分镜与关键帧确认`)
+        if (doc.beats.length === 0) return fail(`${doc.file} 里还没有拍:先写出逐拍内容再申请分镜与关键帧确认`)
+        if (mode === 'script' && !doc.approved) {
           return fail(
-            `文案还没确认${status.stale ? `(确认之后又改过:${status.changed.join('、')})` : ''}:文案驱动要先 request_approval(stage="script") 请用户确认文案,确认后才能申请分镜与关键帧确认`,
+            `文案还没确认${doc.stale ? `(确认之后又改过:${doc.changed.join('、')})` : ''}:文案驱动要先 request_approval(stage="script") 请用户确认文案,确认后才能申请分镜与关键帧确认`,
           )
+        }
+        const look = lookStatus(ctx.workspace, mode)
+        if (look.missingStills.length > 0) {
+          return fail(`这些拍还没有关键帧:${look.missingStills.join('、')}。先用 render_stills(src="shots/<镜头 id>.html", ts=[这一拍的关键帧秒]) 给每一拍出好关键帧(会按镜头挂上),再申请分镜与关键帧确认`)
         }
       }
       // 附件处置由清单生成:模型不用记得写,用户每次批准都能看到用了哪些、没用哪些
       const attachments = attachmentsSummary(ctx.workspace)
       const question = attachments ? `${summary}\n\n${attachments}` : summary
-      return done({ waiting: true }, [], { kind: 'approval', stage: stage as Stage, question, options: ['批准', '不批准,我要改'] })
+      return done(
+        { waiting: true },
+        [],
+        {
+          kind: 'approval',
+          stage: stage as Stage,
+          question,
+          options: ['批准', '不批准,我要改'],
+          ...(stage === 'look' ? { look: lookDecisionOf(ctx.workspace) } : {}),
+        },
+      )
     },
   },
   {

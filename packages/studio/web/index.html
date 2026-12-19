@@ -87,8 +87,9 @@
     <button class="tbtn" id="filmMenu" title="这部片子的更多操作:改片名 / 删除" aria-label="这部片子的更多操作" hidden><svg class="ic"><use href="#i-more"/></svg></button>
     <div class="viewseg" id="viewSeg" hidden role="tablist" aria-label="画面视图">
       <button id="viewScript" role="tab" title="改文案/分镜表:逐拍编辑、划词批注或快改">文案</button>
-      <button id="viewFilm" role="tab">成片</button>
+      <button id="viewReview" role="tab" title="逐镜看关键帧、核对分镜并确认" hidden>关键帧</button>
       <button id="viewPreview" role="tab" title="按剪辑单实时画出来看,不含转场细节;声音近似同步。以成片为准。">实时预览</button>
+      <button id="viewFilm" role="tab">成片</button>
       <button id="viewOverview" role="tab" title="这一部的方案、镜头表与规划参考">概览</button>
     </div>
     <span id="draftPill"></span>
@@ -107,6 +108,7 @@
       <div class="screen" id="screen" hidden></div>
       <div class="overview" id="overview" hidden></div>
       <div class="scriptview" id="scriptView" hidden></div>
+      <div class="lookview" id="lookView" hidden></div>
       <div class="plans" id="plans" hidden></div>
       <section class="start" id="start" hidden>
         <div class="start-wrap">

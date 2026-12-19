@@ -842,7 +842,7 @@ describe('工作台:对话与撤销', () => {
     mkdirSync(join(root, 'demo/main/.state/stills'), { recursive: true })
     writeFileSync(join(root, 'demo/main/.state/stills/a.png'), 'png')
     withFilmRecord('demo', 'main', join(root, 'demo/main'), (ws) => ws.attachStill('01', '.state/stills/a.png'))
-    expect((await get('/api/workspaces/demo/films/main')).stillsByShot).toEqual({ '01': '.state/stills/a.png' })
+    expect((await get('/api/workspaces/demo/films/main')).stillsByShot).toEqual({ '01': ['.state/stills/a.png'] })
     await talking.close()
   })
 
@@ -943,6 +943,12 @@ describe('工作台:对话与撤销', () => {
 
   it('托管:提问与门禁都由 agent 自己答复,这一轮不停;状态里记着开关,关掉就回到手动', async () => {
     await post('/api/workspaces', { title: 'demo', film: true })
+    // 分镜确认要求执行文档与每一镜的关键帧都已落盘
+    const seeded = join(root, 'demo/main')
+    writeFileSync(join(seeded, 'storyboard.md'), '## 01 · 开场 · 2s\n画面: 黑底出一行字\n短标题字: 开场\n关键帧: 1s 出字\n')
+    mkdirSync(join(seeded, '.state/stills'), { recursive: true })
+    writeFileSync(join(seeded, '.state/stills/01.png'), 'png')
+    withFilmRecord('demo', 'main', seeded, (ws) => ws.attachStill('01', '.state/stills/01.png'))
     const types = (res: Response) => res.text().then((text) => text.split('\n').filter((line) => line.startsWith('data: ')).map((line) => JSON.parse(line.slice(6)) as Record<string, any>))
     const approval = (id: string): LLMMessage => ({ role: 'assistant', content: null, tool_calls: [toolCall(id, 'request_approval', { stage: 'look', summary: '分镜与关键帧好了' })] })
 
@@ -2062,6 +2068,105 @@ describe('工作台:文案页接口', () => {
     } finally {
       await talking.close()
     }
+  })
+  it('画面驱动:分镜页状态读 look;确认绑定文档与关键帧,改拍或重出关键帧就过期', async () => {
+    await post('/api/workspaces', { title: 'demo', film: true })
+    const dir = join(root, 'demo/main')
+    writeFilmMeta(dir, { mode: 'visual' })
+    writeFileSync(
+      join(dir, 'storyboard.md'),
+      [
+        '## 01 · 开场 · 3s',
+        '画面: 黑底出一行字',
+        '短标题字: 开场',
+        '关键帧: 2s 出字',
+        '',
+        '## 02 · 收尾 · 3s',
+        '画面: 白底收束',
+        '短标题字: 收尾',
+        '关键帧: 1s 收束',
+        '',
+      ].join('\n'),
+    )
+    mkdirSync(join(dir, '.state/stills'), { recursive: true })
+    writeFileSync(join(dir, '.state/stills/01.png'), 'png')
+    writeFileSync(join(dir, '.state/stills/02.png'), 'png')
+    withFilmRecord('demo', 'main', dir, (ws) => {
+      ws.attachStill('01', '.state/stills/01.png')
+      ws.attachStill('02', '.state/stills/02.png')
+    })
+    const initial = await get('/api/workspaces/demo/films/main')
+    expect(initial.mode).toBe('visual')
+    expect(initial.look).toMatchObject({ approved: false, stale: false, missingStills: [], changed: [], changedStills: [] })
+    expect(initial.script).toMatchObject({ file: 'storyboard.md', approved: false, stale: false, missingStills: [] })
+    expect(initial.script.beats[0]).toMatchObject({ id: '01', stills: ['.state/stills/01.png'], stillChanged: false })
+    expect(initial.progress).toMatchObject({ look: false })
+    expect(initial.steps.look).toBe(false)
+
+    const approved = await post('/api/workspaces/demo/films/main/look-approve', {})
+    expect(approved.ok).toBe(true)
+    expect(approved.state.look).toMatchObject({ approved: true, stale: false, stills: { '01': ['.state/stills/01.png'], '02': ['.state/stills/02.png'] } })
+    expect(approved.state.script).toMatchObject({ approved: true, stale: false })
+    expect(approved.state.progress.look).toBe(true)
+    expect(approved.state.steps.look).toBe(true)
+
+    // 手改一拍分镜:look 过期,只有这一拍被标出
+    const beat01 = approved.state.script.beats[0]
+    const edited = await post('/api/workspaces/demo/films/main/script-beat', {
+      op: 'save',
+      id: '01',
+      baseHash: beat01.hash,
+      fields: { visual: '改成暖色底', screen: '开场', keyframe: '2s 出字' },
+    })
+    expect(edited.state.look).toMatchObject({ approved: false, stale: true, changed: ['01'], changedStills: [] })
+    expect(edited.state.script).toMatchObject({ approved: false, stale: true, changed: ['01'] })
+    expect(edited.state.script.beats[0]).toMatchObject({ state: 'edited', stillChanged: false })
+
+    // 重出 01 的关键帧:关键帧变化也标在这一拍上
+    writeFileSync(join(dir, '.state/stills/01-v2.png'), 'png')
+    withFilmRecord('demo', 'main', dir, (ws) => ws.attachStill('01', '.state/stills/01-v2.png'))
+    const stilled = await get('/api/workspaces/demo/films/main')
+    expect(stilled.look).toMatchObject({ approved: false, stale: true, changedStills: ['01'] })
+    expect(stilled.script.beats[0]).toMatchObject({ stills: ['.state/stills/01-v2.png'], stillChanged: true })
+
+    // 重新确认当前版本后恢复有效
+    const again = await post('/api/workspaces/demo/films/main/look-approve', {})
+    expect(again.ok).toBe(true)
+    expect(again.state.look).toMatchObject({ approved: true, stale: false, changed: [], changedStills: [] })
+    expect(again.state.script).toMatchObject({ approved: true, stale: false })
+    expect(again.state.script.beats[0]).toMatchObject({ stills: ['.state/stills/01-v2.png'], stillChanged: false })
+  })
+
+  it('文案驱动:文案没确认不能直接确认 look;缺关键帧不能确认;确认后改文案同样让 look 过期', async () => {
+    const dir = await setup()
+    const blocked = await post('/api/workspaces/demo/films/main/look-approve', {})
+    expect(blocked.error).toContain('文案还没确认')
+    const scripted = await post('/api/workspaces/demo/films/main/script-approve', {})
+    expect(scripted.ok).toBe(true)
+    const missing = await post('/api/workspaces/demo/films/main/look-approve', {})
+    expect(missing.error).toContain('01、02')
+    mkdirSync(join(dir, '.state/stills'), { recursive: true })
+    writeFileSync(join(dir, '.state/stills/01.png'), 'png')
+    writeFileSync(join(dir, '.state/stills/02.png'), 'png')
+    withFilmRecord('demo', 'main', dir, (ws) => {
+      ws.attachStill('01', '.state/stills/01.png')
+      ws.attachStill('02', '.state/stills/02.png')
+    })
+    const state = await get('/api/workspaces/demo/films/main')
+    expect(state.look.missingStills).toEqual([])
+    expect(state.script.beats[0].stills).toEqual(['.state/stills/01.png'])
+    const approved = await post('/api/workspaces/demo/films/main/look-approve', {})
+    expect(approved.ok).toBe(true)
+    expect(approved.state.look).toMatchObject({ approved: true, stale: false })
+    expect(approved.state.script).toMatchObject({ approved: true, stale: false })
+    expect(approved.state.steps.look).toBe(true)
+    expect(approved.state.progress.look).toBe(true)
+    // 改文案:文案与 look 都过期(脚本页显示文案改动,确认页显示 look 改动)
+    const beat02 = approved.state.script.beats[1]
+    const edited = await post('/api/workspaces/demo/films/main/script-beat', { op: 'save', id: '02', baseHash: beat02.hash, fields: { say: '换一句再看。' } })
+    expect(edited.state.script).toMatchObject({ approved: false, stale: true, changed: ['02'] })
+    expect(edited.state.look).toMatchObject({ approved: false, stale: true, changed: ['02'] })
+    expect(edited.state.progress.look).toBe(false)
   })
 })
 
