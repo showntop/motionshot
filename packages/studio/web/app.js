@@ -195,6 +195,8 @@ async function open(workspace, film, options = {}) {
   // 上一部的状态立刻清掉:切换期间不会拿旧片子的内容顶在新片子的位置上
   S.state = null
   S.progress = null
+  S.view = null
+  $('scriptView')?.replaceChildren()
   renderAll()
   await reload()
   const attached = attach()
@@ -262,6 +264,8 @@ async function openWorkspace(workspace) {
   unsubscribe()
   // 上一部的状态立刻清掉:切换期间不会拿旧片子的内容顶在新片子的位置上
   S.wstate = null
+  S.view = null
+  $('scriptView')?.replaceChildren()
   $('wsPage').scrollTop = 0
   renderAll()
   await reload()
@@ -3603,7 +3607,7 @@ function updateScreen() {
   $('plans').hidden = !view
   // 概览与文案页是整页文档:时间线不让位,免得把内容挤成一条
   $('timeline').hidden = Boolean(view) || empty || S.view === 'overview' || S.view === 'script'
-  $('start').hidden = !empty || Boolean(view)
+  $('start').hidden = !empty || Boolean(view) || docView
   // 有产物之后舞台就不是这张纸了:别把制作中的类留在隐藏的起手页上
   if (!empty) $('start').classList.remove('canvas', 'away')
   $('screen').hidden = empty || Boolean(view) || S.view === 'overview' || S.view === 'script'
@@ -3616,6 +3620,13 @@ function updateScreen() {
     return renderDecisionView(view)
   }
   if (empty) {
+    if (docView) {
+      pausePlayback()
+      stopMakeClock()
+      renderScript()
+      updateTransport()
+      return
+    }
     renderStart()
     updateTransport()
     return

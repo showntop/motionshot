@@ -299,6 +299,11 @@ describe.skipIf(!enabled)('工作台 UI 冒烟', () => {
     expect(await page.textContent('#scriptView .sc-stage-beat[data-beat="02"] [data-beat-state]')).toBe('已改')
     await selectBeat('01')
     expect(await page.textContent('#scriptView .sc-stage-beat[data-beat="01"] [data-beat-state]')).toBe('已确认')
+    // 新建片子:上一部的文案、视图与舞台立刻清掉,落到新片子的起手页
+    await page.click('.wsfilm.add')
+    await page.waitForSelector('#wsFilmTitle:has-text("新片子")', { timeout: 10_000 })
+    await page.waitForSelector('#scriptView', { state: 'hidden' })
+    expect(await page.locator('#scriptView .sc-beat').count()).toBe(0)
     expect(pageErrors).toEqual([])
   }, 90_000)
 })
