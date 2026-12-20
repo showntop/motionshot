@@ -2022,9 +2022,8 @@ kbd { display: inline-block; min-width: 16px; padding: 0 4px; border-radius: 4px
 .stp-search input { flex: 1 1 auto; min-width: 0; height: 29px; border: 0; outline: 0; background: transparent; color: var(--ink); font: 400 11.5px/1.4 var(--sans); }
 .stp-search input::placeholder { color: var(--faint); }
 .stp-count { flex: none; font-size: 10px; color: var(--faint); font-variant-numeric: tabular-nums; white-space: nowrap; }
-.stp-list { flex: 1 1 auto; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 5px; padding: 1px 4px 1px 1px; margin: -1px -4px -1px -1px; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--line-2) transparent; }
-.stp-list::-webkit-scrollbar { width: 6px; }
-.stp-list::-webkit-scrollbar-thumb { border-radius: 99px; background: var(--line-2); }
+.stp-list { flex: 1 1 auto; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 5px; padding: 1px 4px 1px 1px; margin: -1px -4px -1px -1px; overscroll-behavior: contain; scrollbar-width: none; -ms-overflow-style: none; }
+.stp-list::-webkit-scrollbar { width: 0; height: 0; display: none; }
 .stp-item { flex: none; display: flex; align-items: center; gap: 9px; width: 100%; padding: 5px; text-align: left; border: 1px solid var(--line); border-radius: 10px; background: var(--card); transition: border-color .15s var(--ease), background .15s var(--ease); }
 .stp-item:hover { border-color: var(--line-2); background: var(--card-2); }
 .stp-item.on { border-color: var(--accent-line); background: var(--card-2); box-shadow: inset 2px 0 0 var(--accent-ink); }
@@ -2045,7 +2044,8 @@ kbd { display: inline-block; min-width: 16px; padding: 0 4px; border-radius: 4px
 .stp-empty.big { flex: 1; display: grid; place-items: center; border: 1px dashed var(--line-2); border-radius: 14px; padding: 24px; }
 
 .stp-main { min-width: 0; min-height: 0; display: flex; }
-.stp-detail { flex: 1 1 auto; min-height: 0; min-width: 0; display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 14px; background: var(--card); overflow-x: hidden; overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--line-2) transparent; }
+.stp-detail { flex: 1 1 auto; min-height: 0; min-width: 0; display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 14px; background: var(--card); overflow-x: hidden; overflow-y: auto; scrollbar-width: none; -ms-overflow-style: none; }
+.stp-detail::-webkit-scrollbar { width: 0; height: 0; display: none; }
 .stp-preview { position: relative; flex: none; display: grid; place-items: center; background: var(--stage); border-bottom: 1px solid var(--line); overflow: hidden; }
 .stp-preview-fit { position: relative; width: min(100%, 62vh, 720px); aspect-ratio: 16 / 9; overflow: hidden; }
 .stp-preview-fit > img { display: block; width: 100%; height: 100%; object-fit: contain; }
@@ -2087,7 +2087,8 @@ kbd { display: inline-block; min-width: 16px; padding: 0 4px; border-radius: 4px
 .stp-note code { font-family: var(--mono); font-size: 9.5px; }
 
 /* 我的风格为空:在详情区里给一张紧凑的开工画布 */
-.stp-blank { flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 7px; padding: 22px 24px 20px; border: 1px solid var(--line); border-radius: 14px; background: radial-gradient(110% 130% at 50% 0%, color-mix(in srgb, var(--accent-ink) 7%, transparent), transparent 56%), linear-gradient(180deg, var(--card), color-mix(in srgb, var(--card) 50%, var(--bg))); text-align: center; overflow: auto; }
+.stp-blank { flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 7px; padding: 22px 24px 20px; border: 1px solid var(--line); border-radius: 14px; background: radial-gradient(110% 130% at 50% 0%, color-mix(in srgb, var(--accent-ink) 7%, transparent), transparent 56%), linear-gradient(180deg, var(--card), color-mix(in srgb, var(--card) 50%, var(--bg))); text-align: center; overflow: auto; scrollbar-width: none; -ms-overflow-style: none; }
+.stp-blank::-webkit-scrollbar { width: 0; height: 0; display: none; }
 .stp-blank-art { display: grid; place-items: center; width: 44px; height: 44px; border-radius: 13px; color: var(--accent-ink); background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent-line); margin-bottom: 2px; }
 .stp-blank-art .ic { width: 22px; height: 22px; }
 .stp-blank h2 { font: 700 clamp(18px, 1.8vw, 22px)/1.3 var(--serif); letter-spacing: -.01em; max-width: 24em; }
