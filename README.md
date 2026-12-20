@@ -395,3 +395,4 @@ pnpm -r publish    # 八个包一起发;workspace:* 会换成真实版本号,先
 - 渲染器 [OpenFilm](https://www.npmjs.com/package/openfilm)(MIT)锁定 `0.5.5`,`patches/openfilm@0.5.5.patch` 是对它的本地修补。
 - agent 可以把 p5(LGPL-2.1)、GSAP(GSAP Standard License,不是 OSI 认可的开源许可)以及 three、lottie-web、KaTeX(MIT)复制进片子,许可见 [NOTICE.md](./NOTICE.md)。
 - agent 取用的开源字体(Google Fonts)是 OFL-1.1 许可。
+- 示例里带了几款开源字体的子集:Droid Sans / Droid Sans Fallback(Apache-2.0),JetBrains Mono 与 Noto Sans SC(OFL-1.1);清单与许可全文见 [NOTICE.md](./NOTICE.md)。
