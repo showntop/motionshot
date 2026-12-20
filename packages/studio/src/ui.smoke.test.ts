@@ -581,6 +581,15 @@ describe.skipIf(!enabled)('工作台 UI 冒烟', () => {
     // 空态不摆一条空的条目栏,直接给一张能开工的画布与三条可点的起点
     expect(await page.locator('#stylePage .stp-list').count()).toBe(0)
     expect(await page.locator('#stylePage .stp-sugs button').count()).toBe(3)
+    // 说明文字不会把最后两个字挤成孤行:空态说明最多两行,每行至少放得下一半文字
+    const blankLines = await page.locator('#stylePage .stp-blank p').evaluate((el) => {
+      const range = el.ownerDocument.createRange()
+      range.selectNodeContents(el)
+      const rects = [...range.getClientRects()].filter((rect) => rect.width > 0)
+      return { lines: new Set(rects.map((rect) => Math.round(rect.top))).size, longest: Math.max(...rects.map((rect) => rect.width)) }
+    })
+    expect(blankLines.lines).toBeLessThanOrEqual(2)
+    expect(blankLines.longest).toBeGreaterThan(300)
     await page.click('#stylePage .stp-sugs button:nth-of-type(2)')
     expect(await page.inputValue('#draft')).toContain('暖色纸感')
     // 填完就能直接点发送,按钮不能停在灰色
