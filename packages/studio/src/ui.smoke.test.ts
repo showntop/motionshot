@@ -537,10 +537,12 @@ describe.skipIf(!enabled)('工作台 UI 冒烟', () => {
     // 「改一版」把一句开头填进对话输入框,接着用户直接补要求
     await page.click('#stylePage [data-style-tweak]')
     expect(await page.inputValue('#draft')).toContain('在「墨夜」基础上再改一版:')
+    expect(await page.locator('#send').isDisabled()).toBe(false)
 
     // 「从零做一套」把输入框填成开头;在风格库发一句,回复留在库级对话里
     await page.click('#stylePage .stp-masthead [data-style-start]')
     expect(await page.inputValue('#draft')).toContain('从零做一套风格')
+    expect(await page.locator('#send').isDisabled()).toBe(false)
     await page.fill('#draft', '我想要暖色、慢推、衬线大字')
     await page.click('#send')
     await page.waitForSelector('#msgs .m-agent:has-text("听到你的感觉了")', { timeout: 20_000 })
@@ -581,8 +583,11 @@ describe.skipIf(!enabled)('工作台 UI 冒烟', () => {
     expect(await page.locator('#stylePage .stp-sugs button').count()).toBe(3)
     await page.click('#stylePage .stp-sugs button:nth-of-type(2)')
     expect(await page.inputValue('#draft')).toContain('暖色纸感')
+    // 填完就能直接点发送,按钮不能停在灰色
+    expect(await page.locator('#send').isDisabled()).toBe(false)
     await page.click('#stylePage .stp-blank [data-style-start]')
     expect(await page.inputValue('#draft')).toBe('从零做一套风格:')
+    expect(await page.locator('#send').isDisabled()).toBe(false)
     expect(pageErrors).toEqual([])
   }, 60_000)
 })

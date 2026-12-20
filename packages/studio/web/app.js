@@ -7868,30 +7868,27 @@ document.addEventListener('click', (event) => {
     renderStyles()
     return
   }
-  if (event.target.closest('[data-style-start]')) {
+  const fillStylePrompt = (value) => {
     const box = $('draft')
-    box.value = '从零做一套风格:'
+    box.value = value
     if (window.matchMedia('(max-width: 980px)').matches) $('app').classList.add('chat-open')
     box.focus()
     box.setSelectionRange(box.value.length, box.value.length)
+    // 程序改 value 不会触发 input 事件:同步一次,发送按钮才不会停在灰色
+    syncDraft()
+  }
+  if (event.target.closest('[data-style-start]')) {
+    fillStylePrompt('从零做一套风格:')
     return
   }
   if (event.target.closest('[data-style-suggest]')) {
-    const box = $('draft')
-    box.value = event.target.closest('[data-style-suggest]').dataset.styleSuggest ?? ''
-    if (window.matchMedia('(max-width: 980px)').matches) $('app').classList.add('chat-open')
-    box.focus()
-    box.setSelectionRange(box.value.length, box.value.length)
+    fillStylePrompt(event.target.closest('[data-style-suggest]').dataset.styleSuggest ?? '')
     return
   }
   if (event.target.closest('[data-style-tweak]')) {
     const picked = (S.sstate?.entries ?? []).find((entry) => entry.id === event.target.closest('[data-style-tweak]').dataset.styleTweak)
     if (!picked) return
-    const box = $('draft')
-    box.value = `在「${picked.title}」基础上再改一版:`
-    if (window.matchMedia('(max-width: 980px)').matches) $('app').classList.add('chat-open')
-    box.focus()
-    box.setSelectionRange(box.value.length, box.value.length)
+    fillStylePrompt(`在「${picked.title}」基础上再改一版:`)
     return
   }
   if (event.target.closest('[data-style-finalize]')) {
