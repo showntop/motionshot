@@ -1238,65 +1238,113 @@ function renderStyles() {
   const st = S.sstate
   if (!st) return box.replaceChildren()
   $('stageLoading').hidden = true
-  const entries = st.entries ?? []
+  // 草稿排在前面,其余按最近改动排序:正在迭代的那套总在第一眼看到
+  const entries = [...(st.entries ?? [])].sort((a, b) => {
+    const ad = a.draft && !a.archived ? 0 : 1
+    const bd = b.draft && !b.archived ? 0 : 1
+    return ad !== bd ? ad - bd : (b.updatedAt ?? 0) - (a.updatedAt ?? 0)
+  })
   const keep = S.stylePick && entries.some((entry) => entry.id === S.stylePick)
-  if (!keep) S.stylePick = (entries.find((entry) => entry.draft) ?? entries[0])?.id ?? null
+  if (!keep) {
+    // 选有真实预览的那套作开场,别让空预览占满主角;只有草稿才退而选草稿
+    const first = entries.find((entry) => entry.draft && entry.previewUrl)
+      ?? entries.find((entry) => !entry.draft && !entry.archived && entry.previewUrl)
+      ?? entries.find((entry) => entry.previewUrl)
+      ?? entries.find((entry) => entry.draft)
+      ?? entries[0]
+    S.stylePick = first?.id ?? null
+  }
   const picked = entries.find((entry) => entry.id === S.stylePick) ?? null
-  const dots = (palette, cls = 'stp-dot') => (palette ?? []).slice(0, 6).map((color) => `<i class="${cls}" style="background:${esc(color)}" title="${esc(color)}"></i>`).join('')
-  const item = (entry) => `<button class="stp-item${entry.id === S.stylePick ? ' on' : ''}" data-style-pick="${esc(entry.id)}" title="${esc(entry.title)}">
-    <span class="stp-thumb${entry.previewUrl ? '' : ' ph'}">${entry.previewUrl ? `<img src="${esc(entry.previewUrl)}" alt="" loading="lazy">` : ic('i-image')}</span>
+  // 重画时保留列表与页面的滚动位置:点选、刷新条目时不会跳回顶部
+  const pageScroll = box.scrollTop
+  const listScroll = box.querySelector('.stp-list')?.scrollTop ?? 0
+  const statusOf = (entry) => (entry.draft ? '草稿 · 未定稿' : `已定稿 · 第 ${entry.version} 版`)
+  const strip = (palette) => {
+    const colors = (palette ?? []).filter(Boolean).slice(0, 8)
+    return colors.length ? `<span class="stp-strip" aria-hidden="true">${colors.map((color) => `<i style="background:${esc(color)}"></i>`).join('')}</span>` : ''
+  }
+  const item = (entry) => `<button class="stp-item${entry.id === S.stylePick ? ' on' : ''}" data-style-pick="${esc(entry.id)}" title="${esc(entry.title)}" aria-current="${entry.id === S.stylePick ? 'true' : 'false'}">
+    <span class="stp-cover${entry.previewUrl ? '' : ' ph'}">${entry.previewUrl ? `<img src="${esc(entry.previewUrl)}" alt="" loading="lazy">` : ic('i-image')}</span>
+    ${strip(entry.palette)}
     <span class="stp-item-body">
-      <b>${esc(entry.title)}</b>
+      <span class="stp-item-head"><b>${esc(entry.title)}</b><em class="${entry.draft ? 'draft' : entry.archived ? 'arch' : ''}">${entry.archived ? '已归档' : entry.draft ? '草稿' : `第 ${esc(entry.version)} 版`}</em></span>
       <small>${esc(entry.summary || '还没有一句话。')}</small>
-      <span class="stp-item-meta">${entry.draft ? '<em class="draft">草稿</em>' : `<em>第 ${esc(entry.version)} 版</em>`}${entry.archived ? '<em class="arch">已归档</em>' : ''}<span class="stp-dots">${dots(entry.palette)}</span></span>
     </span>
   </button>`
-  const finalizeBtn = picked?.draft ? `<button class="btn btn-dark btn-compact" data-style-finalize>${ic('i-check')}定稿</button>` : ''
+  const hasPalette = (picked?.palette ?? []).length > 0
+  const fontsText = picked ? [picked.type?.display, picked.type?.body, picked.type?.mono].filter(Boolean).join(' / ') : ''
+  const hasFacts = Boolean(fontsText || picked?.motion)
   const detail = picked
-    ? `<div class="stp-detail">
+    ? `<article class="stp-detail">
         <div class="stp-preview${picked.previewUrl ? '' : ' empty'}">${picked.previewUrl
           ? `<img src="${esc(picked.previewUrl)}" alt="${esc(picked.title)}的风格板" loading="lazy">`
-          : `<span class="stp-preview-empty">${ic('i-image', 'ic')}<b>还没有预览</b><small>让 agent 写一版风格板并真实渲染出来;定稿时也会自动渲一张。</small></span>`}</div>
+          : `<span class="stp-preview-empty"><span class="stp-board-ghost" aria-hidden="true"><i></i><i></i><i></i><i></i><b>Aa</b><span></span><em></em></span><b>还没有真实预览</b><small>让 agent 写一版风格板并渲染出来;定稿时也会自动渲一张。</small></span>`}
+          <span class="stp-state">${statusOf(picked)}</span>
+        </div>
         <div class="stp-info">
           <header class="stp-info-head">
-            <div><span class="stp-kicker">${picked.draft ? '草稿 · 未定稿' : `已定稿 · 第 ${esc(picked.version)} 版`}</span><h2>${esc(picked.title)}</h2></div>
-            ${finalizeBtn}
+            <div class="stp-title"><h2>${esc(picked.title)}</h2></div>
+            <div class="stp-acts">
+              ${picked.draft ? '' : `<button class="btn btn-compact" data-style-tweak="${esc(picked.id)}" title="把一句开头填进对话,让 agent 在这一版的基础上改">${ic('i-wand')}改一版</button>`}
+              ${picked.draft ? `<button class="btn btn-dark btn-compact" data-style-finalize>${ic('i-check')}定稿</button>` : ''}
+            </div>
           </header>
           <p class="stp-sum">${esc(picked.summary || '还没有一句话。')}</p>
-          <dl class="stp-fields">
-            <div><dt>色板</dt><dd><span class="stp-swatches">${dots(picked.palette, 'stp-sw')}</span><code>${esc((picked.palette ?? []).join(' · ') || '—')}</code></dd></div>
-            <div><dt>字体</dt><dd>${esc([picked.type?.display, picked.type?.body, picked.type?.mono].filter(Boolean).join(' / ') || '—')}</dd></div>
-            <div><dt>运动</dt><dd>${esc(picked.motion || '—')}</dd></div>
-            ${(picked.keywords ?? []).length ? `<div><dt>关键词</dt><dd>${picked.keywords.map((word) => `<span class="stp-tag">${esc(word)}</span>`).join('')}</dd></div>` : ''}
-          </dl>
-          <p class="stp-note">${picked.draft ? '这一版还没定稿:满意就点「定稿」,或直接说「就这套」。' : `已登记:别的片子里用 list_references 检索得到 guide:style-${esc(picked.id)} 与 example:style-${esc(picked.id)}。`}</p>
+          ${hasPalette ? `<div class="stp-palette">${picked.palette.map((color) => `<span class="stp-color"><i style="background:${esc(color)}"></i><code>${esc(color)}</code></span>`).join('')}</div>` : ''}
+          ${hasFacts ? `<dl class="stp-facts">
+            ${fontsText ? `<div><dt>字体</dt><dd>${esc(fontsText)}</dd></div>` : ''}
+            ${picked.motion ? `<div><dt>运动</dt><dd>${esc(picked.motion)}</dd></div>` : ''}
+          </dl>` : ''}
+          ${(picked.keywords ?? []).length ? `<div class="stp-tags"><span class="stp-tags-label">关键词</span>${picked.keywords.map((word) => `<span class="stp-tag">${esc(word)}</span>`).join('')}</div>` : ''}
+          <p class="stp-note">${picked.draft ? '满意就点「定稿」,或直接说「就这套」。定稿后别的片子能检索到这套风格;想改就直接在右边说。' : `已登记:别的片子能检索到 guide:style-${esc(picked.id)} 与 example:style-${esc(picked.id)};也可以只借它的色板或字体。`}</p>
         </div>
-      </div>`
-    : `<div class="stp-empty">
-        <span class="stp-empty-art">${ic('i-palette', 'ic')}</span>
-        <h2>还没有风格</h2>
-        <p>说一句你想要的感觉:色调、字体、节奏。agent 会画一张真实渲染的风格板,按你的话一版版改;定稿后别的片子就能检索、沿用。</p>
-        <button class="btn btn-dark" data-style-start>${ic('i-plus')}从零做一套</button>
-      </div>`
+      </article>`
+    : ''
+  const draftCount = entries.filter((entry) => entry.draft && !entry.archived).length
+  const readyCount = entries.filter((entry) => !entry.draft && !entry.archived).length
+  const meta = entries.length
+    ? `<div class="stp-mastfoot"><div class="stp-meta"><span><i>已定稿</i>${readyCount} 套</span>${draftCount ? `<span><i>草稿</i>${draftCount} 套</span>` : ''}</div><span class="stp-meta-hint">定稿后,新片子的 agent 就能检索到这套风格</span></div>`
+    : ''
+  const blank = `<div class="stp-blank">
+      <span class="stp-blank-art" aria-hidden="true">${ic('i-palette', 'ic')}</span>
+      <span class="stp-kicker">从零做一套</span>
+      <h2>把你喜欢的调性,存成可以复用的风格</h2>
+      <p>说一句你想要的感觉:色调、字体、节奏。agent 会画一张真实渲染的风格板,按你的话一版版改;定稿后新片子就能检索、沿用,也可以只借其中一部分。</p>
+      <button class="btn btn-dark" data-style-start>${ic('i-plus')}从零做一套</button>
+      <div class="stp-sugs">
+        <span>不知道从哪开始?试一句:</span>
+        <button data-style-suggest="暗色科技发布:深色底、一束焦点光、极慢推近,适合产品发布和 AI 热点">暗色科技发布</button>
+        <button data-style-suggest="暖色纸感:米白底、宋体大字、手写标注一样的轻微倾斜,适合知识和故事">暖色纸感</button>
+        <button data-style-suggest="冷调数据流:深蓝黑、等宽数字、锐利切镜,适合数据拆解和硬核评测">冷调数据流</button>
+      </div>
+    </div>`
   box.innerHTML = `<div class="stp">
-    <header class="stp-head">
-      <div>
-        <span class="stp-kicker">跨工作区 · 自己的审美经验</span>
+    <header class="stp-masthead">
+      <div class="stp-masthead-top">
+        <div class="stp-eyebrow"><span class="stp-kicker">跨工作区</span><span class="stp-dot-sep" aria-hidden="true"></span><span>自己的审美经验</span></div>
+        <div class="stp-head-acts">
+          ${entries.length ? `<button class="btn btn-dark btn-compact" data-style-start>${ic('i-plus')}从零做一套</button>` : ''}
+        </div>
+      </div>
+      <div class="stp-titleblock">
         <h1>风格库</h1>
         <p>把用过、看过、想试的美学做成一套套能复用的参考:新片子可以沿用,也可以只借一部分。</p>
       </div>
-      <div class="stp-head-acts">
-        <button class="btn btn-compact" data-style-start>${ic('i-plus')}从零做一套</button>
-      </div>
+      ${meta}
     </header>
-    <div class="stp-body">
-      <aside class="stp-list" aria-label="风格条目">
-        <div class="stp-list-head"><b>条目</b><small>${entries.length} 套</small></div>
-        ${entries.length ? entries.map(item).join('') : '<p class="stp-list-empty">还是空的:在右边说一句开始。</p>'}
-      </aside>
-      <section class="stp-main">${detail}</section>
-    </div>
+    ${entries.length
+      ? `<div class="stp-body">
+          <aside class="stp-side" aria-label="风格条目">
+            <div class="stp-list-head"><b>条目</b><small>${entries.length} 套</small></div>
+            <div class="stp-list">${entries.map(item).join('')}</div>
+          </aside>
+          <section class="stp-main">${detail}</section>
+        </div>`
+      : blank}
   </div>`
+  box.scrollTop = pageScroll
+  const list = box.querySelector('.stp-list')
+  if (list) list.scrollTop = listScroll
 }
 
 /** 没有常驻滚动条时,用顶部一条细线表示读到哪了 */
@@ -7826,7 +7874,24 @@ document.addEventListener('click', (event) => {
     if (window.matchMedia('(max-width: 980px)').matches) $('app').classList.add('chat-open')
     box.focus()
     box.setSelectionRange(box.value.length, box.value.length)
-    toast('说一句你想要的感觉,agent 会画一张真实渲染的风格板')
+    return
+  }
+  if (event.target.closest('[data-style-suggest]')) {
+    const box = $('draft')
+    box.value = event.target.closest('[data-style-suggest]').dataset.styleSuggest ?? ''
+    if (window.matchMedia('(max-width: 980px)').matches) $('app').classList.add('chat-open')
+    box.focus()
+    box.setSelectionRange(box.value.length, box.value.length)
+    return
+  }
+  if (event.target.closest('[data-style-tweak]')) {
+    const picked = (S.sstate?.entries ?? []).find((entry) => entry.id === event.target.closest('[data-style-tweak]').dataset.styleTweak)
+    if (!picked) return
+    const box = $('draft')
+    box.value = `在「${picked.title}」基础上再改一版:`
+    if (window.matchMedia('(max-width: 980px)').matches) $('app').classList.add('chat-open')
+    box.focus()
+    box.setSelectionRange(box.value.length, box.value.length)
     return
   }
   if (event.target.closest('[data-style-finalize]')) {

@@ -525,19 +525,21 @@ describe.skipIf(!enabled)('工作台 UI 冒烟', () => {
     expect(await page.textContent('#wsTitle')).toContain('风格库')
     expect(await page.textContent('#stylePage .stp-list')).toContain('墨夜')
     expect(await page.locator('#stylePage .stp-list .stp-item').count()).toBe(2)
-    // 默认落在草稿上并露出「定稿」;点已定稿条目看到版本、字体与真实预览图
-    expect(await page.textContent('#stylePage .stp-info')).toContain('草稿')
-    await page.click('#stylePage [data-style-pick="ink-night"]')
-    await page.waitForSelector('#stylePage .stp-info:has-text("第 1 版")')
-    expect(await page.textContent('#stylePage .stp-info')).toContain('Noto Serif SC')
+    // 默认选有真实预览的已定稿条目,不拿无预览的草稿占满主角;草稿排在最前并标出「草稿」
+    expect(await page.textContent('#stylePage .stp-detail')).toContain('第 1 版')
+    expect(await page.textContent('#stylePage .stp-list')).toContain('草稿')
+    await page.waitForSelector('#stylePage .stp-info:has-text("Noto Serif SC")')
     await expect.poll(() => page.locator('#stylePage .stp-preview img').evaluate((img) => {
       const el = img as unknown as { complete: boolean; naturalWidth: number }
       return el.complete && el.naturalWidth > 0
     })).toBe(true)
     expect(await page.locator('#stylePage [data-style-finalize]').count()).toBe(0)
+    // 「改一版」把一句开头填进对话输入框,接着用户直接补要求
+    await page.click('#stylePage [data-style-tweak]')
+    expect(await page.inputValue('#draft')).toContain('在「墨夜」基础上再改一版:')
 
     // 「从零做一套」把输入框填成开头;在风格库发一句,回复留在库级对话里
-    await page.click('#stylePage .stp-head [data-style-start]')
+    await page.click('#stylePage .stp-masthead [data-style-start]')
     expect(await page.inputValue('#draft')).toContain('从零做一套风格')
     await page.fill('#draft', '我想要暖色、慢推、衬线大字')
     await page.click('#send')
@@ -555,6 +557,32 @@ describe.skipIf(!enabled)('工作台 UI 冒烟', () => {
     await page.waitForSelector('#stylePage:not([hidden]) .stp-item', { timeout: 20_000 })
     await page.waitForSelector('#msgs .m-agent:has-text("就按这一版定稿")', { timeout: 10_000 })
     expect(await page.getAttribute('#navStyles', 'class')).toContain('on')
+    expect(pageErrors).toEqual([])
+  }, 60_000)
+  it('风格库空态:建议快捷项把一句感觉填进对话输入框,可直接开工', async () => {
+    root = mkdtempSync(join(tmpdir(), 'motionshot-ui-'))
+    studio = await startStudioServer({
+      rootDir: root,
+      port: 0,
+      capabilities: createCapabilities({ env: {}, fetchImpl }),
+      llm: new ScriptedLLM([]),
+    })
+    browser = await chromium.launch({ headless: true, executablePath: executablePath! })
+    const page = await browser.newPage({ viewport: { width: 1280, height: 860 } })
+    const pageErrors: string[] = []
+    page.on('pageerror', (error) => pageErrors.push(error.message))
+    const library = page.waitForResponse((response) => response.url().includes('/api/library') && response.ok())
+    await page.goto(studio.url, { waitUntil: 'domcontentloaded' })
+    await library
+    await page.click('#navStyles')
+    await page.waitForSelector('#stylePage:not([hidden]) .stp-blank', { timeout: 20_000 })
+    // 空态不摆一条空的条目栏,直接给一张能开工的画布与三条可点的起点
+    expect(await page.locator('#stylePage .stp-list').count()).toBe(0)
+    expect(await page.locator('#stylePage .stp-sugs button').count()).toBe(3)
+    await page.click('#stylePage .stp-sugs button:nth-of-type(2)')
+    expect(await page.inputValue('#draft')).toContain('暖色纸感')
+    await page.click('#stylePage .stp-blank [data-style-start]')
+    expect(await page.inputValue('#draft')).toBe('从零做一套风格:')
     expect(pageErrors).toEqual([])
   }, 60_000)
 })
