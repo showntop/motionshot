@@ -418,6 +418,109 @@ export function lemoPackInfo(options: ReferenceOptions = {}): LemoPackInfo | nul
   return { lib, styles: count, indexId: existsSync(join(styles, 'README.md')) ? 'guide:lemo-style-index' : null }
 }
 
+export interface StyleCatalogEntry {
+  id: string
+  source: 'builtin' | 'lemo'
+  title: string
+  /** 英文名或别名;和标题一样时不带 */
+  subtitle?: string
+  summary: string
+  palette: string[]
+  tags: string[]
+  category?: string
+  /** 是否有一张可用的真实画面(内置风格没有,前端按色板画示意) */
+  frame: boolean
+}
+
+/** 从文档里按出现顺序取色值;只认 3~8 位十六进制,去重 */
+function hexColors(text: string): string[] {
+  const out: string[] = []
+  for (const match of text.matchAll(/#[0-9a-fA-F]{3,8}\b/g)) {
+    const color = match[0].toLowerCase()
+    if (!out.includes(color)) out.push(color)
+  }
+  return out
+}
+
+/** 内置风格文档的「## 颜色」段:第一段没写具体底色时(如「深色或浅色纯色」),补一个中性深底垫底 */
+function builtinPalette(file: string): string[] {
+  if (!existsSync(file)) return []
+  let text = ''
+  try {
+    text = readFileSync(file, 'utf8')
+  } catch {
+    return []
+  }
+  const section = /(?:^|\n)##\s*颜色\s*\n([\s\S]*?)(?:\n##\s|$)/.exec(text)?.[1] ?? ''
+  const colors = hexColors(section)
+  const first = section.split(/[;；]/)[0] ?? ''
+  if (colors.length && /底/.test(first) && !/#[0-9a-fA-F]{3,8}/.test(first)) colors.unshift('#141412')
+  return colors.slice(0, 8)
+}
+
+function lemoStylesOf(lib: string | null, options: ReferenceOptions): StyleCatalogEntry[] {
+  if (!lib) return []
+  const styles = join(lib, 'styles')
+  if (!existsSync(styles)) return []
+  const out: StyleCatalogEntry[] = []
+  for (const slug of readdirSync(styles).sort()) {
+    if (slug.startsWith('_')) continue
+    const dir = join(styles, slug)
+    try {
+      if (!statSync(dir).isDirectory()) continue
+    } catch {
+      continue
+    }
+    const styleFile = join(dir, 'STYLE.md')
+    if (!existsSync(styleFile)) continue
+    const meta = readJson(join(dir, 'style.json'))
+    const cn = typeof meta?.cn === 'string' ? meta.cn.trim() : ''
+    const en = typeof meta?.en === 'string' ? meta.en.trim() : ''
+    const title = cn || en || slug
+    const lineCn = typeof meta?.line_cn === 'string' ? meta.line_cn.trim() : ''
+    const line = typeof meta?.line === 'string' ? meta.line.trim() : ''
+    const category = (typeof meta?.category_cn === 'string' && meta.category_cn.trim()) || (typeof meta?.category_en === 'string' && meta.category_en.trim()) || ''
+    let palette: string[] = []
+    try {
+      palette = hexColors(readFileSync(styleFile, 'utf8')).slice(0, 6)
+    } catch {
+      // 读不到文档就当没有色板:还有真实画面可看
+    }
+    const id = `guide:lemo-style-${slug}`
+    out.push({
+      id,
+      source: 'lemo',
+      title,
+      ...(en && en !== title ? { subtitle: en } : {}),
+      summary: lineCn || line || `Lemo 风格:${en || slug}`,
+      palette,
+      tags: [...new Set([...strings(meta?.aka), ...strings(meta?.uses)])].slice(0, 5),
+      ...(category ? { category } : {}),
+      frame: styleFrame(id, options) !== null,
+    })
+  }
+  return out
+}
+
+/**
+ * 风格库页的「参考风格」:内置的 8 套风格 + 本机 Lemo 风格包里的风格(只读参考)。
+ * 列表与真实画面分开给:内置风格没有成片画面,由前端按文档色板画一张示意。
+ */
+export function styleCatalog(options: ReferenceOptions = {}): StyleCatalogEntry[] {
+  const builtin: StyleCatalogEntry[] = BUILTIN
+    .filter((item) => item.kind === 'style')
+    .map(({ name, title, description, tags }) => ({
+      id: `guide:${name}`,
+      source: 'builtin',
+      title,
+      summary: description,
+      palette: builtinPalette(resolve(import.meta.dirname, '..', 'guides', `${name}.md`)),
+      tags,
+      frame: false,
+    }))
+  return [...builtin, ...lemoStylesOf(lemoLibOf(options), options)]
+}
+
 /** 列出可用的参考。不带检索词只给常驻的;带上检索词就按 id、标题、描述、标签匹配 */
 export function listReferences(options: ReferenceOptions = {}, query = ''): Reference[] {
   const all = [...builtinRefs(), ...filmRefs(options.filmDir), ...workspaceRefs(options.workspaceDir), ...styleLibRefs(options), ...caseRefs(options.casesDir), ...lemoRefs(lemoLibOf(options))]

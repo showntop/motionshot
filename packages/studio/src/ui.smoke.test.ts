@@ -599,4 +599,64 @@ describe.skipIf(!enabled)('工作台 UI 冒烟', () => {
     expect(await page.locator('#send').isDisabled()).toBe(false)
     expect(pageErrors).toEqual([])
   }, 60_000)
+  it('风格库参考目录:内置 8 套与 Lemo 风格包可翻看、可筛选,点开能照着做一套', async () => {
+    root = mkdtempSync(join(tmpdir(), 'motionshot-ui-'))
+    const lemo = join(root, 'lemo-opuscar')
+    mkdirSync(join(lemo, 'styles', 'neon-tubes', 'demo', 'stills'), { recursive: true })
+    writeFileSync(join(lemo, 'styles', 'neon-tubes', 'STYLE.md'), '# neon\n`#0b1020` `#ff2e88`')
+    writeFileSync(join(lemo, 'styles', 'neon-tubes', 'style.json'), JSON.stringify({ cn: '霓虹管', en: 'Neon Tubes', category_cn: '都市夜景', line_cn: '霓虹下的城市切片。' }))
+    writeFileSync(join(lemo, 'styles', 'neon-tubes', 'demo', 'stills', 'styleframe.jpg'), Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64'))
+    studio = await startStudioServer({
+      rootDir: root,
+      port: 0,
+      capabilities: createCapabilities({ env: {}, fetchImpl }),
+      references: { home: root, lemoLib: lemo },
+      llm: new ScriptedLLM([]),
+    })
+    browser = await chromium.launch({ headless: true, executablePath: executablePath! })
+    const page = await browser.newPage({ viewport: { width: 1280, height: 900 } })
+    const pageErrors: string[] = []
+    page.on('pageerror', (error) => pageErrors.push(error.message))
+    const library = page.waitForResponse((response) => response.url().includes('/api/library') && response.ok())
+    await page.goto(studio.url, { waitUntil: 'domcontentloaded' })
+    await library
+    await page.click('#navStyles')
+    await page.waitForSelector('#stylePage:not([hidden]) .stc-card', { timeout: 20_000 })
+    // 默认是内置 8 套,每张都有色板画的示意(不靠远程图片)
+    expect(await page.locator('#stylePage [data-style-ref-tab="builtin"]').count()).toBe(1)
+    expect(await page.locator('#styleRefGrid .stc-card').count()).toBe(8)
+    expect(await page.textContent('#styleRefGrid')).toContain('暗色科技发布')
+    expect(await page.locator('#styleRefGrid .stc-card .style-frame').count()).toBe(8)
+    // 点开一张:大图、说明、色板;「照着做一套」把带参考 id 的开头填进对话输入框
+    await page.click('#styleRefGrid [data-style-ref="guide:style-keynote"]')
+    await page.waitForSelector('#modal.on .stc-dialog')
+    expect(await page.textContent('#dialog .stc-dialog')).toContain('内置风格')
+    expect(await page.textContent('#dialog .stc-dialog')).toContain('暗色科技发布')
+    await page.click('#dialog .dlg-foot .btn-dark')
+    expect(await page.inputValue('#draft')).toContain('guide:style-keynote')
+    expect(await page.locator('#send').isDisabled()).toBe(false)
+    // Lemo 风格包:按真实画面展示,能按关键词筛选
+    await page.click('#stylePage [data-style-ref-tab="lemo"]')
+    await page.waitForSelector('#styleRefGrid .stc-card[data-style-ref="guide:lemo-style-neon-tubes"]')
+    expect(await page.locator('#styleRefGrid .stc-card').count()).toBe(1)
+    expect(await page.textContent('#styleRefGrid')).toContain('霓虹管')
+    expect(await page.textContent('#styleRefGrid')).toContain('都市夜景')
+    await expect.poll(() => page.locator('#styleRefGrid .stc-card img.sf-photo').evaluate((img) => {
+      const el = img as unknown as { complete: boolean; naturalWidth: number }
+      return el.complete && el.naturalWidth > 0
+    })).toBe(true)
+    await page.fill('#styleRefQuery', '夜景')
+    expect(await page.locator('#styleRefGrid .stc-card').count()).toBe(1)
+    expect(await page.textContent('#styleRefCount')).toContain('1 / 1')
+    await page.fill('#styleRefQuery', '不存在的风格')
+    expect(await page.locator('#styleRefGrid .stc-card').count()).toBe(0)
+    expect(await page.textContent('#styleRefGrid')).toContain('没找到')
+    await page.fill('#styleRefQuery', '')
+    await page.click('#styleRefGrid [data-style-ref="guide:lemo-style-neon-tubes"]')
+    await page.waitForSelector('#modal.on .stc-dialog')
+    expect(await page.textContent('#dialog .stc-dialog')).toContain('Lemo 风格包')
+    await page.click('#dialog .dlg-foot .btn-dark')
+    expect(await page.inputValue('#draft')).toContain('guide:lemo-style-neon-tubes')
+    expect(pageErrors).toEqual([])
+  }, 60_000)
 })

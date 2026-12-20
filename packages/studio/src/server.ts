@@ -9,7 +9,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { dirname, extname, join, resolve } from 'node:path'
 import { Agent, FilmWorkspace, MAX_ATTACHMENTS, NOTES_FILE, REASONING_EFFORTS, SCRIPT_STATE_FILE, approvalDecisionOf, audioSources, beatsOnTimeline, fillOpenClips, llmFromEnv, llmProviders, lookDecisionOf, lookStatus, materialsReport, modeOf, normalizeReasoningEffort, providerBaseUrl, readAgentBefore, readPending, readScriptDoc, readScriptLocks, readScriptNotes, readViews, resolveLLMProvider, roundLabel, runParts, runShots, scriptStatus, shardFile, shotLlmFromEnv, storeAttachments, styleScopeTools, styleSystemPrompt, usageLabel, voicesByBeat, workspaceScopeTools, workspaceSystemPrompt, type AgentEvent, type AgentOutcome, type ConversationItem, type LLM, type Pause, type RoundUsage, type ScriptNote, type StoredAttachment } from '@motionshot/agent'
 import { capabilitySummary, createCapabilities, selectTts, type Capabilities } from '@motionshot/capabilities'
-import { lemoPackInfo, listReferences, styleFrame, styleLibEntries, styleLibInfo, styleLibRefs, type ReferenceOptions } from '@motionshot/guides'
+import { lemoPackInfo, listReferences, styleCatalog, styleFrame, styleLibEntries, styleLibInfo, styleLibRefs, type ReferenceOptions } from '@motionshot/guides'
 import { filmKey, pruneSegmentCache, renderFilmSmart, renderStills } from '@motionshot/render'
 import { SETTING_GROUPS, SETTING_KEYS, SettingsError, formatEnvValue, settingsView, updateEnv, validateSettings } from './settings.js'
 import { createHotFeed, listShowcase } from './inspiration.js'
@@ -1431,7 +1431,21 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
       style: entry.meta,
     }))
 
-  /** 风格库层的状态:条目、对话与等待中的问题 */
+  /** 参考风格(内置 + 本机 Lemo 风格包):只读,供风格库页翻看与「照着做一套」 */
+  const styleCatalogView = (): Array<Record<string, unknown>> =>
+    styleCatalog(refOptions()).map((entry) => ({
+      id: entry.id,
+      source: entry.source,
+      title: entry.title,
+      subtitle: entry.subtitle ?? '',
+      summary: entry.summary,
+      palette: entry.palette,
+      tags: entry.tags,
+      category: entry.category ?? '',
+      frame: entry.frame,
+    }))
+
+  /** 风格库层的状态:条目、参考风格、对话与等待中的问题 */
   const styleStateOf = (): Record<string, unknown> => {
     const session = styleSessionOf()
     const agent = session.agent
@@ -1442,6 +1456,7 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
     const usages = usageByRound(session.workspace)
     return {
       entries: styleEntriesView(),
+      catalog: styleCatalogView(),
       busy: session.busy,
       llm: Boolean(llm),
       conversation: chatOfItems('styles', '', session.workspace, shown, usages, (path) => styleImageUrl(session.workspace, path)),

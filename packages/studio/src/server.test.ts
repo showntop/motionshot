@@ -286,6 +286,11 @@ describe('工作台:两级库', () => {
     const state = await get('/api/styles')
     expect(state.entries).toEqual([expect.objectContaining({ id: 'ink-night', title: '墨夜', summary: '近黑底、暖白衬线', version: 1, draft: false, archived: false })])
     expect(state.entries[0].previewUrl).toContain('/api/styles/ink-night/preview')
+    // 参考风格:内置的 8 套风格带色板与说明,风格库页直接能翻到
+    const builtin = (state.catalog as Array<Record<string, any>>).filter((item) => item.source === 'builtin')
+    expect(builtin).toHaveLength(8)
+    expect(builtin[0]).toMatchObject({ id: 'guide:style-keynote', title: '暗色科技发布', frame: false })
+    expect(builtin[0]?.palette).toEqual(expect.arrayContaining(['#05070d', '#f0c96b']))
     const image = await fetch(`${base}/api/styles/ink-night/preview`)
     expect(await image.text()).toBe('png')
     expect(await fetch(`${base}/api/styles/file?path=ink-night/guide.md`).then((res) => res.text())).toContain('# 墨夜')
@@ -325,6 +330,26 @@ describe('工作台:两级库', () => {
       expect(after.conversation[2]!.text).toContain('看到了一套墨夜')
     } finally {
       await talking.close()
+    }
+  })
+
+  it('风格库参考目录:本机 Lemo 风格包里的风格能列出来,并有真实封面画面', async () => {
+    const lemo = join(rootDir, 'lemo-opuscar')
+    const dir = join(lemo, 'styles', 'neon-tubes', 'demo', 'stills')
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(lemo, 'styles', 'neon-tubes', 'STYLE.md'), '# neon\n`#0b1020` `#ff2e88`')
+    writeFileSync(join(lemo, 'styles', 'neon-tubes', 'style.json'), JSON.stringify({ cn: '霓虹管', en: 'Neon Tubes', category_cn: '都市夜景', line_cn: '霓虹下的城市切片。' }))
+    writeFileSync(join(dir, 'styleframe.jpg'), 'frame')
+    const withLemo = await open({ references: { home: rootDir, lemoLib: lemo } })
+    const at = `http://127.0.0.1:${withLemo.url.split(':').pop()}`
+    try {
+      const state = (await (await fetch(`${at}/api/styles`)).json()) as { catalog: Array<Record<string, any>> }
+      const lemoItems = state.catalog.filter((item) => item.source === 'lemo')
+      expect(lemoItems).toEqual([expect.objectContaining({ id: 'guide:lemo-style-neon-tubes', title: '霓虹管', subtitle: 'Neon Tubes', summary: '霓虹下的城市切片。', category: '都市夜景', frame: true })])
+      expect(lemoItems[0]?.palette).toEqual(['#0b1020', '#ff2e88'])
+      expect(await fetch(`${at}/api/style-frame/${encodeURIComponent('guide:lemo-style-neon-tubes')}`).then((res) => res.text())).toBe('frame')
+    } finally {
+      await withLemo.close()
     }
   })
 

@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { lemoStyleFrame, listReferences, readReference, styleFrame, styleLibEntries, styleLibInfo } from './index.js'
+import { lemoStyleFrame, listReferences, readReference, styleCatalog, styleFrame, styleLibEntries, styleLibInfo } from './index.js'
 
 let home = ''
 beforeEach(() => {
@@ -114,6 +114,32 @@ describe('参考注册表', () => {
     expect(lemoStyleFrame('guide:lemo-style-nope', { home })).toBeNull()
     expect(lemoStyleFrame('guide:lemo-style-../neon-tubes', { home })).toBeNull()
     expect(lemoStyleFrame('guide:lemo-style-neon-tubes', { home, lemoLib: null })).toBeNull()
+  })
+
+  it('参考风格目录:内置 8 套带文档色板,Lemo 风格带中文说明、分类与真实画面', () => {
+    const none = styleCatalog({ home, lemoLib: null })
+    expect(none).toHaveLength(8)
+    expect(none.every((item) => item.source === 'builtin' && !item.frame)).toBe(true)
+    expect(none.find((item) => item.id === 'guide:style-keynote')).toMatchObject({ title: '暗色科技发布', palette: expect.arrayContaining(['#05070d', '#f0c96b']), tags: expect.arrayContaining(['暗色']) })
+    // 文档里没写底色色值的,补一个中性深底,别让强调色被当成底色
+    expect(none.find((item) => item.id === 'guide:style-big-caption')?.palette[0]).toBe('#141412')
+
+    const lib = join(home, 'lemo-opuscar')
+    const dir = join(lib, 'styles', 'neon-tubes')
+    mkdirSync(join(dir, 'demo', 'stills'), { recursive: true })
+    writeFileSync(join(dir, 'style.json'), JSON.stringify({ cn: '霓虹管', en: 'Neon Tubes', category_cn: '都市夜景', line_cn: '霓虹下的城市切片。', uses: ['City', 'Night'], aka: ['霓虹'] }))
+    writeFileSync(join(dir, 'STYLE.md'), '# neon\n颜色: `#0b1020` `#ff2e88`')
+    writeFileSync(join(dir, 'demo', 'stills', 'styleframe.jpg'), 'frame')
+    // 脚手架与没有 STYLE.md 的目录都不是风格
+    mkdirSync(join(lib, 'styles', '_template'), { recursive: true })
+    writeFileSync(join(lib, 'styles', '_template', 'STYLE.md'), '# template')
+    mkdirSync(join(lib, 'styles', 'empty'), { recursive: true })
+
+    const catalog = styleCatalog({ home })
+    const lemo = catalog.filter((item) => item.source === 'lemo')
+    expect(lemo).toHaveLength(1)
+    expect(lemo[0]).toMatchObject({ id: 'guide:lemo-style-neon-tubes', title: '霓虹管', subtitle: 'Neon Tubes', summary: '霓虹下的城市切片。', category: '都市夜景', palette: ['#0b1020', '#ff2e88'], frame: true })
+    expect(lemo[0]?.tags).toEqual(expect.arrayContaining(['霓虹']))
   })
 
   it('案例是范例工程;有策划的案例还带一份范例讲解', () => {
