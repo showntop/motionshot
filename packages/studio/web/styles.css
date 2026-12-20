@@ -941,7 +941,7 @@ kbd { display: inline-block; min-width: 16px; padding: 0 4px; border-radius: 4px
 /* ───────── 对话栏 ───────── */
 .chat { grid-column: 3; grid-row: 2; display: flex; flex-direction: column; min-height: 0; min-width: 0; background: var(--bg); border-left: 1px solid var(--line); transition: opacity .2s var(--ease); }
 .chat-head { display: flex; align-items: center; gap: 10px; padding: 14px 16px 10px; }
-.mascot { width: 22px; height: 22px; flex: none; color: var(--ink); }
+.mascot { width: 21px; height: 21px; flex: none; color: var(--accent-ink); }
 .chat-title { display: flex; flex-direction: column; gap: 1px; line-height: 1.35; min-width: 0; }
 .chat-title b { font-family: var(--serif); font-size: 15px; font-weight: 700; letter-spacing: .01em; }
 .chat-title small { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -962,7 +962,7 @@ kbd { display: inline-block; min-width: 16px; padding: 0 4px; border-radius: 4px
 [data-theme="light"] .m-user > div { background: var(--raise); border-color: transparent; }
 .m-agent { display: grid; grid-template-columns: 18px minmax(0, 1fr); gap: 10px; }
 .m-agent > .av { width: 18px; height: 18px; margin-top: 3px; border-radius: 0; background: none; border: 0; color: var(--accent-ink); display: grid; place-items: center; }
-.m-agent .av svg { width: 14px; height: 14px; }
+.m-agent .av svg { width: 16px; height: 16px; }
 .m-body { display: flex; flex-direction: column; gap: 8px; min-width: 0; max-width: 100%; padding: 0; border-radius: 0; background: none; border: 0; }
 /* 这一轮的 token 用量与耗时:接在这一轮最后一条消息下面的一行小字,不抢正文 */
 .m-usage { font-size: 11px; line-height: 1.5; color: var(--faint); font-variant-numeric: tabular-nums; }

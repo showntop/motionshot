@@ -6411,7 +6411,7 @@ function recentStills() {
 }
 
 /** agent 头像:同一组消息只出现一次 */
-const agentAvatar = '<span class="av" aria-hidden="true"><svg><use href="#mascot"/></svg></span>'
+const agentAvatar = '<span class="av" aria-hidden="true"><svg><use href="#i-mark"/></svg></span>'
 
 const agentHasContent = (item) => Boolean(item.text?.trim()) || visibleTools(item.tools).length > 0 || Boolean(item.images?.length)
 
