@@ -24,6 +24,14 @@ const S = {
   scope: 'film',
   /** 工作区层的状态(工作区页用) */
   wstate: null,
+  /** 风格库层的状态(风格库页用) */
+  sstate: null,
+  /** 风格库页面当前选中的条目 id */
+  stylePick: null,
+  /** 风格库页左侧当前看的来源(我的 / 内置 / Lemo)、搜索词与参考项选中 id;null 表示按有没有自己的条目决定 */
+  styleRefTab: null,
+  styleRefQuery: '',
+  styleRefPick: null,
   /** 这一轮的第一条消息正在等草稿工作区建出来 */
   sending: false,
   /** agent 在这一轮里新开的片子:只留一句「开好了」,去不去由人点,不自动切走 */
@@ -160,10 +168,10 @@ const allClips = () => (S.state?.film?.tracks ?? []).flatMap((track) => track.cl
 const findClip = (id) => allClips().find((clip) => clip.id === id)
 const issuesOf = (clipId) => (S.state?.issues ?? []).filter((issue) => issue.clipId === clipId)
 const statePath = (action = '') => `/api/workspaces/${S.workspace}/films/${S.film}${action ? `/${action}` : ''}`
-/** 当前这一层的状态:工作区页还是某部片子 */
-const scopeState = () => (S.scope === 'workspace' ? S.wstate : S.state)
-/** 当前这一层的接口:工作区层没有 /films/<片子> 那一段 */
-const scopePath = (action = '') => (S.scope === 'workspace' ? `/api/workspaces/${S.workspace}` : statePath()) + (action ? `/${action}` : '')
+/** 当前这一层的状态:工作区页、风格库页还是某部片子 */
+const scopeState = () => (S.scope === 'workspace' ? S.wstate : S.scope === 'styles' ? S.sstate : S.state)
+/** 当前这一层的接口:工作区层没有 /films/<片子> 那一段;风格库是库级的单例接口 */
+const scopePath = (action = '') => (S.scope === 'workspace' ? `/api/workspaces/${S.workspace}` : S.scope === 'styles' ? '/api/styles' : statePath()) + (action ? `/${action}` : '')
 /** p:片段内的相对位置(0–1),胶片条按它取同一段素材的不同时刻;不给就是开头那一帧 */
 const thumbUrl = (clipId, p) => `${statePath('thumb')}?clip=${encodeURIComponent(clipId)}${p === undefined ? '' : `&p=${p.toFixed(3)}`}`
 const fileUrl = (ref) => `/files/${S.workspace}/${S.film}/${ref}`
@@ -186,6 +194,7 @@ async function open(workspace, film, options = {}) {
   S.openTrees.add(workspace)
   S.film = target
   S.wstate = null
+  S.sstate = null
   S.targets = []
   S.refs = []
   S.openTools.clear()
@@ -269,6 +278,7 @@ async function openWorkspace(workspace) {
   S.film = null
   S.state = null
   S.progress = null
+  S.sstate = null
   S.targets = []
   S.refs = []
   S.openTools.clear()
@@ -310,17 +320,67 @@ async function openWorkspace(workspace) {
   void attach()
 }
 
+/** 打开风格库页:库级(跨工作区),左边条目、中间预览、右边对话 */
+async function openStyles() {
+  S.settings = false
+  S.home = false
+  S.scope = 'styles'
+  S.workspace = null
+  S.film = null
+  S.state = null
+  S.progress = null
+  S.wstate = null
+  S.targets = []
+  S.refs = []
+  S.openTools.clear()
+  S.live = []
+  S.inflight = null
+  S.roundStart = null
+  S.makeCollapsed = false
+  S.askCollapsed = false
+  S.askKey = ''
+  S.pendingFilm = null
+  S.pendingFilmKickoff = false
+  S.docFloat = null
+  S.factCheck.clear()
+  S.lookBeat = null
+  S.lookNotes = {}
+  S.lookKey = ''
+  S.lookOnlyStill = false
+  S.lookGrid = false
+  S.lookStillAt = {}
+  S.lookOpinionOpen = false
+  resetDocView()
+  pausePlayback()
+  S.styleRefTab = null
+  S.styleRefQuery = ''
+  if (S.markMode) setMarkMode(false)
+  localStorage.setItem('motionshot.selection', JSON.stringify({ styles: true }))
+  if (S.streaming) {
+    S.streaming = false
+    S.livePause = null
+    S.liveError = null
+  }
+  unsubscribe()
+  S.sstate = null
+  S.view = null
+  renderAll()
+  await reload()
+  void attach()
+}
+
 async function reload() {
   const workspace = S.workspace
   const scope = S.scope
   const film = S.film
-  if (!workspace || (scope === 'film' && !film)) return
+  if (scope !== 'styles' && (!workspace || (scope === 'film' && !film))) return
   const state = await api(scopePath())
   // 等接口回来时用户可能已经切走了:旧响应不能盖到新片子上
   if (S.workspace !== workspace || S.scope !== scope || S.film !== film) return
   // 一轮进行中别用旧状态盖掉界面(状态接口读的是磁盘,落后于事件流)
   if (!S.streaming) {
-    if (S.scope === 'workspace') S.wstate = state
+    if (S.scope === 'styles') S.sstate = state
+    else if (S.scope === 'workspace') S.wstate = state
     else {
       S.state = state
       S.progress = state.progress ?? null
@@ -337,13 +397,14 @@ async function refresh() {
   try {
     await loadLibrary()
     // 草稿工作区还没落盘:没有状态可读,页面按本地那份显示
-    if (S.workspace && !S.streaming) {
+    if (!S.streaming && (S.scope === 'styles' || S.workspace)) {
       const workspace = S.workspace
       const scope = S.scope
       const film = S.film
       const state = await api(scopePath())
       if (S.workspace !== workspace || S.scope !== scope || S.film !== film) return
-      if (S.scope === 'workspace') S.wstate = state
+      if (S.scope === 'styles') S.sstate = state
+      else if (S.scope === 'workspace') S.wstate = state
       else {
         S.state = state
         S.progress = state.progress ?? null
@@ -376,6 +437,7 @@ function goHome() {
   S.state = null
   S.progress = null
   S.wstate = null
+  S.sstate = null
   S.pendingFilm = null
   S.pendingFilmKickoff = false
   S.targets = []
@@ -426,9 +488,22 @@ function renderAll() {
     $('stageLoading').hidden = true
     return renderHome()
   }
-  // 工作区页:只有设定、片子列表与工作区层的对话;舞台与时间线都不摆
+  // 工作区页与风格库页:舞台与时间线都不摆
   $('wsPage').hidden = S.scope !== 'workspace'
-  $('stage').hidden = S.scope === 'workspace'
+  $('stylePage').hidden = S.scope !== 'styles'
+  $('stage').hidden = S.scope === 'workspace' || S.scope === 'styles'
+  if (S.scope === 'styles') {
+    $('timeline').hidden = true
+    $('overlay').hidden = true
+    if (!S.sstate) {
+      $('stageLoadingText').textContent = '正在打开风格库…'
+      $('stageLoading').hidden = false
+      $('stylePage').replaceChildren()
+    }
+    renderStyles()
+    renderChat()
+    return
+  }
   if (S.scope === 'workspace') {
     $('timeline').hidden = true
     $('overlay').hidden = true
@@ -471,6 +546,7 @@ function renderNav() {
   $('userLine').textContent = S.library?.llm ? '模型已连接' : '未配置模型 · 仅浏览'
   $('userLine').classList.toggle('on', Boolean(S.library?.llm))
   $('navHome').classList.toggle('on', S.home && !S.settings)
+  $('navStyles').classList.toggle('on', S.scope === 'styles' && !S.settings)
   $('navSettings').classList.toggle('on', Boolean(S.settings))
   app.classList.toggle('sb-collapsed', S.sbCollapsed)
   syncSbToggle()
@@ -557,7 +633,7 @@ function renderTop() {
   // 工作区层的状态本身就是工作区;片子的状态里工作区是它的一个字段
   const workspace = S.scope === 'workspace' ? st : st?.workspace
   const filmTitle = !S.home && S.scope === 'film' ? st?.title ?? S.film ?? '' : ''
-  $('wsTitle').textContent = S.home ? '选择工作区' : workspace?.title ?? '…'
+  $('wsTitle').textContent = S.home ? '选择工作区' : S.scope === 'styles' ? '风格库' : workspace?.title ?? '…'
   $('wsFilmTitle').textContent = filmTitle
   $('wsFilmTitle').hidden = !filmTitle
   $('wsSep').hidden = !filmTitle
@@ -568,10 +644,10 @@ function renderTop() {
   if (ratio) document.documentElement.style.setProperty('--thumb-ratio', String(Math.round(ratio * 10000) / 10000))
   else document.documentElement.style.removeProperty('--thumb-ratio')
   // 工作区页的大标题下面已经有一句话了,顶栏不再重复
-  $('wsBrief').textContent = S.home || S.scope === 'workspace' || filmTitle ? '' : workspaceDesc(workspace)
+  $('wsBrief').textContent = S.home || S.scope === 'workspace' || S.scope === 'styles' || filmTitle ? '' : workspaceDesc(workspace)
   // 视图切换只属于有内容的片子页
   $('viewSeg').hidden = S.home || S.scope !== 'film' || filmIsEmpty() || Boolean(S.state?.pending?.plans?.length)
-  $('savePill').querySelector('span').textContent = st?.savedAt ? `已落盘 ${wallClock(st.savedAt)}` : '还没有写文件'
+  $('savePill').querySelector('span').textContent = S.scope === 'styles' ? `${st?.entries?.length ?? 0} 套风格` : st?.savedAt ? `已落盘 ${wallClock(st.savedAt)}` : '还没有写文件'
   $('draftPill').replaceChildren()
   // 只有工作区还没落盘时在这里提醒:片子层的改动直接落在片子里,没有"改到一半没合并"这回事
   if (st?.draft === true) {
@@ -1148,6 +1224,260 @@ function renderWorkspace() {
       </section>
     </div>`
   syncWorkspaceProgress()
+}
+
+// ───────── 风格库:库级(跨工作区)的条目列表、真实预览与对话 ─────────
+/** 条目刚刚变化(写了页面、渲了预览、定了稿):只刷新条目与预览,不动对话 */
+async function refreshStyleEntries() {
+  try {
+    const data = await api('/api/styles')
+    if (S.scope !== 'styles' || !data || !Array.isArray(data.entries)) return
+    S.sstate = { ...(S.sstate ?? {}), entries: data.entries }
+    renderStyles()
+  } catch {
+    // 下一轮结束时的 refresh 会补上
+  }
+}
+
+/** 当前风格库页左侧选中的来源:我的条目 / 内置 / Lemo */
+function styleTabOf(st) {
+  const entries = st?.entries ?? []
+  const catalog = Array.isArray(st?.catalog) ? st.catalog : []
+  const keys = ['mine']
+  if (catalog.some((item) => item.source === 'builtin')) keys.push('builtin')
+  if (catalog.some((item) => item.source === 'lemo')) keys.push('lemo')
+  if (!keys.includes(S.styleRefTab)) {
+    // 有自己的条目就落在「我的」;还没有就先把现成参考摆出来,不摆一张空页
+    S.styleRefTab = entries.length ? 'mine' : keys.find((key) => key !== 'mine') ?? 'mine'
+  }
+  return S.styleRefTab
+}
+
+const styleOwnEntries = (st) => [...(st?.entries ?? [])].sort((a, b) => {
+  const ad = a.draft && !a.archived ? 0 : 1
+  const bd = b.draft && !b.archived ? 0 : 1
+  return ad !== bd ? ad - bd : (b.updatedAt ?? 0) - (a.updatedAt ?? 0)
+})
+
+function styleMatchQuery(query, fields) {
+  const needle = String(query ?? '').trim().toLowerCase()
+  if (!needle) return true
+  return fields.filter(Boolean).some((text) => String(text).toLowerCase().includes(needle))
+}
+
+/** 左侧列表里的一行:小缩略图 + 一句摘要,一屏能放下更多条目 */
+function styleOwnRowHtml(entry, pickId) {
+  const on = entry.id === pickId
+  return `<button class="stp-item${on ? ' on' : ''}" data-style-pick="${esc(entry.id)}" title="${esc(entry.title)}" aria-current="${on ? 'true' : 'false'}">
+    <span class="stp-thumb${entry.previewUrl ? '' : ' ph'}">${entry.previewUrl ? `<img src="${esc(entry.previewUrl)}" alt="" loading="lazy">` : ic('i-image')}</span>
+    <span class="stp-item-body">
+      <span class="stp-item-head"><b>${esc(entry.title)}</b><em class="${entry.draft ? 'draft' : entry.archived ? 'arch' : ''}">${entry.archived ? '已归档' : entry.draft ? '草稿' : `第 ${esc(entry.version)} 版`}</em></span>
+      <small>${esc(entry.summary || '还没有一句话。')}</small>
+    </span>
+  </button>`
+}
+
+function styleRefRowHtml(item, pickId) {
+  const on = item.id === pickId
+  const isLemo = item.source === 'lemo'
+  const palette = (item.palette ?? []).filter((color) => rgbOf(color))
+  const art = isLemo
+    ? `<img src="/api/style-frame/${encodeURIComponent(item.id)}" alt="" loading="lazy" onerror="this.remove()">`
+    : styleFrameHtml({ name: item.title, summary: item.summary, palette })
+  return `<button class="stp-item stp-ref${on ? ' on' : ''}" data-style-ref-pick="${esc(item.id)}" title="${esc(item.title)}" aria-current="${on ? 'true' : 'false'}">
+    <span class="stp-thumb art"${palette[0] ? ` style="background:${esc(palette[0])}"` : ''}>${art}</span>
+    <span class="stp-item-body">
+      <span class="stp-item-head"><b>${esc(item.title)}</b><em>${esc(item.category || (isLemo ? 'Lemo' : '内置'))}</em></span>
+      <small>${esc(item.summary || item.subtitle || '')}</small>
+    </span>
+  </button>`
+}
+
+function stylePaletteHtml(palette) {
+  const colors = (palette ?? []).filter((color) => rgbOf(color))
+  return colors.length
+    ? `<div class="stp-palette">${colors.map((color) => `<span class="stp-color"><i style="background:${esc(color)}"></i><code>${esc(color)}</code></span>`).join('')}</div>`
+    : ''
+}
+
+function styleOwnDetailHtml(entry) {
+  const status = entry.draft ? '草稿 · 未定稿' : `已定稿 · 第 ${entry.version} 版`
+  const fontsText = [entry.type?.display, entry.type?.body, entry.type?.mono].filter(Boolean).join(' / ')
+  return `<article class="stp-detail">
+    <div class="stp-preview${entry.previewUrl ? '' : ' empty'}">${entry.previewUrl
+      ? `<div class="stp-preview-fit"><img src="${esc(entry.previewUrl)}" alt="${esc(entry.title)}的风格板" loading="lazy"></div>`
+      : `<span class="stp-preview-empty"><span class="stp-board-ghost" aria-hidden="true"><i></i><i></i><i></i><i></i><b>Aa</b><span></span><em></em></span><b>还没有真实预览</b><small>让 agent 写一版风格板并渲染出来;定稿时也会自动渲一张。</small></span>`}
+      <span class="stp-state">${status}</span>
+    </div>
+    <div class="stp-info">
+      <header class="stp-info-head">
+        <div class="stp-title"><h2>${esc(entry.title)}</h2></div>
+        <div class="stp-acts">
+          ${entry.draft ? '' : `<button class="btn btn-compact" data-style-tweak="${esc(entry.id)}" title="把一句开头填进对话,让 agent 在这一版的基础上改">${ic('i-wand')}改一版</button>`}
+          ${entry.draft ? `<button class="btn btn-dark btn-compact" data-style-finalize>${ic('i-check')}定稿</button>` : ''}
+        </div>
+      </header>
+      <p class="stp-sum">${esc(entry.summary || '还没有一句话。')}</p>
+      ${stylePaletteHtml(entry.palette)}
+      ${(fontsText || entry.motion) ? `<dl class="stp-facts">
+        ${fontsText ? `<div><dt>字体</dt><dd>${esc(fontsText)}</dd></div>` : ''}
+        ${entry.motion ? `<div><dt>运动</dt><dd>${esc(entry.motion)}</dd></div>` : ''}
+      </dl>` : ''}
+      ${(entry.keywords ?? []).length ? `<div class="stp-tags"><span class="stp-tags-label">关键词</span>${entry.keywords.map((word) => `<span class="stp-tag">${esc(word)}</span>`).join('')}</div>` : ''}
+      <p class="stp-note">${entry.draft ? '满意就点「定稿」,或直接说「就这套」;定稿后别的片子能检索到这套风格。' : `已登记:guide:style-${esc(entry.id)} 与 example:style-${esc(entry.id)}。`}</p>
+    </div>
+  </article>`
+}
+
+function styleRefDetailHtml(item) {
+  const isLemo = item.source === 'lemo'
+  const palette = (item.palette ?? []).filter((color) => rgbOf(color))
+  const frame = styleFrameHtml({ name: item.title, summary: item.summary, palette, ...(isLemo ? { from: item.id } : {}) })
+  return `<article class="stp-detail">
+    <div class="stp-preview ref"><div class="stp-preview-fit">${frame}</div><span class="stp-state">${isLemo ? 'Lemo 风格包 · 只读' : '内置风格 · 只读'}${item.category ? ` · ${esc(item.category)}` : ''}</span></div>
+    <div class="stp-info">
+      <header class="stp-info-head">
+        <div class="stp-title"><h2>${esc(item.title)}</h2>${item.subtitle ? `<small>${esc(item.subtitle)}</small>` : ''}</div>
+        <div class="stp-acts"><button class="btn btn-dark btn-compact" data-style-ref-use="${esc(item.id)}">${ic('i-wand')}照着做一套</button></div>
+      </header>
+      <p class="stp-sum">${esc(item.summary || '')}</p>
+      ${stylePaletteHtml(palette)}
+      ${(item.tags ?? []).length ? `<div class="stp-tags"><span class="stp-tags-label">关键词</span>${item.tags.map((word) => `<span class="stp-tag">${esc(word)}</span>`).join('')}</div>` : ''}
+      <p class="stp-note"><code>${esc(item.id)}</code> · ${isLemo ? '本机 Lemo 风格包里的参考;点「照着做一套」后 agent 会读它的 STYLE.md 再出风格板。' : '内置参考;点「照着做一套」后 agent 会读它的指南再出风格板。'}</p>
+    </div>
+  </article>`
+}
+
+function styleBlankHtml() {
+  return `<div class="stp-blank">
+    <span class="stp-blank-art" aria-hidden="true">${ic('i-palette', 'ic')}</span>
+    <span class="stp-kicker">从零做一套</span>
+    <h2>把你喜欢的调性,存成可以复用的风格</h2>
+    <p>说一句你想要的感觉:色调、字体、节奏。agent 会画一张真实渲染的风格板,按你的话改;定稿后新片子就能沿用。</p>
+    <button class="btn btn-dark" data-style-start>${ic('i-plus')}从零做一套</button>
+    <div class="stp-sugs">
+      <span>不知道从哪开始?试一句:</span>
+      <button data-style-suggest="暗色科技发布:深色底、一束焦点光、极慢推近,适合产品发布和 AI 热点">暗色科技发布</button>
+      <button data-style-suggest="暖色纸感:米白底、宋体大字、手写标注一样的轻微倾斜,适合知识和故事">暖色纸感</button>
+      <button data-style-suggest="冷调数据流:深蓝黑、等宽数字、锐利切镜,适合数据拆解和硬核评测">冷调数据流</button>
+    </div>
+  </div>`
+}
+
+/** 只重画左列表与右详情:搜索框不重建,输入时不丢焦点;点选时保留列表滚动位置 */
+function paintStylePane(options = {}) {
+  const box = $('stylePage')
+  const st = S.sstate
+  if (!st) return
+  const tab = styleTabOf(st)
+  const query = String(S.styleRefQuery ?? '').trim()
+  const entries = styleOwnEntries(st).filter((entry) => styleMatchQuery(query, [entry.title, entry.summary, ...(entry.keywords ?? [])]))
+  const catalog = Array.isArray(st.catalog) ? st.catalog : []
+  const refs = catalog
+    .filter((item) => item.source === tab)
+    .filter((item) => styleMatchQuery(query, [item.title, item.subtitle, item.summary, item.category, ...(item.tags ?? [])]))
+  const list = box.querySelector('.stp-list')
+  const main = box.querySelector('.stp-main')
+  if (!list || !main) return
+  const keepScroll = options.scroll ? list.scrollTop : 0
+  for (const btn of box.querySelectorAll('[data-style-tab]')) {
+    const on = btn.dataset.styleTab === tab
+    btn.classList.toggle('on', on)
+    btn.setAttribute('aria-selected', on ? 'true' : 'false')
+  }
+  const input = box.querySelector('[data-style-ref-query]')
+  if (input) input.placeholder = tab === 'mine' ? '搜我的风格' : '搜名称、分类、用途'
+  if (tab === 'mine') {
+    if (!S.stylePick && !query) {
+      // 第一次落点选有真实预览的已定稿条目,别让空预览的草稿占满主角
+      const first = entries.find((entry) => !entry.draft && !entry.archived && entry.previewUrl)
+        ?? entries.find((entry) => !entry.draft && entry.previewUrl)
+        ?? entries.find((entry) => entry.previewUrl)
+        ?? entries.find((entry) => entry.draft)
+        ?? entries[0]
+      S.stylePick = first?.id ?? null
+    }
+    // 搜索把当前选中项滤掉时先用第一条顶上,不清掉原来的选择
+    const pickId = entries.some((entry) => entry.id === S.stylePick) ? S.stylePick : entries[0]?.id ?? null
+    const picked = entries.find((entry) => entry.id === pickId) ?? null
+    list.innerHTML = entries.length ? entries.map((entry) => styleOwnRowHtml(entry, pickId)).join('') : `<div class="stp-empty">${query ? `没找到「${esc(query)}」` : '还没有自己的风格'}</div>`
+    main.innerHTML = picked
+      ? styleOwnDetailHtml(picked)
+      : query && (st.entries ?? []).length
+        ? `<div class="stp-empty big">没找到「${esc(query)}」:换个词试试。</div>`
+        : styleBlankHtml()
+  } else {
+    const pickId = refs.some((item) => item.id === S.styleRefPick) ? S.styleRefPick : refs[0]?.id ?? null
+    if (!query) S.styleRefPick = pickId
+    const picked = refs.find((item) => item.id === pickId) ?? null
+    list.innerHTML = refs.length ? refs.map((item) => styleRefRowHtml(item, pickId)).join('') : `<div class="stp-empty">${query ? `没找到「${esc(query)}」` : '没有可参考的风格'}</div>`
+    main.innerHTML = picked
+      ? styleRefDetailHtml(picked)
+      : `<div class="stp-empty big">${query ? `没找到「${esc(query)}」:换个词试试,或者点「从零做一套」直接跟 agent 说。` : ''}</div>`
+  }
+  const count = box.querySelector('.stp-count')
+  if (count) {
+    const total = tab === 'mine' ? (st.entries ?? []).length : catalog.filter((item) => item.source === tab).length
+    count.textContent = query ? `${list.querySelectorAll('.stp-item').length} / ${total}` : ''
+  }
+  list.scrollTop = keepScroll
+}
+
+function renderStyles() {
+  const box = $('stylePage')
+  const st = S.sstate
+  if (!st) return box.replaceChildren()
+  $('stageLoading').hidden = true
+  const tab = styleTabOf(st)
+  const entriesAll = st.entries ?? []
+  const catalog = Array.isArray(st.catalog) ? st.catalog : []
+  const builtinCount = catalog.filter((item) => item.source === 'builtin').length
+  const lemoCount = catalog.filter((item) => item.source === 'lemo').length
+  const draftCount = entriesAll.filter((entry) => entry.draft && !entry.archived).length
+  const readyCount = entriesAll.filter((entry) => !entry.draft && !entry.archived).length
+  const meta = entriesAll.length
+    ? `<div class="stp-meta"><span><i>已定稿</i>${readyCount}</span>${draftCount ? `<span><i>草稿</i>${draftCount}</span>` : ''}</div>`
+    : ''
+  const tabs = [
+    { key: 'mine', label: '我的', count: entriesAll.length },
+    ...(builtinCount ? [{ key: 'builtin', label: '内置', count: builtinCount }] : []),
+    ...(lemoCount ? [{ key: 'lemo', label: 'Lemo', count: lemoCount }] : []),
+  ]
+  const pageScroll = box.scrollTop
+  box.innerHTML = `<div class="stp">
+    <header class="stp-masthead">
+      <div class="stp-titleblock">
+        <div class="stp-headline"><span class="stp-kicker">跨工作区</span><h1>风格库</h1>${meta}</div>
+        <p>把用过、看过、想试的美学做成能复用的参考:新片子可以沿用,也可以只借一部分。</p>
+      </div>
+      <div class="stp-head-acts">
+        <button class="btn btn-dark btn-compact" data-style-start>${ic('i-plus')}从零做一套</button>
+      </div>
+    </header>
+    <div class="stp-body">
+      <aside class="stp-side" aria-label="风格来源与条目">
+        <div class="stp-tabs" role="tablist" aria-label="风格来源">
+          ${tabs.map((item) => `<button class="stp-tab${item.key === tab ? ' on' : ''}" role="tab" data-style-tab="${item.key}" aria-selected="${item.key === tab ? 'true' : 'false'}">${esc(item.label)}<small>${item.count}</small></button>`).join('')}
+        </div>
+        <label class="stp-search">${ic('i-search')}<input class="inp" id="styleRefQuery" data-style-ref-query type="search" placeholder="${tab === 'mine' ? '搜我的风格' : '搜名称、分类、用途'}" value="${esc(S.styleRefQuery ?? '')}" autocomplete="off" spellcheck="false"><span class="stp-count"></span></label>
+        <div class="stp-list" role="listbox" aria-label="条目列表"></div>
+      </aside>
+      <section class="stp-main"></section>
+    </div>
+  </div>`
+  paintStylePane()
+  box.scrollTop = pageScroll
+}
+
+/** 把一句开头填进风格库对话输入框:窄屏先打开对话栏,并同步发送按钮状态 */
+function fillStylePrompt(value) {
+  const box = $('draft')
+  box.value = value
+  if (window.matchMedia('(max-width: 980px)').matches) $('app').classList.add('chat-open')
+  box.focus()
+  box.setSelectionRange(box.value.length, box.value.length)
+  // 程序改 value 不会触发 input 事件:同步一次,发送按钮才不会停在灰色
+  syncDraft()
 }
 
 /** 没有常驻滚动条时,用顶部一条细线表示读到哪了 */
@@ -5347,6 +5677,8 @@ let creatingWorkspace = null
 /** 草稿工作区第一次被聊到或被操作:这时才真正建它,返回名字 */
 async function ensureWorkspace() {
   if (S.workspace) return S.workspace
+  // 风格库是库级的,不属于任何工作区:任何从风格库页误触的动作都不能偷偷建一个未命名工作区
+  if (S.scope === 'styles') throw new Error('风格库不创建工作区')
   if (!creatingWorkspace) {
     creatingWorkspace = (async () => {
       // 不给标题:服务端顺延成 untitled、untitled-2,并把显示名写成"未命名工作区 N"
@@ -6142,10 +6474,12 @@ $('sbToggle').onclick = () => {
   localStorage.setItem(SB_KEY, S.sbCollapsed ? 'collapsed' : 'open')
   renderNav()
 }
+$('navStyles').onclick = () => void openStyles()
 $('navAssets').onclick = () => void openAssets()
-/** 素材面板属于工作区:草稿工作区点它也算"操作过",先真正建出来 */
+/** 素材面板属于工作区:草稿工作区点它也算"操作过",先真正建出来;风格库是库级的,不建工作区 */
 async function openAssets() {
   if (S.home) return toast('先选一个工作区')
+  if (S.scope === 'styles') return toast('素材按工作区存放:先在左侧打开一个工作区,再来管理素材')
   try {
     if (!S.workspace) await ensureWorkspace()
   } catch (error) {
@@ -6333,7 +6667,7 @@ function recentStills() {
 }
 
 /** agent 头像:同一组消息只出现一次 */
-const agentAvatar = '<span class="av" aria-hidden="true"><svg><use href="#mascot"/></svg></span>'
+const agentAvatar = '<span class="av" aria-hidden="true"><svg><use href="#i-mark"/></svg></span>'
 
 const agentHasContent = (item) => Boolean(item.text?.trim()) || visibleTools(item.tools).length > 0 || Boolean(item.images?.length)
 
@@ -6522,6 +6856,9 @@ const typingHtml = () => `<div class="typing" role="status"><span class="typing-
 function chatEmptyHtml(st) {
   if (st?.llm === false || S.library?.llm === false) {
     return '<div class="chat-empty"><p><b>还没有配置模型</b></p><p>这里暂时只能浏览已有内容。点左下角「设置」把模型配好,保存后立刻生效。</p></div>'
+  }
+  if (S.scope === 'styles') {
+    return '<div class="chat-empty"><p><b>做一套自己的风格</b></p><p>说一句你想要的感觉:色调、字体、节奏。agent 会画一张真实渲染的风格板,按你的话一版版改,定稿就进风格库,别的片子都能用。</p></div>'
   }
   if (S.scope === 'workspace') {
     return `<div class="chat-empty"><p><b>先把这个工作区聊清楚</b></p><p>做什么、给谁看、什么调性。要开片时直接说「做一支…」,agent 会带着规划过去。${S.wstate?.draft ? '这个工作区还没保存:第一句话发出去才真正建出来。' : ''}</p></div>`
@@ -6880,8 +7217,8 @@ function renderChat() {
     live.classList.toggle('wait', !S.streaming)
     live.querySelector('span').textContent = S.streaming ? '执行中' : '待你确认'
   }
-  const where = S.scope === 'workspace' ? '工作区' : '这部片子'
-  $('chatSub').textContent = st?.title ? `${st.title} · ${where}` : S.scope === 'workspace' ? '工作区对话' : '你的导演搭子'
+  const where = S.scope === 'workspace' ? '工作区' : S.scope === 'styles' ? '风格库' : '这部片子'
+  $('chatSub').textContent = S.scope === 'styles' ? '风格库' : st?.title ? `${st.title} · ${where}` : S.scope === 'workspace' ? '工作区对话' : '你的导演搭子'
   renderComposer()
 }
 
@@ -7211,7 +7548,7 @@ function renderComposer() {
   const st = scopeState()
   const refBtn = $('refBtn')
   if (refBtn) {
-    refBtn.hidden = S.scope === 'workspace'
+    refBtn.hidden = S.scope === 'workspace' || S.scope === 'styles'
     refBtn.disabled = Boolean(st?.pending)
     refBtn.title = st?.pending ? '先回答当前的问题,附件等下一句再附' : '附上图片、视频或音频(一次最多 10 个,每个不超过 80MB)'
   }
@@ -7279,7 +7616,7 @@ function renderComposer() {
     card.append(head, list)
     row.append(card)
   }
-  if (S.scope !== 'workspace' && S.refs.length > 0) {
+  if (S.scope === 'film' && S.refs.length > 0) {
     const files = document.createElement('div')
     files.className = 'ref-files'
     for (const ref of S.refs) {
@@ -7315,15 +7652,15 @@ function renderComposer() {
   }
   renderMarkButton()
   const ready = Boolean(S.library?.llm)
-  let placeholder = st?.pending ? '回答它,或说说你的想法…' : S.scope === 'workspace' ? '说说这个工作区:做什么、给谁看…' : '说说你想怎么改…'
+  let placeholder = st?.pending ? '回答它,或说说你的想法…' : S.scope === 'workspace' ? '说说这个工作区:做什么、给谁看…' : S.scope === 'styles' ? '说说你想要的风格:色调、字体、节奏…' : '说说你想怎么改…'
   if (S.scope === 'film' && S.view === 'script') placeholder = openNotesOf(S.state?.script).length ? '写一句说明,或直接发:待发批注会一起送过去…' : '说说文案要怎么改…'
   if (hasTargets) placeholder = '说说这几处要改成什么…'
   $('draft').placeholder = ready ? placeholder : '没有配置模型,只能浏览'
   $('send').hidden = S.streaming
   $('stop').hidden = !S.streaming
   // 撤销与重渲只属于片子;用不上就整行收起来,不在输入框上方留一颗灰按钮
-  const canUndo = !S.streaming && !S.state?.busy && S.scope !== 'workspace' && Boolean(S.state?.undo)
-  const canRerender = !S.streaming && S.scope !== 'workspace' && allClips().length > 0
+  const canUndo = !S.streaming && !S.state?.busy && S.scope === 'film' && Boolean(S.state?.undo)
+  const canRerender = !S.streaming && S.scope === 'film' && allClips().length > 0
   $('chipUndo').hidden = !canUndo
   $('rerender').hidden = !canRerender
   $('chatActs').hidden = !canUndo && !canRerender
@@ -7363,7 +7700,7 @@ function renderHomeFiles() {
 
 async function send(options = {}) {
   const typed = $('draft').value.trim()
-  const refs = S.scope === 'workspace' ? [] : S.refs.slice()
+  const refs = S.scope === 'film' ? S.refs.slice() : []
   if (!typed && refs.length === 0) return toast(S.targets.length ? '先写一句修改意见,再发给 agent' : '先说说你想改什么')
   const text = typed || '看看这些附件'
   if (S.streaming || S.sending) return toast('这一轮还在进行;等它结束,或者先撤销')
@@ -7374,7 +7711,7 @@ async function send(options = {}) {
   let targetScope = null
   try {
     // 草稿工作区:第一句话才真正建它(连按两下回车只建一次)
-    if (!S.workspace) {
+    if (!S.workspace && S.scope !== 'styles') {
       try {
         await ensureWorkspace()
       } catch (error) {
@@ -7400,7 +7737,7 @@ async function send(options = {}) {
   const shown = refs.length ? `${message}\n附件：${refs.map((ref) => ref.name).join('、')}` : message
   $('draft').value = ''
   S.targets = []
-  S.refs = S.scope === 'workspace' ? S.refs : []
+  S.refs = S.scope === 'film' ? [] : S.refs
   S.docFloat = null
   if (noteIds.length && S.state?.script) {
     S.state.script.notes = S.state.script.notes.map((note) => (noteIds.includes(note.id) && note.status !== 'resolved' ? { ...note, status: 'sent' } : note))
@@ -7420,7 +7757,7 @@ async function send(options = {}) {
       if (S.scope !== targetScope.scope || S.workspace !== targetScope.workspace || S.film !== targetScope.film) return
       if (!$('draft').value && typed) $('draft').value = typed
       if (S.targets.length === 0 && targets.length > 0) S.targets = targets
-      if (S.scope !== 'workspace' && S.refs.length === 0 && refs.length > 0) S.refs = refs
+      if (S.scope === 'film' && S.refs.length === 0 && refs.length > 0) S.refs = refs
     },
   )
 }
@@ -7522,8 +7859,8 @@ async function reconnect() {
 
 /** 打开一部片子:订阅它的事件;刷新页面时一轮还在进行,就从这一轮的开头跟着看 */
 async function attach() {
-  // 草稿工作区还没落盘:没有事件可订阅
-  if (!S.workspace) return
+  // 草稿工作区还没落盘:没有事件可订阅;风格库是库级单例,不靠工作区
+  if (!S.workspace && S.scope !== 'styles') return
   // 这一轮不是用户在这个页面发起的:别把它的结果(比如新开的片子)当成自己的
   S.ownRound = false
   const st = scopeState()
@@ -7644,6 +7981,8 @@ function handleEvent(event) {
     }
     // 工具事件带着按实物算的进度:这一步做完没做完,不用等轮次结束
     if (event.progress) S.progress = event.progress
+    // 风格库:刚写了条目或渲了新预览,立刻刷条目列表与中间预览,不用等这一轮结束
+    if (event.ok && S.scope === 'styles' && (event.name === 'render_style_preview' || event.name === 'save_style' || event.name === 'write_style_file')) void refreshStyleEntries()
   } else if (event.type === 'pause') {
     S.livePause = event.pause
     // 新的一问:上一张卡上勾的东西不算数
@@ -7777,7 +8116,65 @@ const answer = (text, choice) => {
   renderChat()
   void run('answer', { message: text, autopilot: autopilotOn(), ...(choice ? { choice } : {}) })
 }
+document.addEventListener('input', (event) => {
+  const query = event.target.closest?.('[data-style-ref-query]')
+  if (!query) return
+  S.styleRefQuery = query.value
+  paintStylePane()
+})
 document.addEventListener('click', (event) => {
+  // 风格库:切换来源、选条目/参考、照着做、从零开始、定稿
+  const styleTab = event.target.closest('[data-style-tab]')
+  if (styleTab) {
+    S.styleRefTab = styleTab.dataset.styleTab
+    S.styleRefQuery = ''
+    const input = $('stylePage').querySelector('[data-style-ref-query]')
+    if (input) input.value = ''
+    paintStylePane()
+    $('stylePage').querySelector('.stp-list')?.scrollTo(0, 0)
+    return
+  }
+  const stylePick = event.target.closest('[data-style-pick]')
+  if (stylePick) {
+    S.stylePick = stylePick.dataset.stylePick
+    paintStylePane({ scroll: true })
+    return
+  }
+  const styleRefPick = event.target.closest('[data-style-ref-pick]')
+  if (styleRefPick) {
+    S.styleRefPick = styleRefPick.dataset.styleRefPick
+    paintStylePane({ scroll: true })
+    return
+  }
+  const styleRefUse = event.target.closest('[data-style-ref-use]')
+  if (styleRefUse) {
+    const item = (S.sstate?.catalog ?? []).find((entry) => entry.id === styleRefUse.dataset.styleRefUse)
+    if (!item) return
+    const label = item.source === 'lemo' ? 'Lemo 风格包' : '内置风格'
+    fillStylePrompt(`参考${label}里的「${item.title}」(${item.id}),照着它的调性做一套我自己的风格:先读它的原文,再出一版风格板。`)
+    return
+  }
+  if (event.target.closest('[data-style-start]')) {
+    fillStylePrompt('从零做一套风格:')
+    return
+  }
+  if (event.target.closest('[data-style-suggest]')) {
+    fillStylePrompt(event.target.closest('[data-style-suggest]').dataset.styleSuggest ?? '')
+    return
+  }
+  if (event.target.closest('[data-style-tweak]')) {
+    const picked = (S.sstate?.entries ?? []).find((entry) => entry.id === event.target.closest('[data-style-tweak]').dataset.styleTweak)
+    if (!picked) return
+    fillStylePrompt(`在「${picked.title}」基础上再改一版:`)
+    return
+  }
+  if (event.target.closest('[data-style-finalize]')) {
+    if (S.streaming) return toast('这一轮还在进行,等它结束再定稿')
+    const picked = (S.sstate?.entries ?? []).find((entry) => entry.id === S.stylePick)
+    $('draft').value = picked ? `就这套:「${picked.title}」定稿吧` : '就这套,定稿吧'
+    void send()
+    return
+  }
   // 进度卡收起 / 展开:收起后只留角上的一圈进度
   if (event.target.closest('[data-make-toggle]')) {
     S.makeCollapsed = !S.makeCollapsed
@@ -7959,7 +8356,10 @@ $('rerender').onclick = async () => {
   initLook()
   const saved = JSON.parse(localStorage.getItem('motionshot.selection') || 'null') ?? {}
   // 有上次的落点:先摆一个「正在打开」,别让空舞台先画出来(看着像播放器闪一下)
-  if (saved.workspace) {
+  if (saved.styles) {
+    $('stageLoadingText').textContent = '正在打开风格库…'
+    $('stageLoading').hidden = false
+  } else if (saved.workspace) {
     $('stageLoadingText').textContent = saved.film ? '正在打开片子…' : '正在打开工作区…'
     $('stageLoading').hidden = false
   }
@@ -7975,7 +8375,9 @@ $('rerender').onclick = async () => {
   void loadExtras()
   // 有上次打开的工作区就接着做:记得是哪部片子就回到那部,否则落在工作区页
   const target = S.library.workspaces.find((workspace) => workspace.name === saved.workspace)
-  if (target) {
+  if (saved.styles) {
+    await openStyles().catch((error) => toast(error.message))
+  } else if (target) {
     const film = target.films.some((item) => item.name === saved.film) ? saved.film : null
     await (film ? open(target.name, film) : openWorkspace(target.name)).catch((error) => toast(error.message))
   } else {

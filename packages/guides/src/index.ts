@@ -9,7 +9,7 @@
 // 读外部范例时附带的契约差异说明由包自己声明(contractNote),提示词里不出现任何厂商名。
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join, resolve, sep } from 'node:path'
+import { dirname, join, resolve, sep } from 'node:path'
 
 /** 片子自己的状态目录:与 @motionshot/protocol 的 STATE_DIR 同一个名字(本包不依赖 protocol) */
 const FILM_STATE_DIR = '.state'
@@ -25,7 +25,7 @@ export interface Reference {
   description: string
   /** 文档的全文路径(method/style/example-doc),或范例源码的根目录(example-src) */
   path: string
-  source: 'builtin' | 'film' | 'case' | 'pack:lemo'
+  source: 'builtin' | 'film' | 'case' | 'pack:lemo' | 'style-lib'
   /** 检索关键词:用途、分类、别名 */
   tags?: string[]
   /** 读这份范例时要提醒的契约差异;由包声明 */
@@ -43,6 +43,8 @@ export interface ReferenceOptions {
   workspaceDir?: string
   /** 案例目录:每部案例是一个可读的范例工程 */
   casesDir?: string | null
+  /** 库级风格库目录(.motionshot/styles);缺省由 workspaceDir 推出 */
+  stylesDir?: string | null
   /** 外部风格包 Lemo 的位置;缺省读 LEMO_LIB,再缺省 ~/lemo-opuscar */
   lemoLib?: string | null
   /** 找 Lemo 用的主目录;缺省 os.homedir() */
@@ -169,6 +171,129 @@ function caseRefs(casesDir: string | null | undefined): Reference[] {
     })
 }
 
+/** 库级风格库目录:显式给了就用,否则由工作区目录推出(<工作区>/../styles) */
+export function styleLibDirOf(options: ReferenceOptions = {}): string | null {
+  if (options.stylesDir !== undefined) return options.stylesDir
+  if (options.workspaceDir) return join(dirname(resolve(options.workspaceDir)), 'styles')
+  return null
+}
+
+export interface StyleLibEntry {
+  id: string
+  dir: string
+  title: string
+  summary: string
+  version: number
+  palette: string[]
+  type: Record<string, string>
+  motion: string
+  keywords: string[]
+  archived: boolean
+  /** 还没定稿(没有 style.json,只有草稿文件) */
+  draft: boolean
+  /** preview.png 是否存在 */
+  preview: boolean
+  updatedAt: number
+  meta: Record<string, unknown> | null
+}
+
+/** 读库级风格库里的条目(目录已排序;跳开隐藏目录与不是目录的东西) */
+export function styleLibEntries(stylesDir: string | null | undefined): StyleLibEntry[] {
+  if (!stylesDir || !existsSync(stylesDir)) return []
+  const out: StyleLibEntry[] = []
+  for (const id of readdirSync(stylesDir).sort()) {
+    if (id.startsWith('.') || !/^[a-z0-9][a-z0-9-]*$/.test(id)) continue
+    const dir = join(stylesDir, id)
+    let info
+    try {
+      info = statSync(dir)
+    } catch {
+      continue
+    }
+    if (!info.isDirectory()) continue
+    const meta = readJson(join(dir, 'style.json'))
+    const hasExample = existsSync(join(dir, 'example.html'))
+    const preview = existsSync(join(dir, 'preview.png'))
+    if (!meta && !hasExample && !preview) continue
+    const type: Record<string, string> = {}
+    if (meta?.type && typeof meta.type === 'object' && !Array.isArray(meta.type)) {
+      for (const [key, value] of Object.entries(meta.type as Record<string, unknown>)) if (typeof value === 'string' && value) type[key] = value
+    }
+    const archivedRaw = meta?.archived
+    const archived = Boolean(archivedRaw && typeof archivedRaw === 'object')
+    let updatedAt = 0
+    for (const name of ['style.json', 'example.html', 'preview.png', 'guide.md']) {
+      const file = join(dir, name)
+      if (!existsSync(file)) continue
+      try {
+        updatedAt = Math.max(updatedAt, statSync(file).mtimeMs)
+      } catch {
+        // 文件刚被删就按已有时间
+      }
+    }
+    out.push({
+      id,
+      dir,
+      title: (typeof meta?.title === 'string' && meta.title.trim()) || id,
+      summary: (typeof meta?.summary === 'string' && meta.summary.trim()) || '',
+      version: typeof meta?.version === 'number' && meta.version > 0 ? Math.floor(meta.version) : 0,
+      palette: strings(meta?.palette),
+      type,
+      motion: typeof meta?.motion === 'string' ? meta.motion : '',
+      keywords: strings(meta?.keywords),
+      archived,
+      draft: !meta,
+      preview,
+      updatedAt: updatedAt || info.mtimeMs,
+      meta,
+    })
+  }
+  return out
+}
+
+/** 库级风格条目:定稿且没归档的两种身份(说明文档 + 范例工程) */
+export function styleLibRefs(options: ReferenceOptions = {}): Reference[] {
+  const dir = styleLibDirOf(options)
+  if (!dir) return []
+  const refs: Reference[] = []
+  for (const entry of styleLibEntries(dir)) {
+    if (entry.draft || entry.archived) continue
+    const tags = entry.keywords.length > 0 ? entry.keywords : undefined
+    const guide = join(entry.dir, 'guide.md')
+    if (existsSync(guide)) {
+      refs.push({
+        id: `guide:style-${entry.id}`,
+        kind: 'style',
+        title: entry.title,
+        description: entry.summary || '风格库里的风格:怎么来的、什么时候别用',
+        path: guide,
+        source: 'style-lib',
+        ...(tags ? { tags } : {}),
+        hidden: true,
+      })
+    }
+    refs.push({
+      id: `example:style-${entry.id}`,
+      kind: 'example-src',
+      title: `${entry.title}·范例工程`,
+      description: '这套风格的色板、字体与绘制代码怎么装',
+      path: entry.dir,
+      source: 'style-lib',
+      ...(tags ? { tags } : {}),
+      hidden: true,
+    })
+  }
+  return refs
+}
+
+/** 本机风格库里有多少套定稿且没归档的风格;没有就是 null */
+export function styleLibInfo(options: ReferenceOptions = {}): { count: number } | null {
+  const dir = styleLibDirOf(options)
+  if (!dir) return null
+  const count = styleLibEntries(dir).filter((entry) => !entry.draft && !entry.archived).length
+  return count > 0 ? { count } : null
+}
+
 function lemoRefs(lib: string | null): Reference[] {
   if (!lib) return []
   const styles = join(lib, 'styles')
@@ -218,6 +343,8 @@ export function lemoLibOf(options: ReferenceOptions = {}): string | null {
 
 const LEMO_STYLE_ID = /^guide:lemo-style-([a-z0-9][a-z0-9-]*)$/
 
+const LIB_STYLE_ID = /^guide:style-([a-z0-9][a-z0-9-]*)$/
+
 /**
  * 外部风格包里这一版自带的示意画面(成片里的一帧),给风格参考 id 换图。
  * 优先用 demo/stills/styleframe.jpg:封面 poster.jpg 上印着片名与包名,当缩略图会把别人的署名带出去。
@@ -235,6 +362,27 @@ export function lemoStyleFrame(id: string, options: ReferenceOptions = {}): { sl
     if (path.startsWith(resolve(dir) + sep) && existsSync(path)) return { slug, path }
   }
   return null
+}
+
+/**
+ * 风格参考 id 的真实画面:风格库条目优先用自己的 preview.png,外部风格包仍走 lemoStyleFrame。
+ * 只认库里真实存在的条目与 preview.png:编出来的 id 与越界路径一律取不到。
+ */
+export function styleFrame(id: string, options: ReferenceOptions = {}): { slug: string; path: string } | null {
+  const value = String(id ?? '').trim()
+  const libId = LIB_STYLE_ID.exec(value)?.[1]
+  if (libId) {
+    const stylesDir = styleLibDirOf(options)
+    if (!stylesDir) return null
+    const dir = resolve(stylesDir, libId)
+    if (!dir.startsWith(resolve(stylesDir) + sep)) return null
+    for (const file of ['preview.png', 'preview.jpg', 'preview.jpeg', 'preview.webp']) {
+      const path = resolve(dir, file)
+      if (path.startsWith(dir + sep) && existsSync(path)) return { slug: libId, path }
+    }
+    return null
+  }
+  return lemoStyleFrame(value, options)
 }
 
 export interface LemoPackInfo {
@@ -270,9 +418,112 @@ export function lemoPackInfo(options: ReferenceOptions = {}): LemoPackInfo | nul
   return { lib, styles: count, indexId: existsSync(join(styles, 'README.md')) ? 'guide:lemo-style-index' : null }
 }
 
+export interface StyleCatalogEntry {
+  id: string
+  source: 'builtin' | 'lemo'
+  title: string
+  /** 英文名或别名;和标题一样时不带 */
+  subtitle?: string
+  summary: string
+  palette: string[]
+  tags: string[]
+  category?: string
+  /** 是否有一张可用的真实画面(内置风格没有,前端按色板画示意) */
+  frame: boolean
+}
+
+/** 从文档里按出现顺序取色值;只认 3~8 位十六进制,去重 */
+function hexColors(text: string): string[] {
+  const out: string[] = []
+  for (const match of text.matchAll(/#[0-9a-fA-F]{3,8}\b/g)) {
+    const color = match[0].toLowerCase()
+    if (!out.includes(color)) out.push(color)
+  }
+  return out
+}
+
+/** 内置风格文档的「## 颜色」段:第一段没写具体底色时(如「深色或浅色纯色」),补一个中性深底垫底 */
+function builtinPalette(file: string): string[] {
+  if (!existsSync(file)) return []
+  let text = ''
+  try {
+    text = readFileSync(file, 'utf8')
+  } catch {
+    return []
+  }
+  const section = /(?:^|\n)##\s*颜色\s*\n([\s\S]*?)(?:\n##\s|$)/.exec(text)?.[1] ?? ''
+  const colors = hexColors(section)
+  const first = section.split(/[;；]/)[0] ?? ''
+  if (colors.length && /底/.test(first) && !/#[0-9a-fA-F]{3,8}/.test(first)) colors.unshift('#141412')
+  return colors.slice(0, 8)
+}
+
+function lemoStylesOf(lib: string | null, options: ReferenceOptions): StyleCatalogEntry[] {
+  if (!lib) return []
+  const styles = join(lib, 'styles')
+  if (!existsSync(styles)) return []
+  const out: StyleCatalogEntry[] = []
+  for (const slug of readdirSync(styles).sort()) {
+    if (slug.startsWith('_')) continue
+    const dir = join(styles, slug)
+    try {
+      if (!statSync(dir).isDirectory()) continue
+    } catch {
+      continue
+    }
+    const styleFile = join(dir, 'STYLE.md')
+    if (!existsSync(styleFile)) continue
+    const meta = readJson(join(dir, 'style.json'))
+    const cn = typeof meta?.cn === 'string' ? meta.cn.trim() : ''
+    const en = typeof meta?.en === 'string' ? meta.en.trim() : ''
+    const title = cn || en || slug
+    const lineCn = typeof meta?.line_cn === 'string' ? meta.line_cn.trim() : ''
+    const line = typeof meta?.line === 'string' ? meta.line.trim() : ''
+    const category = (typeof meta?.category_cn === 'string' && meta.category_cn.trim()) || (typeof meta?.category_en === 'string' && meta.category_en.trim()) || ''
+    let palette: string[] = []
+    try {
+      palette = hexColors(readFileSync(styleFile, 'utf8')).slice(0, 6)
+    } catch {
+      // 读不到文档就当没有色板:还有真实画面可看
+    }
+    const id = `guide:lemo-style-${slug}`
+    out.push({
+      id,
+      source: 'lemo',
+      title,
+      ...(en && en !== title ? { subtitle: en } : {}),
+      summary: lineCn || line || `Lemo 风格:${en || slug}`,
+      palette,
+      tags: [...new Set([...strings(meta?.aka), ...strings(meta?.uses)])].slice(0, 5),
+      ...(category ? { category } : {}),
+      frame: styleFrame(id, options) !== null,
+    })
+  }
+  return out
+}
+
+/**
+ * 风格库页的「参考风格」:内置的 8 套风格 + 本机 Lemo 风格包里的风格(只读参考)。
+ * 列表与真实画面分开给:内置风格没有成片画面,由前端按文档色板画一张示意。
+ */
+export function styleCatalog(options: ReferenceOptions = {}): StyleCatalogEntry[] {
+  const builtin: StyleCatalogEntry[] = BUILTIN
+    .filter((item) => item.kind === 'style')
+    .map(({ name, title, description, tags }) => ({
+      id: `guide:${name}`,
+      source: 'builtin',
+      title,
+      summary: description,
+      palette: builtinPalette(resolve(import.meta.dirname, '..', 'guides', `${name}.md`)),
+      tags,
+      frame: false,
+    }))
+  return [...builtin, ...lemoStylesOf(lemoLibOf(options), options)]
+}
+
 /** 列出可用的参考。不带检索词只给常驻的;带上检索词就按 id、标题、描述、标签匹配 */
 export function listReferences(options: ReferenceOptions = {}, query = ''): Reference[] {
-  const all = [...builtinRefs(), ...filmRefs(options.filmDir), ...workspaceRefs(options.workspaceDir), ...caseRefs(options.casesDir), ...lemoRefs(lemoLibOf(options))]
+  const all = [...builtinRefs(), ...filmRefs(options.filmDir), ...workspaceRefs(options.workspaceDir), ...styleLibRefs(options), ...caseRefs(options.casesDir), ...lemoRefs(lemoLibOf(options))]
   const needle = query.trim().toLowerCase()
   if (!needle) return all.filter((ref) => !ref.hidden)
   return all.filter((ref) => [ref.id, ref.title, ref.description, ...(ref.tags ?? [])].some((text) => text.toLowerCase().includes(needle)))

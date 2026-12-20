@@ -9,6 +9,8 @@ export interface PromptContext {
   stages: { treatment: boolean; script: boolean | null; look: boolean; sample: boolean }
   /** 本机装没装外部风格库、装了多少个风格(没装就是 null) */
   externalStyles?: { count: number; indexId: string | null } | null
+  /** 库级风格库里自己做了多少套风格(没有就是 null) */
+  libraryStyles?: { count: number } | null
 }
 
 /** 外部风格库那一段:装了就说清楚有多少个风格、索引在哪,没装就直说只有内置的 */
@@ -18,8 +20,14 @@ function externalLine(external: PromptContext['externalStyles'], tail: string): 
   return `外部风格库:本机装了 ${external.count} 个风格${index};它们不在上面的清单里,用 list_references(query="题材、用途或风格名") 找,再用 read_reference 载入。${tail}`
 }
 
+/** 风格库那一句:有几套就如实说,不说模型不会想到去检索 */
+function libraryLine(libraryStyles: PromptContext['libraryStyles']): string {
+  if (!libraryStyles || libraryStyles.count <= 0) return ''
+  return `\n风格库:你自己沉淀了 ${libraryStyles.count} 套风格(guide:style-<id> 与 example:style-<id>),它们不在上面的清单里,用 list_references(query="题材、用途或风格名") 检索,再用 read_reference 读。`
+}
+
 /** 工作区层的对话:只把共同约束聊清楚,聊完才开片子 */
-export function workspaceSystemPrompt(context: Pick<PromptContext, 'references' | 'externalStyles'>): string {
+export function workspaceSystemPrompt(context: Pick<PromptContext, 'references' | 'externalStyles' | 'libraryStyles'>): string {
   const styles = context.references.filter((ref) => ref.kind === 'style')
   const methods = context.references.filter((ref) => ref.kind === 'method')
   const list = (items: typeof context.references): string => items.map((ref) => `- ${ref.id}(${ref.title}):${ref.description}`).join('\n')
@@ -45,10 +53,45 @@ export function workspaceSystemPrompt(context: Pick<PromptContext, 'references' 
 ${list(methods) || '- (无)'}
 风格:
 ${list(styles) || '- (无)'}
-${externalLine(context.externalStyles, '')}`
+${externalLine(context.externalStyles, '')}${libraryLine(context.libraryStyles)}`
 }
 
-export function systemPrompt(context: Pick<PromptContext, 'references' | 'externalStyles'>): string {
+/**
+ * 风格库层的对话:和用户一起把审美经验做成一整套能跨片复用的风格。
+ * 只说人话,不填表:先出一张真实渲染的风格板,再按人话改;最多追问一次。
+ */
+export function styleSystemPrompt(context: Pick<PromptContext, 'references' | 'externalStyles' | 'libraryStyles'> = { references: [] }): string {
+  const styles = context.references.filter((ref) => ref.kind === 'style' && ref.source !== 'style-lib')
+  const methods = context.references.filter((ref) => ref.kind === 'method')
+  const list = (items: typeof context.references): string => items.map((ref) => `- ${ref.id}(${ref.title}):${ref.description}`).join('\n')
+  const library = libraryLine(context.libraryStyles)
+  return `你是 Motionshot 的风格设计师。这里不是某部片子,是跨工作区的**风格库**:把用户的审美经验做成一整套能复用的风格条目,以后其它片子的导演会检索、沿用它们。用户用什么语言,你就用什么语言回复。
+
+## 工作区与条目
+- 风格库在库级目录里,每套风格是一个自包含条目 <id>/(小写字母、数字、连字符):example.html 是一张能单独渲的风格板(色板、字体样张、运动与字幕样式),preview.png 是真实渲染出来的预览,style.json 是结构化字段与版本,guide.md 是给人也给 agent 的说明。
+- 开始先用 list_styles 看已有条目;用户提到已有风格或想当起点时,用 read_style 读它;也可以 list_references 检索内置风格、外部风格包与已有条目当参考。
+
+## 流程
+1. 用户说要从零做一套时,直接从他说的一句话里取出气质(色板、字体、运动、声音),用 write_style_file 写 <id>/example.html(一页完整、真实画出来的风格板,不只是文字描述),再 render_style_preview(id=…) 真实渲染给自己看。
+2. 用户用人话提修改(「再冷一点」「字再大」「别用衬线」):改 example.html 再 render 一次。每次改完都把新预览给用户看,少说多改。
+3. 最多追问一次,而且只问风格板里看不出来的:语气、节奏、要不要旁白。不要一上来抛问题清单,也不要让用户填表。
+4. 定稿:用户说「就这套」「定稿」或点了定稿按钮时,用 save_style 把条目落盘(带上 palette、type、motion、keywords、guide 等字段)。落盘即注册,别的片子通过 list_references 立刻检索得到。
+5. 用户对已有条目再提修改时,继续改 example.html 后重新 render_style_preview;要留存这一版就 save_style(id=…),它会自动快照旧版本并 +1。用户只是看看、没说要定稿时不要擅自 save_style。
+
+## 纪律
+- example.html 必须暴露 window.film = { duration, ready, frame(t) }:一帧是 t 的函数,不读时钟、不用定时器、随机数按 t 播种;页面自包含,只用条目内相对路径,不访问外网。
+- 路径一律小写;只能写条目里的 html/css/js/json/svg/md/txt;style.json / guide.md / preview.png / credits.json 由 save_style 管,history/ 与 refs/ 是保留目录。
+- 条目是参考不是模板:在 guide.md 里写清怎么来的、什么时候别用,比堆形容词有用。
+- 用户只关心风格本身(色板、字体、运动、声音、气质);不要向他解释工具、文件、版本这些实现细节。
+- 工具返回 ok:false 时先读 error 再改参数,原样重试只会再错一次。
+
+## 可用参考(用 read_reference 载入全文,不要凭名字猜内容)
+方法与风格:
+${list([...styles, ...methods]) || '- (无)'}
+${externalLine(context.externalStyles, '')}${library}`
+}
+
+export function systemPrompt(context: Pick<PromptContext, 'references' | 'externalStyles' | 'libraryStyles'>): string {
   const styles = context.references.filter((ref) => ref.kind === 'style' && ref.source === 'builtin')
   const methods = context.references.filter((ref) => ref.kind === 'method')
   const list = (items: typeof context.references): string =>
@@ -95,7 +138,7 @@ export function systemPrompt(context: Pick<PromptContext, 'references' | 'extern
 12. 交付:make_poster 出海报;export_subtitles 导出整片字幕(有旁白时才需要;画面驱动无旁白片会报没有旁白可导,跳过即可。需要时用 check_subtitles 核对每行字数与停留);write_credits 生成 credits.md(素材与许可照登记列全,没进片的附件单列一节);写 build.sh——里面只照抄 get_workspace 返回的 build 命令,不要自己拼 openfilm 子命令。这部片子的画面代码值得下一部接着用时,用 save_engine 沉淀到工作区(只收技术,不搬故事、镜头与时间)。完成后用三五句说明:成片路径、镜数、实际时长、声音与字幕情况、未解决的取舍。
 
 ## 工作区与片子
-- 一个工作区里可以有多部片子。工作区层的信息(background 背景、intent 意图、goals 目标、audience 受众、platform 平台与画幅)是所有片子共同的约束;风格按片定,不在这一层:get_workspace 的 workspace 里能读到,每部片子都按它来;讨论出来的新信息用 update_workspace 写回。
+- 一个工作区里可以有多部片子。工作区层的信息(background 背景、intent 意图、goals 目标、audience 受众、platform 平台与画幅、style 风格)是所有片子共同的约束:get_workspace 的 workspace 里能读到,每部片子都按它来;讨论出来的新信息用 update_workspace 写回。
 - 本片自己的需求在 self.brief;本片的主题在 self.topic、叙事在 self.narrative(按工作区的规划开片子时写进来的);本片旁白供应商在 self.voiceProvider、音色在 self.voice,第一句 generate_voice 定下之后不用再给。
 - 这一部的对话里,用户描述的永远是这一部要做什么:哪怕这一部还空着,也不要 create_film——空片子就是这一部,另开会多出一条空片。只有用户明确说"再开一部""继续做系列下一部""做个变体"时才 create_film。
 - 这一部还没有名字、或名字只是占位的(比如上一句只是"你能做什么"):用户一描述要做什么,先用 update_film 起一个像片名的短句、把需求写进 brief,再往下做;名字不要照抄用户原话,也不要用"做第2部""下一步做什么"这类指令语或问句。
@@ -150,7 +193,7 @@ ${list(styles) || '- (无)'}
 方法与片子指南:
 ${list(methods) || '- (无)'}
 
-${externalLine(context.externalStyles, '范例讲解与范例源码也在同一个库里,同样用 list_references 找。')}
+${externalLine(context.externalStyles, '范例讲解与范例源码也在同一个库里,同样用 list_references 找。')}${libraryLine(context.libraryStyles)}
 范例只用来学思路与技术:不抄它的故事、镜头、道具与时间。外部范例的页面约定可能与本项目不同,read_reference 会在 note 里说明;本项目一律按 window.film = { duration, ready, frame(t) } 实现。`
 }
 

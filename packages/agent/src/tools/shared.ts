@@ -80,7 +80,7 @@ export interface ToolProgress {
 export interface ToolContext {
   workspace: FilmWorkspace
   /** 这一轮在讨论哪一层:工作区层(聊共同约束、开新片子)还是某部片子;缺省是片子 */
-  scope?: 'film' | 'workspace'
+  scope?: 'film' | 'workspace' | 'styles'
   capabilities: Capabilities
   /** 参考从哪来:片子自带的指南、案例目录、外部风格包 */
   references: ReferenceOptions
@@ -229,6 +229,20 @@ export function toolNote(name: string, result: Record<string, unknown>): string 
     }
     case 'generate_voice':
       return typeof result.duration === 'number' ? `${rounded(result.duration)} 秒` : null
+    case 'list_styles': {
+      const styles = Array.isArray(result.styles) ? (result.styles as Array<{ id: string; title: string; draft?: boolean }>) : []
+      if (styles.length === 0) return '风格库还是空的'
+      const names = styles.slice(0, 3).map((item) => `${item.title}(${item.id})${item.draft ? ' 草稿' : ''}`)
+      return `风格库 ${styles.length} 套:${names.join('、')}${styles.length > 3 ? ' 等' : ''}`
+    }
+    case 'read_style':
+      return typeof result.id === 'string' ? `读了 ${result.id}` : null
+    case 'write_style_file':
+      return typeof result.file === 'string' ? `写了 ${result.file}` : null
+    case 'render_style_preview':
+      return typeof result.preview === 'string' ? `渲出了 ${result.preview}` : null
+    case 'save_style':
+      return typeof result.id === 'string' ? `定稿 ${result.id} v${String(result.version ?? 1)}${result.rendered ? ' · 已渲预览' : ''}` : null
     default:
       return null
   }
@@ -587,6 +601,7 @@ export function workspaceSummary(workspace: FilmWorkspace) {
       goals: info?.goals ?? [],
       audience: info?.audience ?? null,
       platform: info?.platform ?? null,
+      style: info?.style ?? null,
       /** 工作区层的整体规划:打算做哪些片子、每部表达什么。只是参考,不与片子绑定 */
       plan: readPlan(entry.dir),
       films: entry.films.map((film) => ({ name: film.name, dir: film.dir, ...(film.dir === workspace.home ? { self: true } : {}) })),
@@ -640,6 +655,7 @@ export function workspaceOverview(workspaceDir: string) {
     goals: info.goals ?? [],
     audience: info.audience ?? null,
     platform: info.platform ?? null,
+    style: info.style ?? null,
     /** 工作区层的整体规划:打算做哪些片子、每部表达什么 */
     plan: readPlan(workspaceDir),
     films,

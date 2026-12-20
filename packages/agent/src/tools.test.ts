@@ -1361,11 +1361,11 @@ describe('片子文件', () => {
       const inFilm = filmOf(film.dir).workspace
       const inBrand = (name: string, args: unknown = {}): ReturnType<typeof executeTool> =>
         executeTool(name, args, { workspace: inFilm, capabilities, references: { lemoLib: null, filmDir: film.dir } })
-      const written = await inBrand('update_workspace', { background: '频道做给独立开发者', intent: '拉新', goals: ['3 秒内说清', ' '], audience: '独立开发者' })
-      expect(written.result.written).toEqual(['background', 'intent', 'audience', 'goals'])
-      expect(readWorkspaceInfo(join(root, 'brand'))).toMatchObject({ background: '频道做给独立开发者', intent: '拉新', goals: ['3 秒内说清'], audience: '独立开发者' })
+      const written = await inBrand('update_workspace', { background: '频道做给独立开发者', intent: '拉新', goals: ['3 秒内说清', ' '], audience: '独立开发者', style: '深色底、衬线大字、慢推' })
+      expect(written.result.written).toEqual(['background', 'intent', 'audience', 'style', 'goals'])
+      expect(readWorkspaceInfo(join(root, 'brand'))).toMatchObject({ background: '频道做给独立开发者', intent: '拉新', goals: ['3 秒内说清'], audience: '独立开发者', style: '深色底、衬线大字、慢推' })
       // 开工时读得到
-      expect((await inBrand('get_workspace')).result.workspace).toMatchObject({ background: '频道做给独立开发者', intent: '拉新' })
+      expect((await inBrand('get_workspace')).result.workspace).toMatchObject({ background: '频道做给独立开发者', intent: '拉新', style: '深色底、衬线大字、慢推' })
       // 用户在工作台改过受众:agent 不再覆盖(锁在 workspace.json 的 human_locks 里)
       writeWorkspaceInfo(join(root, 'brand'), { ...readWorkspaceInfo(join(root, 'brand'))!, humanLocks: ['audience'] })
       const blocked = await inBrand('update_workspace', { audience: '改成别人', intent: '换意图' })

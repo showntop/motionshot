@@ -488,4 +488,184 @@ describe.skipIf(!enabled)('工作台 UI 冒烟', () => {
     expect(await page.textContent('#msgs')).toContain('画面再亮一点')
     expect(pageErrors).toEqual([])
   }, 90_000)
+  it('风格库页:侧栏入口、条目与真实预览、草稿定稿、库级对话与刷新恢复', async () => {
+    root = mkdtempSync(join(tmpdir(), 'motionshot-ui-'))
+    const stylesDir = join(libraryRoot(root), 'styles')
+    mkdirSync(join(stylesDir, 'ink-night'), { recursive: true })
+    writeFileSync(
+      join(stylesDir, 'ink-night/style.json'),
+      JSON.stringify({ id: 'ink-night', title: '墨夜', summary: '近黑底、暖白衬线、极慢推近', version: 1, palette: ['#0b0d12', '#e8e2d4', '#d9a05b'], type: { display: 'Noto Serif SC', body: 'Noto Sans SC' }, motion: '极慢推近', keywords: ['暗色', '衬线'] }),
+    )
+    writeFileSync(join(stylesDir, 'ink-night/guide.md'), '# 墨夜\n近黑底、暖白衬线。\n')
+    // 1x1 透明 PNG:真实图片字节,浏览器能解码出非零尺寸
+    writeFileSync(join(stylesDir, 'ink-night/preview.png'), Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64'))
+    writeFileSync(join(stylesDir, 'ink-night/example.html'), '<!doctype html><script>window.film = { duration: 2, ready: Promise.resolve(), frame() {} };</script>')
+    // 草稿:只有 example.html,还没有 style.json
+    mkdirSync(join(stylesDir, 'wip'), { recursive: true })
+    writeFileSync(join(stylesDir, 'wip/example.html'), '<!doctype html><script>window.film = { duration: 2, ready: Promise.resolve(), frame() {} };</script>')
+
+    studio = await startStudioServer({
+      rootDir: root,
+      port: 0,
+      capabilities: createCapabilities({ env: {}, fetchImpl }),
+      llm: new ScriptedLLM([final('听到你的感觉了:先在右边聊,或者从已有条目开始改。'), final('好,就按这一版定稿。')]),
+    })
+    browser = await chromium.launch({ headless: true, executablePath: executablePath! })
+    const page = await browser.newPage({ viewport: { width: 1280, height: 900 } })
+    const pageErrors: string[] = []
+    page.on('pageerror', (error) => pageErrors.push(error.message))
+
+    const library = page.waitForResponse((response) => response.url().includes('/api/library') && response.ok())
+    await page.goto(studio.url, { waitUntil: 'domcontentloaded' })
+    await library
+    // 左侧栏入口打开风格库页:跨工作区,不靠工作区选择
+    await page.click('#navStyles')
+    await page.waitForSelector('#stylePage:not([hidden]) .stp-item', { timeout: 20_000 })
+    expect(await page.getAttribute('#navStyles', 'class')).toContain('on')
+    expect(await page.textContent('#wsTitle')).toContain('风格库')
+    expect(await page.textContent('#stylePage .stp-list')).toContain('墨夜')
+    expect(await page.locator('#stylePage .stp-list .stp-item').count()).toBe(2)
+    // 默认选有真实预览的已定稿条目,不拿无预览的草稿占满主角;草稿排在最前并标出「草稿」
+    expect(await page.textContent('#stylePage .stp-detail')).toContain('第 1 版')
+    expect(await page.textContent('#stylePage .stp-list')).toContain('草稿')
+    await page.waitForSelector('#stylePage .stp-info:has-text("Noto Serif SC")')
+    await expect.poll(() => page.locator('#stylePage .stp-preview img').evaluate((img) => {
+      const el = img as unknown as { complete: boolean; naturalWidth: number }
+      return el.complete && el.naturalWidth > 0
+    })).toBe(true)
+    expect(await page.locator('#stylePage [data-style-finalize]').count()).toBe(0)
+    // 「改一版」把一句开头填进对话输入框,接着用户直接补要求
+    await page.click('#stylePage [data-style-tweak]')
+    expect(await page.inputValue('#draft')).toContain('在「墨夜」基础上再改一版:')
+    expect(await page.locator('#send').isDisabled()).toBe(false)
+
+    // 「从零做一套」把输入框填成开头;在风格库发一句,回复留在库级对话里
+    await page.click('#stylePage .stp-masthead [data-style-start]')
+    expect(await page.inputValue('#draft')).toContain('从零做一套风格')
+    expect(await page.locator('#send').isDisabled()).toBe(false)
+    await page.fill('#draft', '我想要暖色、慢推、衬线大字')
+    await page.click('#send')
+    await page.waitForSelector('#msgs .m-agent:has-text("听到你的感觉了")', { timeout: 20_000 })
+
+    // 草稿条目点「定稿」:把「就这套」发给 agent,回复紧接在对话里
+    await page.click('#stylePage [data-style-pick="wip"]')
+    await page.waitForSelector('#stylePage .stp-info [data-style-finalize]')
+    await page.click('#stylePage .stp-info [data-style-finalize]')
+    await page.waitForSelector('#msgs .m-user:has-text("定稿")')
+    await page.waitForSelector('#msgs .m-agent:has-text("就按这一版定稿")', { timeout: 20_000 })
+
+    // 刷新:选择(库级)与对话都从磁盘恢复,还停在风格库页
+    await page.reload({ waitUntil: 'domcontentloaded' })
+    await page.waitForSelector('#stylePage:not([hidden]) .stp-item', { timeout: 20_000 })
+    await page.waitForSelector('#msgs .m-agent:has-text("就按这一版定稿")', { timeout: 10_000 })
+    expect(await page.getAttribute('#navStyles', 'class')).toContain('on')
+    // 在风格库页聊天、定稿都不会在库里多出工作区
+    const libState = (await (await fetch(`${studio.url}/api/library`)).json()) as { workspaces: unknown[] }
+    expect(libState.workspaces).toEqual([])
+    expect(pageErrors).toEqual([])
+  }, 60_000)
+  it('风格库空态:建议快捷项把一句感觉填进对话输入框,可直接开工', async () => {
+    root = mkdtempSync(join(tmpdir(), 'motionshot-ui-'))
+    studio = await startStudioServer({
+      rootDir: root,
+      port: 0,
+      capabilities: createCapabilities({ env: {}, fetchImpl }),
+      llm: new ScriptedLLM([]),
+    })
+    browser = await chromium.launch({ headless: true, executablePath: executablePath! })
+    const page = await browser.newPage({ viewport: { width: 1280, height: 860 } })
+    const pageErrors: string[] = []
+    page.on('pageerror', (error) => pageErrors.push(error.message))
+    const library = page.waitForResponse((response) => response.url().includes('/api/library') && response.ok())
+    await page.goto(studio.url, { waitUntil: 'domcontentloaded' })
+    await library
+    await page.click('#navStyles')
+    await page.waitForSelector('#stylePage:not([hidden]) .stp-item', { timeout: 20_000 })
+    // 还没有自己的风格时先落在现成参考上,不让页面空着;切到「我的」才显示开工画布
+    expect(await page.locator('#stylePage [data-style-tab="mine"]').getAttribute('aria-selected')).toBe('false')
+    await page.click('#stylePage [data-style-tab="mine"]')
+    await page.waitForSelector('#stylePage:not([hidden]) .stp-blank', { timeout: 20_000 })
+    expect(await page.locator('#stylePage .stp-list .stp-item').count()).toBe(0)
+    expect(await page.locator('#stylePage .stp-sugs button').count()).toBe(3)
+    // 说明文字不会把最后两个字挤成孤行:空态说明最多两行,每行至少放得下一半文字
+    const blankLines = await page.locator('#stylePage .stp-blank p').evaluate((el) => {
+      const range = el.ownerDocument.createRange()
+      range.selectNodeContents(el)
+      const rects = [...range.getClientRects()].filter((rect) => rect.width > 0)
+      return { lines: new Set(rects.map((rect) => Math.round(rect.top))).size, longest: Math.max(...rects.map((rect) => rect.width)) }
+    })
+    expect(blankLines.lines).toBeLessThanOrEqual(2)
+    expect(blankLines.longest).toBeGreaterThan(300)
+    await page.click('#stylePage .stp-sugs button:nth-of-type(2)')
+    expect(await page.inputValue('#draft')).toContain('暖色纸感')
+    // 填完就能直接点发送,按钮不能停在灰色
+    expect(await page.locator('#send').isDisabled()).toBe(false)
+    await page.click('#stylePage .stp-blank [data-style-start]')
+    expect(await page.inputValue('#draft')).toBe('从零做一套风格:')
+    expect(await page.locator('#send').isDisabled()).toBe(false)
+    // 风格库页是库级的:点「素材」不能偷偷建一个未命名工作区
+    await page.click('#navAssets')
+    await page.waitForTimeout(200)
+    const libState = (await (await fetch(`${studio.url}/api/library`)).json()) as { workspaces: unknown[] }
+    expect(libState.workspaces).toEqual([])
+    expect(pageErrors).toEqual([])
+  }, 60_000)
+  it('风格库参考目录:内置 8 套与 Lemo 风格包可翻看、可筛选,点开能照着做一套', async () => {
+    root = mkdtempSync(join(tmpdir(), 'motionshot-ui-'))
+    const lemo = join(root, 'lemo-opuscar')
+    mkdirSync(join(lemo, 'styles', 'neon-tubes', 'demo', 'stills'), { recursive: true })
+    writeFileSync(join(lemo, 'styles', 'neon-tubes', 'STYLE.md'), '# neon\n`#0b1020` `#ff2e88`')
+    writeFileSync(join(lemo, 'styles', 'neon-tubes', 'style.json'), JSON.stringify({ cn: '霓虹管', en: 'Neon Tubes', category_cn: '都市夜景', line_cn: '霓虹下的城市切片。' }))
+    writeFileSync(join(lemo, 'styles', 'neon-tubes', 'demo', 'stills', 'styleframe.jpg'), Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64'))
+    studio = await startStudioServer({
+      rootDir: root,
+      port: 0,
+      capabilities: createCapabilities({ env: {}, fetchImpl }),
+      references: { home: root, lemoLib: lemo },
+      llm: new ScriptedLLM([]),
+    })
+    browser = await chromium.launch({ headless: true, executablePath: executablePath! })
+    const page = await browser.newPage({ viewport: { width: 1280, height: 900 } })
+    const pageErrors: string[] = []
+    page.on('pageerror', (error) => pageErrors.push(error.message))
+    const library = page.waitForResponse((response) => response.url().includes('/api/library') && response.ok())
+    await page.goto(studio.url, { waitUntil: 'domcontentloaded' })
+    await library
+    await page.click('#navStyles')
+    await page.waitForSelector('#stylePage:not([hidden]) .stp-item.stp-ref', { timeout: 20_000 })
+    // 默认是内置 8 套,左侧列表每行都有色板画的示意;右侧直接是选中项的完整详情
+    expect(await page.locator('#stylePage [data-style-tab="builtin"]').count()).toBe(1)
+    expect(await page.locator('#stylePage [data-style-tab="lemo"]').count()).toBe(1)
+    expect(await page.locator('#stylePage .stp-list .stp-item').count()).toBe(8)
+    expect(await page.textContent('#stylePage .stp-list')).toContain('暗色科技发布')
+    expect(await page.locator('#stylePage .stp-list .stp-item .style-frame').count()).toBe(8)
+    expect(await page.textContent('#stylePage .stp-detail')).toContain('内置风格 · 只读')
+    expect(await page.textContent('#stylePage .stp-detail')).toContain('暗色科技发布')
+    // 「照着做一套」把带参考 id 的开头填进对话输入框
+    await page.click('#stylePage [data-style-ref-use="guide:style-keynote"]')
+    expect(await page.inputValue('#draft')).toContain('guide:style-keynote')
+    expect(await page.locator('#send').isDisabled()).toBe(false)
+    // Lemo 风格包:按真实画面展示,能按关键词筛选
+    await page.click('#stylePage [data-style-tab="lemo"]')
+    await page.waitForSelector('#stylePage .stp-item[data-style-ref-pick="guide:lemo-style-neon-tubes"]')
+    expect(await page.locator('#stylePage .stp-list .stp-item').count()).toBe(1)
+    expect(await page.textContent('#stylePage .stp-list')).toContain('霓虹管')
+    expect(await page.textContent('#stylePage .stp-detail')).toContain('Lemo 风格包 · 只读 · 都市夜景')
+    expect(await page.textContent('#stylePage .stp-detail')).toContain('霓虹下的城市切片。')
+    await expect.poll(() => page.locator('#stylePage .stp-detail img.sf-photo').evaluate((img) => {
+      const el = img as unknown as { complete: boolean; naturalWidth: number }
+      return el.complete && el.naturalWidth > 0
+    })).toBe(true)
+    await page.fill('#styleRefQuery', '夜景')
+    expect(await page.locator('#stylePage .stp-list .stp-item').count()).toBe(1)
+    expect(await page.textContent('#stylePage .stp-count')).toContain('1 / 1')
+    await page.fill('#styleRefQuery', '不存在的风格')
+    expect(await page.locator('#stylePage .stp-list .stp-item').count()).toBe(0)
+    expect(await page.textContent('#stylePage .stp-main')).toContain('没找到')
+    await page.fill('#styleRefQuery', '')
+    await page.click('#stylePage .stp-item[data-style-ref-pick="guide:lemo-style-neon-tubes"]')
+    await page.click('#stylePage [data-style-ref-use="guide:lemo-style-neon-tubes"]')
+    expect(await page.inputValue('#draft')).toContain('guide:lemo-style-neon-tubes')
+    expect(pageErrors).toEqual([])
+  }, 60_000)
 })
