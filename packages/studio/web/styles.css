@@ -87,7 +87,7 @@ h1, h2, h3, h4, p { margin: 0; }
 .brand-home { display: flex; align-items: center; gap: 9px; min-width: 0; padding: 4px 6px; border-radius: 0; }
 .brand-home:hover { background: transparent; color: var(--accent-ink); }
 .logo { display: grid; place-items: center; width: 26px; height: 26px; flex: none; border-radius: 0; background: none; box-shadow: none; color: var(--accent-ink); }
-.logo svg { width: 16px; height: 16px; }
+.logo svg { width: 22px; height: 22px; }
 .brand b { font-family: var(--serif); font-size: 15px; font-weight: 700; letter-spacing: .02em; white-space: nowrap; }
 .sb-toggle { margin-left: auto; width: 26px; height: 26px; flex: none; border-radius: 8px; display: grid; place-items: center; color: var(--muted); }
 .sb-toggle:hover { background: var(--card-2); color: var(--ink); }
