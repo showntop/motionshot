@@ -29,8 +29,10 @@ export interface FilmState {
 export interface ImportedFilm {
   workspace: WorkspaceRow
   film: FilmRow
-  /** 与导出时不是同一部(库里已经有同 id 或同名的片子):按副本导入 */
+  /** 与库里已有的片子冲突(同 id 或同名):按副本导入 */
   copied: boolean
+  /** 源目录带 state.json:门禁、手改、对话、渲染记录一起导进来;false 表示只导了内容 */
+  withState: boolean
 }
 
 const schemaVersionOf = (driver: SqlDriver): number => driver.get<{ version: number }>('SELECT MAX(version) AS version FROM schema_version')?.version ?? 0
@@ -153,6 +155,6 @@ export function importFilmState(driver: SqlDriver, state: FilmState): ImportedFi
     const workspace = library.findWorkspace(state.workspace.slug)
     const film = library.findFilmById(filmId)
     if (!workspace || !film) throw new Error('导入失败:片子或工作区没有落库')
-    return { workspace, film, copied: filmId !== state.film.id || slug !== state.film.slug }
+    return { workspace, film, copied: filmId !== state.film.id || slug !== state.film.slug, withState: true }
   })
 }

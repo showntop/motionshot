@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=1920, height=1080">
+<link rel="stylesheet" href="../assets/fonts/fonts.css">
+<style>html, body { margin: 0; height: 100%; background: #07080a; overflow: hidden; }</style>
+</head>
+<body>
+<script src="common.js"></script>
+<script>
+// 落版：墙暗下来，名字砸上去。仓库地址与许可证是给观众带走的东西。
+const { INK } = P
+const wall = P.wall(4)
+
+window.film = {
+  duration: 7,
+  ready: P.ready(),
+  frame(t) {
+    const ctx = P.begin()
+    wall.draw(ctx, t, 0.92)
+    P.glow(ctx, 960, 520, 1100, '216,255,58', 0.08)
+    const [sx, sy] = P.shake(t, 0, 0.24, 18)
+    ctx.save()
+    ctx.translate(sx, sy)
+    P.slam(ctx, 'Motionshot', t, 0, 99, { size: 250, y: 420 })
+    P.slam(ctx, '一句话，做成一支片。', t, 1.4, 99, { size: 100, y: 604, color: INK.acid })
+    ctx.restore()
+    P.slam(ctx, '开源的 motion 视频 agent', t, 2.6, 99, { size: 54, y: 712, blur: 20 })
+    const url = 'github.com/showntop/motionshot'
+    const ua = P.ease.outCubic(P.prog(t, 3.6, 0.3))
+    if (ua > 0) {
+      const uw = P.width(ctx, url, { mono: true, weight: 700, size: 46 })
+      P.panel(ctx, 960 - uw / 2 - 48, 822, uw + 96, 88, 18, { fill: 'rgba(7,8,10,' + 0.74 * ua + ')', stroke: 'rgba(216,255,58,' + 0.55 * ua + ')' })
+    }
+    P.slam(ctx, url, t, 3.6, 99, { size: 46, y: 866, blur: 20, mono: true, weight: 700 })
+    const foot = P.ease.outCubic(P.prog(t, 4.3, 0.4))
+    P.text(ctx, 'Apache-2.0 · Node 22.18+ · ffmpeg', 960, 934, { mono: true, weight: 500, size: 28, color: INK.dim, align: 'center', baseline: 'middle', alpha: foot })
+    P.flash(ctx, t, 0, 0.14, 0.5)
+    P.flash(ctx, t, 1.4, 0.1, 0.25)
+  },
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=1920, height=1080">
+<link rel="stylesheet" href="../assets/fonts/fonts.css">
+<style>html, body { margin: 0; height: 100%; background: #07080a; overflow: hidden; }</style>
+</head>
+<body>
+<script src="common.js"></script>
+<script>
+// 立论：上一镜问「怎么画的？」，这一镜第一拍就把答案砸出来；六支片同时在播，底下那条是它们共同的来源。
+const wall = P.wall()
+
+window.film = {
+  duration: 4,
+  ready: P.ready(),
+  frame(t) {
+    const ctx = P.begin()
+    wall.draw(ctx, t, 0.5 + 0.1 * P.prog(t, 1.9, 0.2))
+    const [sx, sy] = P.shake(t, 0, 0.22, 16)
+    ctx.save()
+    ctx.translate(sx, sy)
+    P.slam(ctx, '全是代码画的。', t, 0, 2.0, { size: 236, color: P.INK.acid })
+    ctx.restore()
+    P.slam(ctx, '每一支，都从一句话开始。', t, 2.0, 4.2, { size: 128 })
+    P.flash(ctx, t, 0, 0.14, 0.5)
+    P.flash(ctx, t, 2.0, 0.1, 0.25)
+  },
+}
+</script>
+</body>
+</html>

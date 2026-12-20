@@ -100,6 +100,9 @@ importers:
       '@motionshot/review':
         specifier: workspace:*
         version: link:../review
+      '@motionshot/store':
+        specifier: workspace:*
+        version: link:../store
       '@motionshot/studio':
         specifier: workspace:*
         version: link:../studio

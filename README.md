@@ -46,7 +46,8 @@ npx motionshot studio     # 对话工作台,http://127.0.0.1:8787,库建在当�
 
 打开工作台后点左下角「设置」填模型接口、密钥与模型名(任意 OpenAI 兼容接口),保存后立刻生效,
 不用重启、不用手改文件:配置写在当前目录的 `.env`。命令行做片用 `npx motionshot agent --brief "…"`,
-重建成片用 `npx motionshot render --dir <片子文件夹>`。
+重建成片用 `npx motionshot render --dir <片子文件夹>`,从目录导入已有片子用 `npx motionshot import --source <目录>`
+(导出包带 `state.json` 整份导入,普通片子文件夹没有也行,只搬内容;工作台左侧栏的导入按钮做的是同一件事)。
 
 > `motionshot` 与 `@motionshot/*` 目前**还没有发布到 npm**,上面的命令要等发布后才可用。
 > 包已经按可发布整理好(`pnpm -r pack` 可以先看每个包会带上什么),发布步骤见[发布](#发布)。

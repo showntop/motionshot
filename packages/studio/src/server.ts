@@ -6,6 +6,7 @@ import { createHash } from 'node:crypto'
 import { spawn } from 'node:child_process'
 import { copyFileSync, createReadStream, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
+import { homedir } from 'node:os'
 import { dirname, extname, join, resolve } from 'node:path'
 import { Agent, FilmWorkspace, MAX_ATTACHMENTS, NOTES_FILE, REASONING_EFFORTS, SCRIPT_STATE_FILE, approvalDecisionOf, audioSources, beatsOnTimeline, fillOpenClips, llmFromEnv, llmProviders, lookDecisionOf, lookStatus, materialsReport, modeOf, normalizeReasoningEffort, providerBaseUrl, readAgentBefore, readPending, readScriptDoc, readScriptLocks, readScriptNotes, readViews, resolveLLMProvider, roundLabel, runParts, runShots, scriptStatus, shardFile, shotLlmFromEnv, storeAttachments, usageLabel, voicesByBeat, workspaceScopeTools, workspaceSystemPrompt, type AgentEvent, type AgentOutcome, type ConversationItem, type LLM, type Pause, type RoundUsage, type ScriptNote, type StoredAttachment } from '@motionshot/agent'
 import { capabilitySummary, createCapabilities, selectTts, type Capabilities } from '@motionshot/capabilities'
@@ -450,6 +451,10 @@ const SHOT_PAGE = /^shots\/[^/]+\.html$/i
 /** 状态里给出的关键帧不含海报(海报是交付件),也不含自查截出来的 review 帧 */
 const POSTER_REF = /^poster\.(png|jpe?g|webp)$/
 const REVIEW_REF = /(^|\/)review-\d+\.png$/
+
+/** 一个目录像不像能导入的片子:普通片子文件夹(film.html),或者导出包(state.json 与 film/) */
+export const looksLikeFilmDir = (dir: string): boolean =>
+  existsSync(join(dir, 'film.html')) || existsSync(join(dir, 'film', 'film.html')) || (existsSync(join(dir, 'state.json')) && existsSync(join(dir, 'film')))
 
 /**
  * 一部片子的制作进度:每一项都对应一件落盘的实物。
@@ -1638,6 +1643,46 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
         return serveFile(found.path, req, res)
       }
       if (path === '/api/library' && req.method === 'GET') return json(res, 200, libraryView())
+      // 导入时选目录:列服务端本机的子目录(只列目录,不读文件内容)。
+      // 像片子的目录排在前面并标出来;不给 path 就从主目录开始
+      if (path === '/api/fs' && req.method === 'GET') {
+        const asked = url.searchParams.get('path')?.trim() || homedir()
+        const dir = resolve(asked)
+        try {
+          if (!statSync(dir).isDirectory()) return json(res, 400, { error: `不是目录:${dir}` })
+          const dirs = readdirSync(dir, { withFileTypes: true })
+            .flatMap((entry) => {
+              const target = join(dir, entry.name)
+              try {
+                return statSync(target).isDirectory() ? [{ name: entry.name, path: target, film: looksLikeFilmDir(target) }] : []
+              } catch {
+                return []
+              }
+            })
+            .sort((a, b) => Number(b.film) - Number(a.film) || a.name.localeCompare(b.name, 'en', { numeric: true }))
+          const parent = dirname(dir)
+          return json(res, 200, { path: dir, parent: parent === dir ? null : parent, dirs: dirs.slice(0, 500), total: dirs.length, film: looksLikeFilmDir(dir) })
+        } catch {
+          return json(res, 400, { error: `打不开这个目录:${dir}` })
+        }
+      }
+      // 从本机目录导入一部片子:带 state.json 的导出包整份导入(UUID 与库状态不变),
+      // 普通片子文件夹(没有 state.json)只导内容,按目录名或片名新建工作区与片子
+      if (path === '/api/import' && req.method === 'POST') {
+        const body = await readBody(req, maxBody)
+        const source = typeof body.path === 'string' ? body.path.trim() : ''
+        if (!source) return json(res, 400, { error: '需要要导入的目录路径:path' })
+        try {
+          const imported = library.importFilm({
+            source,
+            ...(typeof body.workspace === 'string' && body.workspace.trim() ? { workspace: body.workspace.trim() } : {}),
+            ...(typeof body.name === 'string' && body.name.trim() ? { name: body.name.trim() } : {}),
+          })
+          return json(res, 200, { workspace: imported.workspace.slug, film: imported.film.slug, withState: imported.withState })
+        } catch (error) {
+          return json(res, 400, { error: error instanceof Error ? error.message : String(error) })
+        }
+      }
       // 案例:可以照着开工的灵感。fork 把案例的片子带进一个新的工作区
       if (path === '/api/cases' && req.method === 'GET') {
         return json(res, 200, {

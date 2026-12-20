@@ -5378,6 +5378,125 @@ async function createFilm(variantOf) {
   }
 }
 
+// ───────── 导入:从本机目录搬一部片子进库(导出包或普通片子文件夹) ─────────
+function importFilmDialog() {
+  // 从浏览目录回来时保住已经填的工作区与片名
+  const draft = { path: '', workspace: '', name: '' }
+
+  const showForm = () => {
+    const body = document.createElement('div')
+    body.className = 'form'
+    body.innerHTML = `
+      <div class="field"><label for="import-path">目录<small>本机上的片子文件夹(含 film.html),或导出包(含 state.json 与 film/)</small></label><div class="inp-row"><input class="inp" id="import-path" placeholder="点「浏览…」选,或直接填路径" autocomplete="off" spellcheck="false"><button type="button" class="btn btn-compact" id="import-browse">浏览…</button></div></div>
+      <div class="field"><label for="import-workspace">工作区<small>选填:填已有的工作区名就放进去;留空按片子名新建一个</small></label><input class="inp" id="import-workspace" placeholder="留空新建" autocomplete="off" spellcheck="false"></div>
+      <div class="field"><label for="import-name">片子文件夹名<small>选填:只用小写字母、数字、连字符;留空自动起</small></label><input class="inp" id="import-name" placeholder="留空自动" autocomplete="off" spellcheck="false"></div>`
+    const pathInput = body.querySelector('#import-path')
+    const wsInput = body.querySelector('#import-workspace')
+    const nameInput = body.querySelector('#import-name')
+    pathInput.value = draft.path
+    wsInput.value = draft.workspace
+    nameInput.value = draft.name
+    const run = async () => {
+      const target = pathInput.value.trim()
+      if (!target) return pathInput.focus()
+      try {
+        const made = await api('/api/import', {
+          path: target,
+          ...(wsInput.value.trim() ? { workspace: wsInput.value.trim() } : {}),
+          ...(nameInput.value.trim() ? { name: nameInput.value.trim() } : {}),
+        })
+        closeDialog()
+        await loadLibrary()
+        await open(made.workspace, made.film)
+        toast(made.withState ? '导入好了:门禁、手改与对话都跟过来了' : '导入好了:源目录没有 state.json,只搬了片子内容')
+      } catch (error) {
+        toast(error.message)
+      }
+    }
+    body.querySelector('#import-browse').onclick = () => {
+      draft.path = pathInput.value.trim()
+      draft.workspace = wsInput.value.trim()
+      draft.name = nameInput.value.trim()
+      showBrowser(draft.path || undefined)
+    }
+    for (const input of [pathInput, wsInput, nameInput]) {
+      input.onkeydown = (event) => {
+        if (event.key !== 'Enter') return
+        event.preventDefault()
+        void run()
+      }
+    }
+    dialog('导入影片', body, [['取消', closeDialog], ['导入', () => void run(), true]])
+    pathInput.focus()
+  }
+
+  const showBrowser = (start) => {
+    const body = document.createElement('div')
+    body.className = 'form'
+    body.innerHTML = `
+      <div class="field"><label for="import-dir-path">目录<small>点文件夹进去;也可以直接改路径按回车</small></label><input class="inp mono" id="import-dir-path" autocomplete="off" spellcheck="false"></div>
+      <div class="dir-nav"><button type="button" class="btn btn-compact" id="import-dir-up">上一级</button><button type="button" class="btn btn-compact" id="import-dir-home">主目录</button><span class="dir-status" id="import-dir-status"></span></div>
+      <div class="dir-list" id="import-dir-list"></div>`
+    const pathInput = body.querySelector('#import-dir-path')
+    const up = body.querySelector('#import-dir-up')
+    const status = body.querySelector('#import-dir-status')
+    const list = body.querySelector('#import-dir-list')
+    let current = null
+    const load = async (target) => {
+      try {
+        const data = await api(target ? `/api/fs?path=${encodeURIComponent(target)}` : '/api/fs')
+        current = data
+        pathInput.value = data.path
+        up.disabled = !data.parent
+        status.textContent = data.film ? '这个目录像一部片子,可以选它' : ''
+        list.replaceChildren()
+        for (const item of data.dirs) {
+          const row = document.createElement('button')
+          row.type = 'button'
+          row.className = 'dirrow'
+          row.innerHTML = `${ic('i-folder')}<span>${esc(item.name)}</span>${item.film ? '<small>像片子</small>' : ''}`
+          row.onclick = () => void load(item.path)
+          list.append(row)
+        }
+        if (data.dirs.length === 0) {
+          const empty = document.createElement('p')
+          empty.className = 'dir-empty'
+          empty.textContent = '这里没有子文件夹'
+          list.append(empty)
+        }
+        if (data.total > data.dirs.length) status.textContent = `只列了前 ${data.dirs.length} 个(共 ${data.total} 个),可以直接填路径`
+      } catch (error) {
+        toast(error.message)
+      }
+    }
+    up.onclick = () => {
+      if (current?.parent) void load(current.parent)
+    }
+    body.querySelector('#import-dir-home').onclick = () => void load()
+    pathInput.onkeydown = (event) => {
+      if (event.key !== 'Enter') return
+      event.preventDefault()
+      void load(pathInput.value.trim())
+    }
+    dialog('选择目录', body, [
+      ['取消', closeDialog],
+      ['返回', showForm],
+      [
+        '选这个目录',
+        () => {
+          if (!current) return
+          draft.path = current.path
+          showForm()
+        },
+        true,
+      ],
+    ])
+    void load(start)
+  }
+
+  showForm()
+}
+
 // ───────── 工作区设定:工作区层的约束,工作区里每部片子都照着做 ─────────
 const WORKSPACE_FIELDS = [
   { key: 'title', label: '工作区名称', hint: '只改显示名,文件夹名不动' },
@@ -6014,6 +6133,7 @@ $('filmMenu').onclick = (event) => {
 }
 // 左侧栏:新建工作区、收起侧栏
 $('newWorkspace').onclick = () => openDraftWorkspace()
+$('importFilm').onclick = () => importFilmDialog()
 const SB_KEY = 'motionshot.sidebar'
 S.sbCollapsed = localStorage.getItem(SB_KEY) === 'collapsed'
 syncSbToggle()

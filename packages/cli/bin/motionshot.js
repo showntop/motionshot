@@ -13,6 +13,7 @@ const COMMANDS = {
   studio: ['@motionshot/studio', 'cli.ts', '对话工作台:一句话做片,边聊边看'],
   agent: ['@motionshot/agent', 'cli.ts', '命令行做片:给一句简报,做完进交互'],
   render: ['@motionshot/render', 'cli.ts', '按剪辑单重建成片'],
+  import: ['@motionshot/store', 'cli.ts', '从目录导入一部片子:导出包或普通片子文件夹'],
   doctor: [null, 'doctor.ts', '检查这台机器能不能用:Node、ffmpeg、模型配置'],
 }
 
@@ -23,6 +24,8 @@ const HELP = `motionshot — 用一句话做一支片:agent 把画面写成代�
   motionshot studio [--root <目录>] [--port 8787]    对话工作台(推荐),库根缺省是当前目录(库在 <当前目录>/.motionshot/)
   motionshot agent --brief "一句话简报" [--root <目录> --workspace <名> --film <名>]
   motionshot render --dir <片子文件夹> [--no-poster]
+  motionshot import --source <目录> [--root <目录> --workspace <名> --name <名>]
+                                                     从目录导入一部片子:导出包(带 state.json)整份导入,普通片子文件夹只导内容
   motionshot doctor                                 检查 Node、ffmpeg 与模型配置
 
 第一次用:motionshot doctor → motionshot studio → 在左下角「设置」里填模型密钥(任意 OpenAI 兼容接口)。

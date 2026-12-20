@@ -137,6 +137,61 @@ describe('工作台:两级库', () => {
     expect((await fetch(`${base}/api/workspaces/nope/films/main`)).status).toBe(404)
   })
 
+  it('从本机目录导入影片:普通文件夹只导内容;带 state.json 的导出包连门禁一起导', async () => {
+    // 普通片子文件夹(没有 state.json):按目录名新建工作区,片子叫 main
+    const src = join(rootDir, 'import-src', 'my-film')
+    makeFilm(src)
+    expect(await post('/api/import', { path: src })).toEqual({ workspace: 'my-film', film: 'main', withState: false })
+    expect(existsSync(join(root, 'my-film/main/film.html'))).toBe(true)
+    expect((await get('/api/library')).workspaces.find((workspace: Record<string, any>) => workspace.name === 'my-film')).toMatchObject({
+      title: 'my-film',
+      films: [{ name: 'main', title: 'my-film', status: 'empty' }],
+    })
+    expect((await get('/api/workspaces/my-film/films/main')).title).toBe('my-film')
+    // 导不进去的目录:400 带说明,库里不多东西
+    expect(await post('/api/import', { path: join(rootDir, 'nope') })).toEqual({ error: expect.stringContaining('不存在') })
+    expect(await post('/api/import', { path: rootDir })).toEqual({ error: expect.stringContaining('film.html') })
+    // 放进已有工作区、指定片名:重名顺延,不覆盖
+    await post('/api/workspaces', { title: 'brand', film: true })
+    expect(await post('/api/import', { path: src, workspace: 'brand', name: 'main' })).toEqual({ workspace: 'brand', film: 'main-2', withState: false })
+
+    // 带 state.json 的导出包:门禁跟着过来
+    const pack = join(rootDir, 'pack')
+    const database = openLibraryDatabase(root)
+    try {
+      const service = libraryService(root, database.driver)
+      const found = service.findFilm('brand', 'main')
+      if (!found) throw new Error('库里没有 brand/main')
+      service.decisions.approve(found.film.id, 'look', { summary: '关键帧确认' })
+      service.exportFilm({ workspace: 'brand', film: 'main', target: pack })
+    } finally {
+      database.close()
+    }
+    expect(await post('/api/import', { path: pack })).toEqual({ workspace: 'brand', film: 'main-3', withState: true })
+    expect((await get('/api/workspaces/brand/films/main-3')).checkpoints.look).toMatchObject({ approved: true, summary: '关键帧确认' })
+  })
+
+  it('导入选目录:列子目录,像片子的排前面;打不开的目录报错', async () => {
+    const pick = join(rootDir, 'pick')
+    mkdirSync(join(pick, 'zeta'), { recursive: true })
+    mkdirSync(join(pick, 'alpha'), { recursive: true })
+    makeFilm(join(pick, 'my-film'))
+    writeFileSync(join(pick, 'loose.txt'), 'x')
+    const listing = await get(`/api/fs?path=${encodeURIComponent(pick)}`)
+    expect(listing.path).toBe(pick)
+    expect(listing.parent).toBe(rootDir)
+    expect(listing.film).toBe(false)
+    expect(listing.total).toBe(3)
+    expect(listing.dirs.map((item: Record<string, any>) => [item.name, item.film])).toEqual([
+      ['my-film', true],
+      ['alpha', false],
+      ['zeta', false],
+    ])
+    expect(listing.dirs[0].path).toBe(join(pick, 'my-film'))
+    expect((await get(`/api/fs?path=${encodeURIComponent(join(pick, 'my-film'))}`)).film).toBe(true)
+    expect(await get(`/api/fs?path=${encodeURIComponent(join(pick, 'nope'))}`)).toEqual({ error: expect.stringContaining('打不开') })
+  })
+
   it('状态里带按实物算的制作进度:方案、镜头页、时间线、成片与交付件', async () => {
     await post('/api/workspaces', { title: 'demo', film: true })
     const dir = join(root, 'demo/main')

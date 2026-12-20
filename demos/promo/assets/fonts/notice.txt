@@ -1,0 +1,4 @@
+Noto Sans SC、JetBrains Mono
+Copyright Google / The JetBrains Mono Project Authors
+SIL Open Font License 1.1
+本片只带用到的字形(420 个字)。

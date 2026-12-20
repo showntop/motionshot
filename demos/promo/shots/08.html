@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=1920, height=1080">
+<link rel="stylesheet" href="../assets/fonts/fonts.css">
+<style>html, body { margin: 0; height: 100%; background: #07080a; overflow: hidden; }</style>
+</head>
+<body>
+<script src="common.js"></script>
+<script>
+// 画面是代码：左边是镜头页的真实代码（demos/wave/shots/main.html 的 frame 节选），右边的画面跟着 t 走。
+const { INK } = P
+const C = { plain: '#e9e6df', kw: INK.acid, dim: INK.dim }
+const CODE = [
+  [['function ', C.kw], ['frame', C.kw], ['(t) {', C.plain]],
+  [['  ...', C.dim]],
+  [['  const ', C.kw], ['wave = swellAt(t)', C.plain]],
+  [['  drawSky(t)', C.plain]],
+  [['  drawSea(t)', C.plain]],
+  [['  drawWave(t, wave)', C.plain]],
+  [['  drawFoam(t, wave)', C.plain]],
+  [['  drawBoat(t, wave)', C.plain]],
+  [['  ...', C.dim]],
+  [['}', C.plain]],
+]
+const SPAN = 24
+// demos/wave/film.html 里 sfx 的 at；游标走过它们时亮起来
+const HITS = [6.2, 14.2]
+// 游标从 4 秒扫到 14.25 秒：浪起来、卷起来、拍下来
+const START = 4
+const END = 14.25
+const PX = 96, PY = 290, PW = 860, PH = 680
+const VX = 1000, VY = 290, VW = 824, VH = 464
+const SX = 1000, SW = 824, SY = 820
+const clip = P.video('../assets/clips/wave.mp4', 18)
+const code = { mono: true, weight: 500, size: 26 }
+
+window.film = {
+  duration: 5,
+  ready: P.ready(),
+  frame(t) {
+    const ctx = P.begin()
+    P.glow(ctx, 1412, 520, 900, '216,255,58', 0.07)
+
+    const ft = P.lerp(START, END, P.ease.inOutCubic(P.prog(t, 0.5, 3.8)))
+    P.place(clip.box, VX, VY, VW, VH)
+    P.seek(clip.v, ft)
+    P.panel(ctx, VX, VY, VW, VH, 18, { stroke: 'rgba(245,243,238,0.22)' })
+
+    const head = P.ease.outExpo(P.prog(t, 0, 0.3))
+    P.text(ctx, '画面是代码', 96, 168 - (1 - head) * 20, { size: 120, alpha: head })
+    const sub = P.ease.outCubic(P.prog(t, 1.2, 0.35))
+    P.text(ctx, '同一个 t，永远同一幅画。', 96, 238, { size: 44, weight: 700, alpha: sub * 0.92 })
+
+    // 代码面板
+    P.panel(ctx, PX, PY, PW, PH, 20, { fill: INK.panel, stroke: INK.line })
+    P.dots(ctx, PX + 44, PY + 38)
+    P.text(ctx, 'demos/wave/shots/main.html（节选）', PX + 136, PY + 47, { mono: true, weight: 500, size: 24, color: INK.dim })
+    CODE.forEach((tokens, i) => {
+      const u = P.ease.outCubic(P.prog(t, 0.25 + i * 0.09, 0.22))
+      if (u <= 0) return
+      const y = PY + 136 + i * 58
+      if (i === 2) {
+        ctx.fillStyle = 'rgba(216,255,58,' + 0.9 * u + ')'
+        ctx.fillRect(PX + 26, y - 30, 5, 40)
+      }
+      P.text(ctx, String(i + 1), PX + 52, y, { mono: true, weight: 500, size: 22, color: INK.dim, alpha: u * 0.7 })
+      let x = PX + 112 + (1 - u) * 26
+      for (const [str, color] of tokens) {
+        P.text(ctx, str, x, y, { ...code, color, alpha: u })
+        x += P.width(ctx, str, code)
+      }
+    })
+
+    // 游标轨：0–24 秒是这一页的时长，t 走到哪，画面就是哪一帧
+    ctx.fillStyle = INK.line
+    ctx.fillRect(SX, SY - 2, SW, 4)
+    const hx = SX + (ft / SPAN) * SW
+    ctx.fillStyle = INK.acid
+    ctx.fillRect(SX, SY - 2, hx - SX, 4)
+    for (const hit of HITS) {
+      const on = ft >= hit
+      ctx.fillStyle = on ? INK.acid : INK.dim
+      ctx.globalAlpha = on ? 1 : 0.45
+      ctx.fillRect(SX + (hit / SPAN) * SW - 2, SY - 16, 4, 32)
+    }
+    ctx.globalAlpha = 1
+    ctx.beginPath()
+    ctx.arc(hx, SY, 13, 0, Math.PI * 2)
+    ctx.fillStyle = INK.paper
+    ctx.fill()
+    P.text(ctx, 't = ' + ft.toFixed(2), SX, SY + 112, { mono: true, weight: 700, size: 68, color: INK.acid })
+    P.text(ctx, 'frame(t)', SX + SW, SY + 112, { mono: true, weight: 500, size: 34, color: INK.dim, align: 'right' })
+
+    P.flash(ctx, t, 0, 0.1, 0.32)
+    P.flash(ctx, t, 4.3, 0.14, 0.4)
+  },
+}
+</script>
+</body>
+</html>

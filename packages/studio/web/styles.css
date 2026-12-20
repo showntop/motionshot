@@ -101,6 +101,7 @@ h1, h2, h3, h4, p { margin: 0; }
 .sb-label { display: flex; align-items: center; justify-content: space-between; flex: none; padding: 0 8px; font-size: 10.5px; font-weight: 600; letter-spacing: .14em; color: var(--muted); white-space: nowrap; }
 .sb-label button { width: 22px; height: 22px; border-radius: 7px; display: grid; place-items: center; color: var(--accent-ink); }
 .sb-label button:hover { background: var(--accent-soft); }
+.sb-acts { display: inline-flex; align-items: center; gap: 2px; }
 .wslist { display: flex; flex-direction: column; gap: 2px; min-height: 0; overflow: auto; scrollbar-width: none; padding-bottom: 4px; }
 .wslist::-webkit-scrollbar { display: none; }
 .wslist-empty { margin: 0; padding: 8px 8px 10px; font-size: 11.5px; line-height: 1.6; color: var(--muted); }
@@ -1222,6 +1223,17 @@ kbd { display: inline-block; min-width: 16px; padding: 0 4px; border-radius: 4px
 .form .field label { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px; }
 .form .field small { font-size: 10.5px; font-weight: 400; color: var(--faint); }
 .form textarea.inp { min-height: 44px; line-height: 1.6; resize: vertical; }
+.inp-row { display: flex; align-items: center; gap: 8px; }
+.inp-row .inp { flex: 1 1 auto; min-width: 0; }
+.dir-nav { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+.dir-status { font-size: 11px; color: var(--muted); }
+.dir-list { display: flex; flex-direction: column; max-height: 260px; overflow: auto; border: 1px solid var(--line); border-radius: 10px; }
+.dirrow { display: flex; align-items: center; gap: 8px; padding: 7px 10px; text-align: left; font-size: 12px; color: var(--ink-2); }
+.dirrow:hover { background: var(--accent-soft); color: var(--ink); }
+.dirrow .ic { width: 14px; height: 14px; flex: none; color: var(--accent-ink); }
+.dirrow span { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dirrow small { flex: none; font-size: 10.5px; color: var(--accent-ink); }
+.dir-empty { padding: 14px 10px; font-size: 12px; color: var(--muted); }
 .cover-preview { display: flex; align-items: center; gap: 12px; }
 .cover-preview img, .cover-ph { width: 120px; height: 68px; flex: none; border-radius: 10px; object-fit: cover; background: var(--card-2); border: 1px solid var(--line); }
 .cover-ph { display: grid; place-items: center; color: var(--faint); }

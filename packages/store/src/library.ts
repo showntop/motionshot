@@ -3,7 +3,7 @@
 // 工作区与片子的列表是派生索引:磁盘上有哪些文件夹才是权威,库里的行跟着它走。
 // sync 只补缺的行、不删行:门禁与手改是纯库数据,删掉一行它们就跟着没了。
 import { copyFileSync, cpSync, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import {
   addFilm,
   caseFilmDir,
@@ -63,8 +63,12 @@ export interface LibraryService {
   forkCase(casesDir: string, id: string, name?: string): { workspace: WorkspaceRow; film: FilmRow }
   /** 导出包:片子目录(含它自己的 .state/)拷到 target/film,状态行写进 target/state.json */
   exportFilm(input: { workspace: string; film: string; target: string }): FilmState
-  /** 导入一个导出包:UUID 保持不变;与库里的行冲突时按「新建副本」处理,不覆盖 */
-  importFilm(input: { source: string }): ImportedFilm
+  /**
+   * 从目录导入一部片子。带 state.json 的导出包走完整导入(UUID 与库状态保持不变,冲突按副本处理);
+   * 没有 state.json 的普通片子目录(或者少了状态行的导出包)只导内容:按目录名或片名建工作区与片子,
+   * 重名顺延,不覆盖已有的东西。workspace 给定时放进那个工作区(不存在就建),name 给定时用作片子文件夹名
+   */
+  importFilm(input: { source: string; workspace?: string; name?: string }): ImportedFilm
 }
 
 /** 文件里记的创建时间;没有或读不到就按现在算 */
@@ -237,21 +241,89 @@ export function libraryService(root: string, driver: SqlDriver): LibraryService 
       return state
     },
 
-    importFilm: ({ source }) => {
+    importFilm: ({ source, workspace, name }) => {
       sync()
-      const state = JSON.parse(readFileSync(join(source, 'state.json'), 'utf8')) as FilmState
-      const imported = importFilmState(driver, state)
-      const dir = join(root, imported.workspace.slug, imported.film.slug)
+      const input = resolve(source)
+      if (!existsSync(input) || !statSync(input).isDirectory()) throw new Error(`要导入的目录不存在:${source}`)
+      // 导出包:state.json + film/。UUID 与库里的状态行(门禁、手改、对话、渲染记录)原样搬进来
+      if (existsSync(join(input, 'state.json'))) {
+        if (!existsSync(join(input, 'film'))) throw new Error(`导出包里缺 film/ 目录:${input}`)
+        const state = JSON.parse(readFileSync(join(input, 'state.json'), 'utf8')) as FilmState
+        const imported = importFilmState(driver, state)
+        const dir = join(root, imported.workspace.slug, imported.film.slug)
+        try {
+          mkdirSync(dirname(dir), { recursive: true })
+          cpSync(join(input, 'film'), dir, { recursive: true })
+        } catch (error) {
+          // 内容没落下来:刚写的行撤掉,不留一部指向空文件夹的片子
+          library.deleteFilm(imported.film.id)
+          rmSync(dir, { recursive: true, force: true })
+          throw error
+        }
+        return { ...imported, withState: true }
+      }
+      // 没有 state.json:普通片子文件夹,或者导出包少了状态行(film/ 子目录就是片子)
+      const filmDir = existsSync(join(input, 'film.html')) ? input : existsSync(join(input, 'film', 'film.html')) ? join(input, 'film') : null
+      if (!filmDir) throw new Error(`这个目录里没有片子(缺 film.html):${input}`)
+      const meta = readFilmMeta(filmDir)
+      // 导出包里的 film 是个通用文件夹名:片名退回上一级目录名
+      const folder = basename(filmDir) === 'film' && filmDir !== input ? basename(input) : basename(filmDir)
+      const label = meta.label?.trim() || folder
+      const explicitWorkspace = workspace?.trim()
+      const wantedWorkspace = explicitWorkspace || slug(label, 'imported')
+      if (!validName(wantedWorkspace)) throw new Error('工作区名只用小写字母、数字、连字符')
+      const explicitName = name?.trim()
+      if (explicitName && !validName(explicitName)) throw new Error('片子名只用小写字母、数字、连字符')
+
+      // 同名工作区已存在就并进去;新建时顺延规避已有文件夹与库里还留着的行
+      let workspaceRow: WorkspaceRow
+      let workspaceCreated = false
+      const reuse = listWorkspaces(root).find((entry) => entry.name === wantedWorkspace)
+      if (reuse) {
+        const row = library.findWorkspace(reuse.name)
+        if (!row) throw new Error(`库里没有这个工作区:${reuse.name}`)
+        workspaceRow = row
+      } else {
+        const workspaceSlug = explicitWorkspace ? wantedWorkspace : uniqueName(takenWorkspaceNames(), wantedWorkspace)
+        workspaceRow = service.createWorkspace({ name: workspaceSlug, info: { title: label } })
+        library.refreshWorkspace(workspaceRow.id, { title: label, description: null })
+        workspaceRow = library.findWorkspace(workspaceSlug) ?? workspaceRow
+        workspaceCreated = true
+      }
+
+      const parentDir = join(root, workspaceRow.slug)
+      const taken = new Set<string>([
+        ...(existsSync(parentDir) ? readdirSync(parentDir) : []),
+        ...library.listFilms(workspaceRow.id).map((row) => row.slug),
+      ])
+      // 新开的工作区按惯例放 main(没指定工作区时也按这部片子建一个工作区);
+      // 并进已有的工作区就按片名起;重名顺延成 -2、-3
+      const wantedFilm = explicitName || (workspaceCreated || !explicitWorkspace ? 'main' : slug(label, 'film'))
+      const filmSlug = uniqueName(taken, wantedFilm)
+      const target = join(parentDir, filmSlug)
+      const rollback = (): void => {
+        rmSync(target, { recursive: true, force: true })
+        if (!workspaceCreated) return
+        library.deleteWorkspace(workspaceRow.id)
+        rmSync(parentDir, { recursive: true, force: true })
+      }
       try {
-        mkdirSync(dirname(dir), { recursive: true })
-        cpSync(join(source, 'film'), dir, { recursive: true })
+        mkdirSync(parentDir, { recursive: true })
+        cpSync(filmDir, target, { recursive: true })
+        const film = library.createFilm({ workspaceId: workspaceRow.id, slug: filmSlug })
+        // 不带 .state/film.json 的片子补一份:片名留在这里,重开索引时标题不会丢
+        if (!meta.label?.trim()) writeFilmMeta(target, { ...meta, label, createdAt: meta.createdAt ?? new Date().toISOString() })
+        library.refreshFilm(film.id, { label, status: 'empty', seconds: null, thumb: null })
+        return {
+          workspace: library.findWorkspace(workspaceRow.slug) ?? workspaceRow,
+          film: library.findFilmById(film.id) ?? film,
+          copied: false,
+          withState: false,
+        }
       } catch (error) {
-        // 内容没落下来:刚写的行撤掉,不留一部指向空文件夹的片子
-        library.deleteFilm(imported.film.id)
-        rmSync(dir, { recursive: true, force: true })
+        rollback()
         throw error
       }
-      return imported
     },
   }
   return service

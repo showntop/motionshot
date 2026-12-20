@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=1920, height=1080">
+<link rel="stylesheet" href="../assets/fonts/fonts.css">
+<style>html, body { margin: 0; height: 100%; background: #07080a; overflow: hidden; }</style>
+</head>
+<body>
+<script src="common.js"></script>
+<script>
+// 决策在文件里：demos/plane/film.html 画成轨道——1 个画面片段、1 条配乐、7 个音效，游标走到哪，预览就是哪一刻。
+const { INK } = P
+const TX = 96, TY = 290, TW = 1728, TH = 400
+const X0 = 300, X1 = 1784
+const ROWS = [366, 458, 550]
+const ROW_H = 78
+const SPAN = 15
+// 停在撞击之后一点点：正好落在 sfx-hit（9.28s）之后
+const END = 9.35
+// demos/plane/film.html：三次折纸 page、起飞 whoosh、掠过 swish、撞击 impact、展开 page
+const SFX = [
+  { at: 1.05, dur: 0.45 }, { at: 2.0, dur: 0.45 }, { at: 2.95, dur: 0.45 },
+  { at: 3.62, dur: 0.7 }, { at: 6.1, dur: 0.35 }, { at: 9.28, dur: 0.6 }, { at: 10.55, dur: 0.45 },
+]
+const clip = P.video('../assets/clips/plane.mp4', 16)
+const xOf = (s) => X0 + (s / SPAN) * (X1 - X0)
+const mono = { mono: true, weight: 500, size: 23 }
+
+window.film = {
+  duration: 5,
+  ready: P.ready(),
+  frame(t) {
+    const ctx = P.begin()
+    P.glow(ctx, 960, 500, 1000, '216,255,58', 0.06)
+
+    const ft = END * P.ease.inOutCubic(P.prog(t, 0.6, 3.6))
+    P.place(clip.box, 96, 730, 540, 304)
+    P.seek(clip.v, ft)
+    P.panel(ctx, 96, 730, 540, 304, 16, { stroke: 'rgba(245,243,238,0.22)' })
+
+    const head = P.ease.outExpo(P.prog(t, 0, 0.3))
+    P.text(ctx, '决策在文件里', 96, 168 - (1 - head) * 20, { size: 120, alpha: head })
+    const sub = P.ease.outCubic(P.prog(t, 1.0, 0.35))
+    P.text(ctx, '剪辑单是一个文件：film.html', 96, 238, { size: 44, weight: 700, alpha: sub * 0.92 })
+
+    // 轨道面板
+    P.panel(ctx, TX, TY, TW, TH, 20, { fill: INK.panel, stroke: INK.line })
+    for (let s = 0; s <= SPAN; s++) {
+      const x = xOf(s)
+      ctx.fillStyle = INK.line
+      ctx.fillRect(x - 1, TY + 62, 2, 12)
+      P.text(ctx, s + 's', x, TY + 50, { mono: true, weight: 500, size: 22, color: INK.dim, align: 'center' })
+    }
+    const grow = P.ease.outExpo(P.prog(t, 0.2, 0.5))
+    ;['画面', '配乐', '音效'].forEach((name, i) => {
+      P.text(ctx, name, TX + 44, ROWS[i] + 52, { size: 34, weight: 700, color: INK.dim })
+    })
+    // 画面：整段
+    P.panel(ctx, X0, ROWS[0], (X1 - X0) * grow, ROW_H, 12, { fill: 'rgba(216,255,58,0.16)', stroke: INK.acid })
+    P.text(ctx, 'shots/main.html', X0 + 24, ROWS[0] + 50, { mono: true, weight: 700, size: 26, alpha: grow })
+    // 配乐：整段
+    P.panel(ctx, X0, ROWS[1], (X1 - X0) * grow, ROW_H, 12, { fill: 'rgba(245,243,238,0.08)', stroke: 'rgba(245,243,238,0.3)' })
+    P.text(ctx, 'music.wav', X0 + 24, ROWS[1] + 50, { mono: true, weight: 500, size: 26, alpha: grow * 0.9 })
+    // 音效：7 个
+    SFX.forEach((hit, i) => {
+      const u = P.ease.outBack(P.prog(t, 0.35 + i * 0.05, 0.22))
+      if (u <= 0) return
+      const on = ft >= hit.at
+      const w = Math.max(14, (hit.dur / SPAN) * (X1 - X0))
+      const h = ROW_H * 0.62 * u
+      P.panel(ctx, xOf(hit.at), ROWS[2] + (ROW_H - h) / 2, w, h, 6, {
+        fill: on ? INK.acid : 'rgba(245,243,238,0.14)',
+        stroke: on ? INK.acid : 'rgba(245,243,238,0.3)',
+      })
+    })
+
+    // 游标
+    const hx = xOf(ft)
+    ctx.fillStyle = INK.paper
+    ctx.fillRect(hx - 1.5, TY + 62, 3, TH - 86)
+    ctx.beginPath()
+    ctx.moveTo(hx - 12, TY + 58)
+    ctx.lineTo(hx + 12, TY + 58)
+    ctx.lineTo(hx, TY + 76)
+    ctx.closePath()
+    ctx.fill()
+
+    // 右边：文件里写的就是这些
+    const cap = P.ease.outCubic(P.prog(t, 0.9, 0.35))
+    P.text(ctx, 'film.html 里写的就是这些', 680, 806, { size: 46, weight: 900, alpha: cap })
+    const typed = P.typed('<iframe id="shot-main" src="shots/main.html#t=0,15" at="0"></iframe>', t, 1.1, 110)
+    P.text(ctx, typed, 680, 874, { ...mono, color: INK.paper, alpha: cap * 0.9 })
+    const typed2 = P.typed('<audio id="sfx-hit" src="assets/sfx-impact.wav" at="9.28" volume="0.62"></audio>', t, 1.7, 110)
+    P.text(ctx, typed2, 680, 924, { ...mono, color: INK.paper, alpha: cap * 0.9 })
+    const sum = P.ease.outCubic(P.prog(t, 2.4, 0.35))
+    P.text(ctx, '1 个画面片段 · 1 条配乐 · 7 个音效', 680, 1000, { size: 36, weight: 700, color: INK.acid, alpha: sum })
+
+    P.flash(ctx, t, 0, 0.1, 0.32)
+    P.flash(ctx, t, 4.2, 0.14, 0.4)
+  },
+}
+</script>
+</body>
+</html>

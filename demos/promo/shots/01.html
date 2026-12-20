@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=1920, height=1080">
+<link rel="stylesheet" href="../assets/fonts/fonts.css">
+<style>html, body { margin: 0; height: 100%; background: #07080a; overflow: hidden; }</style>
+</head>
+<body>
+<script src="common.js"></script>
+<script>
+// 钩子：四拍四句话，每拍一个最强的画面 + 一个数字或一个问句，答案留给下一镜。
+// 6 支片 → 0 张图 → 0 段视频 → 怎么画的？  第一拍提前 0.12 秒起手，第一帧就有字。
+const STEP = 0.5
+const BEATS = [
+  { file: 'wave.mp4', from: 10.4, at: -0.12, segs: [{ s: '6', size: 470, color: P.INK.acid }, { s: '支片', size: 220 }] },
+  { file: 'peony.mp4', from: 3.45, at: 0.5, segs: [{ s: '0', size: 470, color: P.INK.acid }, { s: '张图', size: 220 }] },
+  { file: 'plane.mp4', from: 5.2, at: 1.0, segs: [{ s: '0', size: 470, color: P.INK.acid }, { s: '段视频', size: 220 }] },
+  { file: 'rain.mp4', from: 8, at: 1.5, segs: [{ s: '怎么画的？', size: 240 }] },
+]
+const clips = BEATS.map((beat) => ({ ...beat, ...P.video('../assets/clips/' + beat.file) }))
+
+window.film = {
+  duration: 2,
+  ready: P.ready(),
+  frame(t) {
+    const ctx = P.begin()
+    const i = Math.min(BEATS.length - 1, Math.floor(t / STEP))
+    clips.forEach((clip, k) => {
+      const on = k === i
+      clip.box.style.display = on ? 'block' : 'none'
+      if (on) P.seek(clip.v, clip.from + Math.max(0, t - i * STEP))
+    })
+    P.scrim(ctx, 760, 1080, 0.7)
+
+    const beat = BEATS[i]
+    const u = P.ease.outExpo(P.prog(t, beat.at, 0.2))
+    const k = P.lerp(1.32, 1, u)
+    const max = Math.max(...beat.segs.map((seg) => seg.size))
+    ctx.save()
+    ctx.translate(960, 540)
+    ctx.scale(k, k)
+    P.row(ctx, beat.segs.map((seg) => ({ ...seg, weight: 900, blur: 40, alpha: Math.min(1, u * 2) })), 0, max * 0.36, 26)
+    ctx.restore()
+
+    P.text(ctx, 'demos/out/' + beat.file, 96, 1010, { mono: true, weight: 700, size: 30, color: P.INK.paper, alpha: 0.85 })
+    P.text(ctx, '0' + (i + 1) + ' / 04', 1824, 1010, { mono: true, weight: 700, size: 30, color: P.INK.acid, align: 'right' })
+    if (i > 0) P.flash(ctx, t, i * STEP, 0.08, 0.28)
+  },
+}
+</script>
+</body>
+</html>

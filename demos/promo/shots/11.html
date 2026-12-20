@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=1920, height=1080">
+<link rel="stylesheet" href="../assets/fonts/fonts.css">
+<style>html, body { margin: 0; height: 100%; background: #07080a; overflow: hidden; }</style>
+</head>
+<body>
+<script src="common.js"></script>
+<script>
+// 一个文件夹：一部片子就是一个目录，文件都在里面，读得懂、改得动、换个模型也能接着改。
+const { INK } = P
+const TREE = [
+  ['main/', ''],
+  ['├─ film.html', '剪辑单'],
+  ['├─ shots/', '每镜一页'],
+  ['├─ assets/', '配乐、音效、素材'],
+  ['├─ treatment.md', '策划'],
+  ['├─ poster.png', '海报'],
+  ['└─ demo.mp4', '成片'],
+]
+const PX = 96, PY = 300, PW = 860, PH = 640
+const VX = 1000, VY = 320, VW = 824, VH = 464
+const clip = P.video('../assets/clips/crane.mp4', 18)
+const name = { mono: true, weight: 500, size: 38 }
+
+window.film = {
+  duration: 4,
+  ready: P.ready(),
+  frame(t) {
+    const ctx = P.begin()
+    P.glow(ctx, 1412, 552, 900, '216,255,58', 0.06)
+
+    P.place(clip.box, VX, VY, VW, VH)
+    P.seek(clip.v, 21 + t)
+    P.panel(ctx, VX, VY, VW, VH, 18, { stroke: 'rgba(245,243,238,0.22)' })
+
+    const head = P.ease.outExpo(P.prog(t, 0, 0.3))
+    P.text(ctx, '一个文件夹', 96, 168 - (1 - head) * 20, { size: 120, alpha: head })
+    const sub = P.ease.outCubic(P.prog(t, 0.9, 0.35))
+    P.text(ctx, '可读 · 可手改 · 换一个模型接着改', 96, 238, { size: 44, weight: 700, alpha: sub * 0.92 })
+
+    P.panel(ctx, PX, PY, PW, PH, 20, { fill: INK.panel, stroke: INK.line })
+    TREE.forEach(([file, note], i) => {
+      const u = P.ease.outCubic(P.prog(t, 0.25 + i * 0.2, 0.26))
+      if (u <= 0) return
+      const y = PY + 98 + i * 74
+      const last = i === TREE.length - 1
+      P.text(ctx, file, PX + 48 + (1 - u) * 30, y, { ...name, color: last ? INK.acid : i === 0 ? INK.paper : '#d9d6cf', alpha: u })
+      if (note) P.text(ctx, note, PX + 500, y - 2, { size: 34, weight: 700, color: last ? INK.acid : INK.dim, alpha: u })
+    })
+
+    // 成片在播
+    const bar = P.ease.outCubic(P.prog(t, 1.4, 0.4))
+    ctx.fillStyle = INK.line
+    ctx.fillRect(VX, VY + VH + 30, VW, 4)
+    ctx.fillStyle = INK.acid
+    ctx.fillRect(VX, VY + VH + 30, VW * P.prog(t, 0, 4), 4)
+    P.text(ctx, 'demo.mp4', VX, VY + VH + 92, { mono: true, weight: 700, size: 30, color: INK.acid, alpha: bar })
+    P.text(ctx, '成片', VX + 190, VY + VH + 92, { size: 30, weight: 700, color: INK.dim, alpha: bar })
+
+    P.flash(ctx, t, 0, 0.1, 0.32)
+  },
+}
+</script>
+</body>
+</html>

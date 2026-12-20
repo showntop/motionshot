@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=1920, height=1080">
+<link rel="stylesheet" href="../assets/fonts/fonts.css">
+<style>html, body { margin: 0; height: 100%; background: #07080a; overflow: hidden; }</style>
+</head>
+<body>
+<script src="common.js"></script>
+<script>
+// 你改的，agent 不覆盖：手改进 overrides，标题当场换字；agent 重写页面，手改还在。
+const { INK } = P
+const WX = 96, WY = 300, WW = 1000, WH = 562
+const AX = 1150, AY = 310, AW = 674, AH = 230
+const BX = 1150, BY = 580, BW = 674, BH = 230
+const SWAP = 1.5
+const REWRITE = [2.6, 3.8]
+const clip = P.video('../assets/clips/koi.mp4', 18)
+const title = { size: 104, weight: 900 }
+const mono = { mono: true, weight: 500, size: 32 }
+
+window.film = {
+  duration: 5,
+  ready: P.ready(),
+  frame(t) {
+    const ctx = P.begin()
+    P.glow(ctx, 596, 580, 900, '216,255,58', 0.06)
+
+    P.place(clip.box, WX, WY, WW, WH)
+    P.seek(clip.v, 4 + t)
+    P.panel(ctx, WX, WY, WW, WH, 18, { stroke: 'rgba(245,243,238,0.22)' })
+
+    const head = P.ease.outExpo(P.prog(t, 0, 0.3))
+    P.text(ctx, '你改的，agent 不覆盖', 96, 168 - (1 - head) * 20, { size: 110, alpha: head })
+    const sub = P.ease.outCubic(P.prog(t, 1.0, 0.35))
+    P.text(ctx, '手改进 overrides，agent 重写页面也丢不掉', 96, 238, { size: 42, weight: 700, alpha: sub * 0.92 })
+
+    // 窗口里的标题：#title，1.5 秒时被手改换掉
+    ctx.save()
+    ctx.beginPath()
+    ctx.roundRect(WX, WY, WW, WH, 18)
+    ctx.clip()
+    P.scrim(ctx, WY + 200, WY + WH, 0.9)
+    ctx.restore()
+    const swapped = t >= SWAP
+    const pop = P.ease.outBack(P.prog(t, SWAP, 0.28))
+    const label = swapped ? '赤鲤' : '夜水'
+    const tw = P.width(ctx, label, title)
+    ctx.save()
+    ctx.translate(136 + tw / 2, 790)
+    ctx.scale(1 + (1 - pop) * 0.22, 1 + (1 - pop) * 0.22)
+    P.text(ctx, '#title', -tw / 2, -84, { mono: true, weight: 500, size: 24, color: INK.dim })
+    P.text(ctx, label, -tw / 2, 36, title)
+    ctx.restore()
+    if (swapped) {
+      const kept = 0.55 + 0.45 * Math.cos((t - REWRITE[1]) * 9) * (t >= REWRITE[1] ? 1 : 0)
+      ctx.fillStyle = 'rgba(216,255,58,' + Math.max(0.35, kept) + ')'
+      ctx.fillRect(136, 850, tw, 7)
+      const hit = 1 - P.prog(t, SWAP, 0.14)
+      if (hit > 0) {
+        ctx.fillStyle = 'rgba(255,255,255,' + hit * 0.55 + ')'
+        ctx.fillRect(110, 680, tw + 52, 190)
+      }
+    }
+
+    // 手改卡片
+    const a = P.ease.outExpo(P.prog(t, 1.0, 0.4))
+    if (a > 0) {
+      const x = AX + (1 - a) * 90
+      P.panel(ctx, x, AY, AW, AH, 18, { fill: INK.panel, stroke: INK.acid, lineWidth: 3 })
+      P.text(ctx, 'film.html · overrides', x + 36, AY + 54, { mono: true, weight: 500, size: 24, color: INK.dim, alpha: a })
+      let cx = x + 36
+      for (const [str, color] of [['"at"', INK.paper], [': ', INK.paper], ['"#title"', INK.acid], [',', INK.paper]]) {
+        P.text(ctx, str, cx, AY + 132, { ...mono, color, alpha: a })
+        cx += P.width(ctx, str, mono)
+      }
+      cx = x + 36
+      for (const [str, color] of [['  "text"', INK.paper], [': ', INK.paper], ['"赤鲤"', INK.acid], [' }]', INK.paper]]) {
+        P.text(ctx, str, cx, AY + 188, { ...mono, color, alpha: a })
+        cx += P.width(ctx, str, mono)
+      }
+    }
+
+    // agent 重写页面
+    const b = P.ease.outExpo(P.prog(t, 1.6, 0.4))
+    if (b > 0) {
+      const x = BX + (1 - b) * 90
+      P.panel(ctx, x, BY, BW, BH, 18, { fill: INK.panel, stroke: INK.line })
+      P.text(ctx, 'agent 重写 shots/main.html', x + 36, BY + 64, { size: 32, weight: 700, alpha: b })
+      const p = P.prog(t, REWRITE[0], REWRITE[1] - REWRITE[0])
+      P.panel(ctx, x + 36, BY + 104, BW - 72, 14, 7, { fill: INK.line })
+      if (p > 0) P.panel(ctx, x + 36, BY + 104, (BW - 72) * p, 14, 7, { fill: INK.acid })
+      if (p <= 0) P.text(ctx, '还没开始', x + 36, BY + 190, { size: 36, weight: 700, color: INK.dim, alpha: b })
+      else if (p < 1) P.text(ctx, '重写中… ' + Math.round(p * 100) + '%', x + 36, BY + 190, { size: 36, weight: 700, alpha: b })
+      else P.text(ctx, '重写完成 · 手改还在', x + 36, BY + 190, { size: 36, weight: 900, color: INK.acid, alpha: b })
+    }
+
+    P.flash(ctx, t, 0, 0.1, 0.32)
+  },
+}
+</script>
+</body>
+</html>

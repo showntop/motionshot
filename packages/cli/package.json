@@ -31,6 +31,7 @@
     "@motionshot/protocol": "workspace:*",
     "@motionshot/render": "workspace:*",
     "@motionshot/review": "workspace:*",
+    "@motionshot/store": "workspace:*",
     "@motionshot/studio": "workspace:*",
     "tsx": "^4.23.15"
   },
