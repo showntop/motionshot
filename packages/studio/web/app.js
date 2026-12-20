@@ -28,9 +28,10 @@ const S = {
   sstate: null,
   /** 风格库页面当前选中的条目 id */
   stylePick: null,
-  /** 风格库页「参考风格」当前看的来源(内置 / Lemo)与搜索词 */
-  styleRefTab: 'builtin',
+  /** 风格库页左侧当前看的来源(我的 / 内置 / Lemo)、搜索词与参考项选中 id;null 表示按有没有自己的条目决定 */
+  styleRefTab: null,
   styleRefQuery: '',
+  styleRefPick: null,
   /** 这一轮的第一条消息正在等草稿工作区建出来 */
   sending: false,
   /** agent 在这一轮里新开的片子:只留一句「开好了」,去不去由人点,不自动切走 */
@@ -351,6 +352,8 @@ async function openStyles() {
   S.lookOpinionOpen = false
   resetDocView()
   pausePlayback()
+  S.styleRefTab = null
+  S.styleRefQuery = ''
   if (S.markMode) setMarkMode(false)
   localStorage.setItem('motionshot.selection', JSON.stringify({ styles: true }))
   if (S.streaming) {
@@ -1236,188 +1239,234 @@ async function refreshStyleEntries() {
   }
 }
 
-function renderStyles() {
-  const box = $('stylePage')
-  const st = S.sstate
-  if (!st) return box.replaceChildren()
-  $('stageLoading').hidden = true
-  // 草稿排在前面,其余按最近改动排序:正在迭代的那套总在第一眼看到
-  const entries = [...(st.entries ?? [])].sort((a, b) => {
-    const ad = a.draft && !a.archived ? 0 : 1
-    const bd = b.draft && !b.archived ? 0 : 1
-    return ad !== bd ? ad - bd : (b.updatedAt ?? 0) - (a.updatedAt ?? 0)
-  })
-  const keep = S.stylePick && entries.some((entry) => entry.id === S.stylePick)
-  if (!keep) {
-    // 选有真实预览的那套作开场,别让空预览占满主角;只有草稿才退而选草稿
-    const first = entries.find((entry) => entry.draft && entry.previewUrl)
-      ?? entries.find((entry) => !entry.draft && !entry.archived && entry.previewUrl)
-      ?? entries.find((entry) => entry.previewUrl)
-      ?? entries.find((entry) => entry.draft)
-      ?? entries[0]
-    S.stylePick = first?.id ?? null
+/** 当前风格库页左侧选中的来源:我的条目 / 内置 / Lemo */
+function styleTabOf(st) {
+  const entries = st?.entries ?? []
+  const catalog = Array.isArray(st?.catalog) ? st.catalog : []
+  const keys = ['mine']
+  if (catalog.some((item) => item.source === 'builtin')) keys.push('builtin')
+  if (catalog.some((item) => item.source === 'lemo')) keys.push('lemo')
+  if (!keys.includes(S.styleRefTab)) {
+    // 有自己的条目就落在「我的」;还没有就先把现成参考摆出来,不摆一张空页
+    S.styleRefTab = entries.length ? 'mine' : keys.find((key) => key !== 'mine') ?? 'mine'
   }
-  const picked = entries.find((entry) => entry.id === S.stylePick) ?? null
-  // 重画时保留列表与页面的滚动位置:点选、刷新条目时不会跳回顶部
-  const pageScroll = box.scrollTop
-  const listScroll = box.querySelector('.stp-list')?.scrollTop ?? 0
-  const statusOf = (entry) => (entry.draft ? '草稿 · 未定稿' : `已定稿 · 第 ${entry.version} 版`)
-  const strip = (palette) => {
-    const colors = (palette ?? []).filter(Boolean).slice(0, 8)
-    return colors.length ? `<span class="stp-strip" aria-hidden="true">${colors.map((color) => `<i style="background:${esc(color)}"></i>`).join('')}</span>` : ''
-  }
-  const item = (entry) => `<button class="stp-item${entry.id === S.stylePick ? ' on' : ''}" data-style-pick="${esc(entry.id)}" title="${esc(entry.title)}" aria-current="${entry.id === S.stylePick ? 'true' : 'false'}">
-    <span class="stp-cover${entry.previewUrl ? '' : ' ph'}">${entry.previewUrl ? `<img src="${esc(entry.previewUrl)}" alt="" loading="lazy">` : ic('i-image')}</span>
-    ${strip(entry.palette)}
+  return S.styleRefTab
+}
+
+const styleOwnEntries = (st) => [...(st?.entries ?? [])].sort((a, b) => {
+  const ad = a.draft && !a.archived ? 0 : 1
+  const bd = b.draft && !b.archived ? 0 : 1
+  return ad !== bd ? ad - bd : (b.updatedAt ?? 0) - (a.updatedAt ?? 0)
+})
+
+function styleMatchQuery(query, fields) {
+  const needle = String(query ?? '').trim().toLowerCase()
+  if (!needle) return true
+  return fields.filter(Boolean).some((text) => String(text).toLowerCase().includes(needle))
+}
+
+/** 左侧列表里的一行:小缩略图 + 一句摘要,一屏能放下更多条目 */
+function styleOwnRowHtml(entry, pickId) {
+  const on = entry.id === pickId
+  return `<button class="stp-item${on ? ' on' : ''}" data-style-pick="${esc(entry.id)}" title="${esc(entry.title)}" aria-current="${on ? 'true' : 'false'}">
+    <span class="stp-thumb${entry.previewUrl ? '' : ' ph'}">${entry.previewUrl ? `<img src="${esc(entry.previewUrl)}" alt="" loading="lazy">` : ic('i-image')}</span>
     <span class="stp-item-body">
       <span class="stp-item-head"><b>${esc(entry.title)}</b><em class="${entry.draft ? 'draft' : entry.archived ? 'arch' : ''}">${entry.archived ? '已归档' : entry.draft ? '草稿' : `第 ${esc(entry.version)} 版`}</em></span>
       <small>${esc(entry.summary || '还没有一句话。')}</small>
     </span>
   </button>`
-  const hasPalette = (picked?.palette ?? []).length > 0
-  const fontsText = picked ? [picked.type?.display, picked.type?.body, picked.type?.mono].filter(Boolean).join(' / ') : ''
-  const hasFacts = Boolean(fontsText || picked?.motion)
-  const detail = picked
-    ? `<article class="stp-detail">
-        <div class="stp-preview${picked.previewUrl ? '' : ' empty'}">${picked.previewUrl
-          ? `<img src="${esc(picked.previewUrl)}" alt="${esc(picked.title)}的风格板" loading="lazy">`
-          : `<span class="stp-preview-empty"><span class="stp-board-ghost" aria-hidden="true"><i></i><i></i><i></i><i></i><b>Aa</b><span></span><em></em></span><b>还没有真实预览</b><small>让 agent 写一版风格板并渲染出来;定稿时也会自动渲一张。</small></span>`}
-          <span class="stp-state">${statusOf(picked)}</span>
-        </div>
-        <div class="stp-info">
-          <header class="stp-info-head">
-            <div class="stp-title"><h2>${esc(picked.title)}</h2></div>
-            <div class="stp-acts">
-              ${picked.draft ? '' : `<button class="btn btn-compact" data-style-tweak="${esc(picked.id)}" title="把一句开头填进对话,让 agent 在这一版的基础上改">${ic('i-wand')}改一版</button>`}
-              ${picked.draft ? `<button class="btn btn-dark btn-compact" data-style-finalize>${ic('i-check')}定稿</button>` : ''}
-            </div>
-          </header>
-          <p class="stp-sum">${esc(picked.summary || '还没有一句话。')}</p>
-          ${hasPalette ? `<div class="stp-palette">${picked.palette.map((color) => `<span class="stp-color"><i style="background:${esc(color)}"></i><code>${esc(color)}</code></span>`).join('')}</div>` : ''}
-          ${hasFacts ? `<dl class="stp-facts">
-            ${fontsText ? `<div><dt>字体</dt><dd>${esc(fontsText)}</dd></div>` : ''}
-            ${picked.motion ? `<div><dt>运动</dt><dd>${esc(picked.motion)}</dd></div>` : ''}
-          </dl>` : ''}
-          ${(picked.keywords ?? []).length ? `<div class="stp-tags"><span class="stp-tags-label">关键词</span>${picked.keywords.map((word) => `<span class="stp-tag">${esc(word)}</span>`).join('')}</div>` : ''}
-          <p class="stp-note">${picked.draft ? '满意就点「定稿」,或直接说「就这套」。定稿后别的片子能检索到这套风格;想改就直接在右边说。' : `已登记:别的片子能检索到 guide:style-${esc(picked.id)} 与 example:style-${esc(picked.id)};也可以只借它的色板或字体。`}</p>
-        </div>
-      </article>`
-    : ''
-  const draftCount = entries.filter((entry) => entry.draft && !entry.archived).length
-  const readyCount = entries.filter((entry) => !entry.draft && !entry.archived).length
-  const meta = entries.length
-    ? `<div class="stp-mastfoot"><div class="stp-meta"><span><i>已定稿</i>${readyCount} 套</span>${draftCount ? `<span><i>草稿</i>${draftCount} 套</span>` : ''}</div><span class="stp-meta-hint">定稿后,新片子的 agent 就能检索到这套风格</span></div>`
-    : ''
-  const blank = `<div class="stp-blank">
-      <span class="stp-blank-art" aria-hidden="true">${ic('i-palette', 'ic')}</span>
-      <span class="stp-kicker">从零做一套</span>
-      <h2>把你喜欢的调性,存成可以复用的风格</h2>
-      <p>说一句你想要的感觉:色调、字体、节奏。agent 会画一张真实渲染的风格板,按你的话一版版改;定稿后新片子就能检索、沿用,也可以只借其中一部分。</p>
-      <button class="btn btn-dark" data-style-start>${ic('i-plus')}从零做一套</button>
-      <div class="stp-sugs">
-        <span>不知道从哪开始?试一句:</span>
-        <button data-style-suggest="暗色科技发布:深色底、一束焦点光、极慢推近,适合产品发布和 AI 热点">暗色科技发布</button>
-        <button data-style-suggest="暖色纸感:米白底、宋体大字、手写标注一样的轻微倾斜,适合知识和故事">暖色纸感</button>
-        <button data-style-suggest="冷调数据流:深蓝黑、等宽数字、锐利切镜,适合数据拆解和硬核评测">冷调数据流</button>
-      </div>
-    </div>`
-  const catalog = Array.isArray(st.catalog) ? st.catalog : []
-  const catalogCounts = { builtin: 0, lemo: 0 }
-  for (const item of catalog) if (item.source in catalogCounts) catalogCounts[item.source] += 1
-  const catalogHtml = catalog.length
-    ? `<section class="stc" aria-label="参考风格">
-        <header class="stc-head">
-          <div class="stc-intro">
-            <span class="stp-kicker">现成参考</span>
-            <h2>内置与 Lemo 风格</h2>
-            <p>不用从空白开始:先翻现成风格,点一张看示意和说明;想借鉴就填一句给 agent,让它照着做一套能进风格库的自己的风格。</p>
-          </div>
-          <div class="stc-tabs" role="tablist" aria-label="参考风格来源">
-            ${catalogCounts.builtin ? `<button class="stc-tab" role="tab" data-style-ref-tab="builtin" aria-selected="false">内置 <small>${catalogCounts.builtin}</small></button>` : ''}
-            ${catalogCounts.lemo ? `<button class="stc-tab" role="tab" data-style-ref-tab="lemo" aria-selected="false">Lemo 风格包 <small>${catalogCounts.lemo}</small></button>` : ''}
-          </div>
-        </header>
-        <div class="stc-bar">
-          <label class="stc-search">${ic('i-search')}<input class="inp" id="styleRefQuery" data-style-ref-query type="search" placeholder="搜名称、分类、用途" value="${esc(S.styleRefQuery ?? '')}" autocomplete="off" spellcheck="false"></label>
-          <span class="stc-count" id="styleRefCount"></span>
-        </div>
-        <div class="stc-grid" id="styleRefGrid"></div>
-      </section>`
-    : ''
-  box.innerHTML = `<div class="stp">
-    <header class="stp-masthead">
-      <div class="stp-masthead-top">
-        <div class="stp-eyebrow"><span class="stp-kicker">跨工作区</span><span class="stp-dot-sep" aria-hidden="true"></span><span>自己的审美经验</span></div>
-        <div class="stp-head-acts">
-          ${entries.length ? `<button class="btn btn-dark btn-compact" data-style-start>${ic('i-plus')}从零做一套</button>` : ''}
-        </div>
-      </div>
-      <div class="stp-titleblock">
-        <h1>风格库</h1>
-        <p>把用过、看过、想试的美学做成一套套能复用的参考:新片子可以沿用,也可以只借一部分。</p>
-      </div>
-      ${meta}
-    </header>
-    ${entries.length
-      ? `<div class="stp-body">
-          <aside class="stp-side" aria-label="风格条目">
-            <div class="stp-list-head"><b>条目</b><small>${entries.length} 套</small></div>
-            <div class="stp-list">${entries.map(item).join('')}</div>
-          </aside>
-          <section class="stp-main">${detail}</section>
-        </div>`
-      : blank}
-    ${catalogHtml}
-  </div>`
-  paintStyleRefs()
-  box.scrollTop = pageScroll
-  const list = box.querySelector('.stp-list')
-  if (list) list.scrollTop = listScroll
 }
 
-/** 参考风格卡片:内置按色板画的示意,Lemo 包用成片里的一帧(取不到就退回画的示意) */
-function styleRefCardHtml(item) {
+function styleRefRowHtml(item, pickId) {
+  const on = item.id === pickId
   const isLemo = item.source === 'lemo'
   const palette = (item.palette ?? []).filter((color) => rgbOf(color))
-  const frame = styleFrameHtml({ name: item.title, summary: item.summary, palette, ...(isLemo ? { from: item.id } : {}) })
-  const strip = palette.length
-    ? `<span class="stc-strip" aria-hidden="true">${palette.slice(0, 8).map((color) => `<i style="background:${esc(color)}"></i>`).join('')}</span>`
-    : ''
-  return `<button class="stc-card" data-style-ref="${esc(item.id)}" title="${esc(item.title)}">
-    <span class="stc-cover">${frame}${item.category ? `<span class="stc-badge">${esc(item.category)}</span>` : ''}</span>
-    ${strip}
-    <span class="stc-card-body">
-      <span class="stc-card-title"><b>${esc(item.title)}</b>${item.subtitle ? `<em>${esc(item.subtitle)}</em>` : ''}</span>
-      <small>${esc(item.summary || '')}</small>
+  const art = isLemo
+    ? `<img src="/api/style-frame/${encodeURIComponent(item.id)}" alt="" loading="lazy" onerror="this.remove()">`
+    : styleFrameHtml({ name: item.title, summary: item.summary, palette })
+  return `<button class="stp-item stp-ref${on ? ' on' : ''}" data-style-ref-pick="${esc(item.id)}" title="${esc(item.title)}" aria-current="${on ? 'true' : 'false'}">
+    <span class="stp-thumb art"${palette[0] ? ` style="background:${esc(palette[0])}"` : ''}>${art}</span>
+    <span class="stp-item-body">
+      <span class="stp-item-head"><b>${esc(item.title)}</b><em>${esc(item.category || (isLemo ? 'Lemo' : '内置'))}</em></span>
+      <small>${esc(item.summary || item.subtitle || '')}</small>
     </span>
   </button>`
 }
 
-/** 只重画参考风格的来源标签、数量与卡片网格:搜索框不重建,输入时不丢焦点 */
-function paintStyleRefs() {
+function stylePaletteHtml(palette) {
+  const colors = (palette ?? []).filter((color) => rgbOf(color))
+  return colors.length
+    ? `<div class="stp-palette">${colors.map((color) => `<span class="stp-color"><i style="background:${esc(color)}"></i><code>${esc(color)}</code></span>`).join('')}</div>`
+    : ''
+}
+
+function styleOwnDetailHtml(entry) {
+  const status = entry.draft ? '草稿 · 未定稿' : `已定稿 · 第 ${entry.version} 版`
+  const fontsText = [entry.type?.display, entry.type?.body, entry.type?.mono].filter(Boolean).join(' / ')
+  return `<article class="stp-detail">
+    <div class="stp-preview${entry.previewUrl ? '' : ' empty'}">${entry.previewUrl
+      ? `<div class="stp-preview-fit"><img src="${esc(entry.previewUrl)}" alt="${esc(entry.title)}的风格板" loading="lazy"></div>`
+      : `<span class="stp-preview-empty"><span class="stp-board-ghost" aria-hidden="true"><i></i><i></i><i></i><i></i><b>Aa</b><span></span><em></em></span><b>还没有真实预览</b><small>让 agent 写一版风格板并渲染出来;定稿时也会自动渲一张。</small></span>`}
+      <span class="stp-state">${status}</span>
+    </div>
+    <div class="stp-info">
+      <header class="stp-info-head">
+        <div class="stp-title"><h2>${esc(entry.title)}</h2></div>
+        <div class="stp-acts">
+          ${entry.draft ? '' : `<button class="btn btn-compact" data-style-tweak="${esc(entry.id)}" title="把一句开头填进对话,让 agent 在这一版的基础上改">${ic('i-wand')}改一版</button>`}
+          ${entry.draft ? `<button class="btn btn-dark btn-compact" data-style-finalize>${ic('i-check')}定稿</button>` : ''}
+        </div>
+      </header>
+      <p class="stp-sum">${esc(entry.summary || '还没有一句话。')}</p>
+      ${stylePaletteHtml(entry.palette)}
+      ${(fontsText || entry.motion) ? `<dl class="stp-facts">
+        ${fontsText ? `<div><dt>字体</dt><dd>${esc(fontsText)}</dd></div>` : ''}
+        ${entry.motion ? `<div><dt>运动</dt><dd>${esc(entry.motion)}</dd></div>` : ''}
+      </dl>` : ''}
+      ${(entry.keywords ?? []).length ? `<div class="stp-tags"><span class="stp-tags-label">关键词</span>${entry.keywords.map((word) => `<span class="stp-tag">${esc(word)}</span>`).join('')}</div>` : ''}
+      <p class="stp-note">${entry.draft ? '满意就点「定稿」,或直接说「就这套」;定稿后别的片子能检索到这套风格。' : `已登记:guide:style-${esc(entry.id)} 与 example:style-${esc(entry.id)}。`}</p>
+    </div>
+  </article>`
+}
+
+function styleRefDetailHtml(item) {
+  const isLemo = item.source === 'lemo'
+  const palette = (item.palette ?? []).filter((color) => rgbOf(color))
+  const frame = styleFrameHtml({ name: item.title, summary: item.summary, palette, ...(isLemo ? { from: item.id } : {}) })
+  return `<article class="stp-detail">
+    <div class="stp-preview ref"><div class="stp-preview-fit">${frame}</div><span class="stp-state">${isLemo ? 'Lemo 风格包 · 只读' : '内置风格 · 只读'}${item.category ? ` · ${esc(item.category)}` : ''}</span></div>
+    <div class="stp-info">
+      <header class="stp-info-head">
+        <div class="stp-title"><h2>${esc(item.title)}</h2>${item.subtitle ? `<small>${esc(item.subtitle)}</small>` : ''}</div>
+        <div class="stp-acts"><button class="btn btn-dark btn-compact" data-style-ref-use="${esc(item.id)}">${ic('i-wand')}照着做一套</button></div>
+      </header>
+      <p class="stp-sum">${esc(item.summary || '')}</p>
+      ${stylePaletteHtml(palette)}
+      ${(item.tags ?? []).length ? `<div class="stp-tags"><span class="stp-tags-label">关键词</span>${item.tags.map((word) => `<span class="stp-tag">${esc(word)}</span>`).join('')}</div>` : ''}
+      <p class="stp-note"><code>${esc(item.id)}</code> · ${isLemo ? '本机 Lemo 风格包里的参考;点「照着做一套」后 agent 会读它的 STYLE.md 再出风格板。' : '内置参考;点「照着做一套」后 agent 会读它的指南再出风格板。'}</p>
+    </div>
+  </article>`
+}
+
+function styleBlankHtml() {
+  return `<div class="stp-blank">
+    <span class="stp-blank-art" aria-hidden="true">${ic('i-palette', 'ic')}</span>
+    <span class="stp-kicker">从零做一套</span>
+    <h2>把你喜欢的调性,存成可以复用的风格</h2>
+    <p>说一句你想要的感觉:色调、字体、节奏。agent 会画一张真实渲染的风格板,按你的话改;定稿后新片子就能沿用。</p>
+    <button class="btn btn-dark" data-style-start>${ic('i-plus')}从零做一套</button>
+    <div class="stp-sugs">
+      <span>不知道从哪开始?试一句:</span>
+      <button data-style-suggest="暗色科技发布:深色底、一束焦点光、极慢推近,适合产品发布和 AI 热点">暗色科技发布</button>
+      <button data-style-suggest="暖色纸感:米白底、宋体大字、手写标注一样的轻微倾斜,适合知识和故事">暖色纸感</button>
+      <button data-style-suggest="冷调数据流:深蓝黑、等宽数字、锐利切镜,适合数据拆解和硬核评测">冷调数据流</button>
+    </div>
+  </div>`
+}
+
+/** 只重画左列表与右详情:搜索框不重建,输入时不丢焦点;点选时保留列表滚动位置 */
+function paintStylePane(options = {}) {
   const box = $('stylePage')
-  const grid = box.querySelector('#styleRefGrid')
-  if (!grid) return
-  const catalog = Array.isArray(S.sstate?.catalog) ? S.sstate.catalog : []
-  const keys = ['builtin', 'lemo'].filter((key) => catalog.some((item) => item.source === key))
-  const tab = keys.includes(S.styleRefTab) ? S.styleRefTab : keys[0] ?? 'builtin'
-  S.styleRefTab = tab
-  for (const btn of box.querySelectorAll('[data-style-ref-tab]')) {
-    const on = btn.dataset.styleRefTab === tab
+  const st = S.sstate
+  if (!st) return
+  const tab = styleTabOf(st)
+  const query = String(S.styleRefQuery ?? '').trim()
+  const entries = styleOwnEntries(st).filter((entry) => styleMatchQuery(query, [entry.title, entry.summary, ...(entry.keywords ?? [])]))
+  const catalog = Array.isArray(st.catalog) ? st.catalog : []
+  const refs = catalog
+    .filter((item) => item.source === tab)
+    .filter((item) => styleMatchQuery(query, [item.title, item.subtitle, item.summary, item.category, ...(item.tags ?? [])]))
+  const list = box.querySelector('.stp-list')
+  const main = box.querySelector('.stp-main')
+  if (!list || !main) return
+  const keepScroll = options.scroll ? list.scrollTop : 0
+  for (const btn of box.querySelectorAll('[data-style-tab]')) {
+    const on = btn.dataset.styleTab === tab
     btn.classList.toggle('on', on)
     btn.setAttribute('aria-selected', on ? 'true' : 'false')
   }
-  const pool = catalog.filter((item) => item.source === tab)
-  const query = String(S.styleRefQuery ?? '').trim()
-  const needle = query.toLowerCase()
-  const hit = needle
-    ? pool.filter((item) => [item.title, item.subtitle, item.summary, item.category, ...(item.tags ?? [])].filter(Boolean).some((text) => String(text).toLowerCase().includes(needle)))
-    : pool
-  const count = box.querySelector('#styleRefCount')
-  if (count) count.textContent = needle ? `${hit.length} / ${pool.length} 套` : `${pool.length} 套`
-  grid.innerHTML = hit.length
-    ? hit.map(styleRefCardHtml).join('')
-    : `<div class="stc-empty">${needle ? `没找到「${esc(query)}」:换个词试试,或者点「从零做一套」直接跟 agent 说。` : '本机没有装 Lemo 风格包。'}</div>`
+  const input = box.querySelector('[data-style-ref-query]')
+  if (input) input.placeholder = tab === 'mine' ? '搜我的风格' : '搜名称、分类、用途'
+  if (tab === 'mine') {
+    if (!S.stylePick && !query) {
+      // 第一次落点选有真实预览的已定稿条目,别让空预览的草稿占满主角
+      const first = entries.find((entry) => !entry.draft && !entry.archived && entry.previewUrl)
+        ?? entries.find((entry) => !entry.draft && entry.previewUrl)
+        ?? entries.find((entry) => entry.previewUrl)
+        ?? entries.find((entry) => entry.draft)
+        ?? entries[0]
+      S.stylePick = first?.id ?? null
+    }
+    // 搜索把当前选中项滤掉时先用第一条顶上,不清掉原来的选择
+    const pickId = entries.some((entry) => entry.id === S.stylePick) ? S.stylePick : entries[0]?.id ?? null
+    const picked = entries.find((entry) => entry.id === pickId) ?? null
+    list.innerHTML = entries.length ? entries.map((entry) => styleOwnRowHtml(entry, pickId)).join('') : `<div class="stp-empty">${query ? `没找到「${esc(query)}」` : '还没有自己的风格'}</div>`
+    main.innerHTML = picked
+      ? styleOwnDetailHtml(picked)
+      : query && (st.entries ?? []).length
+        ? `<div class="stp-empty big">没找到「${esc(query)}」:换个词试试。</div>`
+        : styleBlankHtml()
+  } else {
+    const pickId = refs.some((item) => item.id === S.styleRefPick) ? S.styleRefPick : refs[0]?.id ?? null
+    if (!query) S.styleRefPick = pickId
+    const picked = refs.find((item) => item.id === pickId) ?? null
+    list.innerHTML = refs.length ? refs.map((item) => styleRefRowHtml(item, pickId)).join('') : `<div class="stp-empty">${query ? `没找到「${esc(query)}」` : '没有可参考的风格'}</div>`
+    main.innerHTML = picked
+      ? styleRefDetailHtml(picked)
+      : `<div class="stp-empty big">${query ? `没找到「${esc(query)}」:换个词试试,或者点「从零做一套」直接跟 agent 说。` : ''}</div>`
+  }
+  const count = box.querySelector('.stp-count')
+  if (count) {
+    const total = tab === 'mine' ? (st.entries ?? []).length : catalog.filter((item) => item.source === tab).length
+    count.textContent = query ? `${list.querySelectorAll('.stp-item').length} / ${total}` : ''
+  }
+  list.scrollTop = keepScroll
+}
+
+function renderStyles() {
+  const box = $('stylePage')
+  const st = S.sstate
+  if (!st) return box.replaceChildren()
+  $('stageLoading').hidden = true
+  const tab = styleTabOf(st)
+  const entriesAll = st.entries ?? []
+  const catalog = Array.isArray(st.catalog) ? st.catalog : []
+  const builtinCount = catalog.filter((item) => item.source === 'builtin').length
+  const lemoCount = catalog.filter((item) => item.source === 'lemo').length
+  const draftCount = entriesAll.filter((entry) => entry.draft && !entry.archived).length
+  const readyCount = entriesAll.filter((entry) => !entry.draft && !entry.archived).length
+  const meta = entriesAll.length
+    ? `<div class="stp-meta"><span><i>已定稿</i>${readyCount}</span>${draftCount ? `<span><i>草稿</i>${draftCount}</span>` : ''}</div>`
+    : ''
+  const tabs = [
+    { key: 'mine', label: '我的', count: entriesAll.length },
+    ...(builtinCount ? [{ key: 'builtin', label: '内置', count: builtinCount }] : []),
+    ...(lemoCount ? [{ key: 'lemo', label: 'Lemo', count: lemoCount }] : []),
+  ]
+  const pageScroll = box.scrollTop
+  box.innerHTML = `<div class="stp">
+    <header class="stp-masthead">
+      <div class="stp-titleblock">
+        <div class="stp-headline"><span class="stp-kicker">跨工作区</span><h1>风格库</h1>${meta}</div>
+        <p>把用过、看过、想试的美学做成能复用的参考:新片子可以沿用,也可以只借一部分。</p>
+      </div>
+      <div class="stp-head-acts">
+        <button class="btn btn-dark btn-compact" data-style-start>${ic('i-plus')}从零做一套</button>
+      </div>
+    </header>
+    <div class="stp-body">
+      <aside class="stp-side" aria-label="风格来源与条目">
+        <div class="stp-tabs" role="tablist" aria-label="风格来源">
+          ${tabs.map((item) => `<button class="stp-tab${item.key === tab ? ' on' : ''}" role="tab" data-style-tab="${item.key}" aria-selected="${item.key === tab ? 'true' : 'false'}">${esc(item.label)}<small>${item.count}</small></button>`).join('')}
+        </div>
+        <label class="stp-search">${ic('i-search')}<input class="inp" id="styleRefQuery" data-style-ref-query type="search" placeholder="${tab === 'mine' ? '搜我的风格' : '搜名称、分类、用途'}" value="${esc(S.styleRefQuery ?? '')}" autocomplete="off" spellcheck="false"><span class="stp-count"></span></label>
+        <div class="stp-list" role="listbox" aria-label="条目列表"></div>
+      </aside>
+      <section class="stp-main"></section>
+    </div>
+  </div>`
+  paintStylePane()
+  box.scrollTop = pageScroll
 }
 
 /** 把一句开头填进风格库对话输入框:窄屏先打开对话栏,并同步发送按钮状态 */
@@ -1429,36 +1478,6 @@ function fillStylePrompt(value) {
   box.setSelectionRange(box.value.length, box.value.length)
   // 程序改 value 不会触发 input 事件:同步一次,发送按钮才不会停在灰色
   syncDraft()
-}
-
-/** 参考风格详情:大图、说明、色板与关键词,以及「照着做一套」 */
-function openStyleRefDialog(id) {
-  const item = (S.sstate?.catalog ?? []).find((entry) => entry.id === id)
-  if (!item) return
-  const isLemo = item.source === 'lemo'
-  const palette = (item.palette ?? []).filter((color) => rgbOf(color))
-  const frame = styleFrameHtml({ name: item.title, summary: item.summary, palette, ...(isLemo ? { from: item.id } : {}) })
-  const body = document.createElement('div')
-  body.className = 'stc-dialog'
-  body.innerHTML = `
-    <div class="stc-dialog-frame">${frame}</div>
-    <div class="stc-dialog-meta">
-      <p class="stc-dialog-src"><span>${isLemo ? 'Lemo 风格包' : '内置风格'}</span>${item.category ? `<span>${esc(item.category)}</span>` : ''}${item.subtitle ? `<span>${esc(item.subtitle)}</span>` : ''}<code>${esc(item.id)}</code></p>
-      <p class="stc-dialog-sum">${esc(item.summary || '')}</p>
-      ${palette.length ? `<div class="stp-palette">${palette.map((color) => `<span class="stp-color"><i style="background:${esc(color)}"></i><code>${esc(color)}</code></span>`).join('')}</div>` : ''}
-      ${(item.tags ?? []).length ? `<div class="stp-tags"><span class="stp-tags-label">关键词</span>${item.tags.map((word) => `<span class="stp-tag">${esc(word)}</span>`).join('')}</div>` : ''}
-      <p class="stp-note">${isLemo
-        ? '这是本机 Lemo 风格包里的参考,只读。点「照着做一套」把一句开头填进对话,agent 会读它的 STYLE.md,再按你的话做一套能进风格库的风格。'
-        : '这是内置参考,只读。点「照着做一套」把一句开头填进对话,agent 会读它的指南,再按你的话做一套能进风格库的风格。'}</p>
-    </div>`
-  dialog(isLemo ? 'Lemo 风格参考' : '内置风格参考', body, [
-    ['取消', closeDialog],
-    ['照着做一套', () => {
-      closeDialog()
-      const label = isLemo ? 'Lemo 风格包' : '内置风格'
-      fillStylePrompt(`参考${label}里的「${item.title}」(${item.id}),照着它的调性做一套我自己的风格:先读它的原文,再出一版风格板。`)
-    }, true],
-  ], true)
 }
 
 /** 没有常驻滚动条时,用顶部一条细线表示读到哪了 */
@@ -5658,6 +5677,8 @@ let creatingWorkspace = null
 /** 草稿工作区第一次被聊到或被操作:这时才真正建它,返回名字 */
 async function ensureWorkspace() {
   if (S.workspace) return S.workspace
+  // 风格库是库级的,不属于任何工作区:任何从风格库页误触的动作都不能偷偷建一个未命名工作区
+  if (S.scope === 'styles') throw new Error('风格库不创建工作区')
   if (!creatingWorkspace) {
     creatingWorkspace = (async () => {
       // 不给标题:服务端顺延成 untitled、untitled-2,并把显示名写成"未命名工作区 N"
@@ -6335,9 +6356,10 @@ $('sbToggle').onclick = () => {
 }
 $('navStyles').onclick = () => void openStyles()
 $('navAssets').onclick = () => void openAssets()
-/** 素材面板属于工作区:草稿工作区点它也算"操作过",先真正建出来 */
+/** 素材面板属于工作区:草稿工作区点它也算"操作过",先真正建出来;风格库是库级的,不建工作区 */
 async function openAssets() {
   if (S.home) return toast('先选一个工作区')
+  if (S.scope === 'styles') return toast('素材按工作区存放:先在左侧打开一个工作区,再来管理素材')
   try {
     if (!S.workspace) await ensureWorkspace()
   } catch (error) {
@@ -7978,25 +8000,38 @@ document.addEventListener('input', (event) => {
   const query = event.target.closest?.('[data-style-ref-query]')
   if (!query) return
   S.styleRefQuery = query.value
-  paintStyleRefs()
+  paintStylePane()
 })
 document.addEventListener('click', (event) => {
-  // 风格库:选条目、从零开始、定稿
+  // 风格库:切换来源、选条目/参考、照着做、从零开始、定稿
+  const styleTab = event.target.closest('[data-style-tab]')
+  if (styleTab) {
+    S.styleRefTab = styleTab.dataset.styleTab
+    S.styleRefQuery = ''
+    const input = $('stylePage').querySelector('[data-style-ref-query]')
+    if (input) input.value = ''
+    paintStylePane()
+    $('stylePage').querySelector('.stp-list')?.scrollTo(0, 0)
+    return
+  }
   const stylePick = event.target.closest('[data-style-pick]')
   if (stylePick) {
     S.stylePick = stylePick.dataset.stylePick
-    renderStyles()
+    paintStylePane({ scroll: true })
     return
   }
-  const styleRefTab = event.target.closest('[data-style-ref-tab]')
-  if (styleRefTab) {
-    S.styleRefTab = styleRefTab.dataset.styleRefTab
-    paintStyleRefs()
+  const styleRefPick = event.target.closest('[data-style-ref-pick]')
+  if (styleRefPick) {
+    S.styleRefPick = styleRefPick.dataset.styleRefPick
+    paintStylePane({ scroll: true })
     return
   }
-  const styleRef = event.target.closest('[data-style-ref]')
-  if (styleRef) {
-    openStyleRefDialog(styleRef.dataset.styleRef)
+  const styleRefUse = event.target.closest('[data-style-ref-use]')
+  if (styleRefUse) {
+    const item = (S.sstate?.catalog ?? []).find((entry) => entry.id === styleRefUse.dataset.styleRefUse)
+    if (!item) return
+    const label = item.source === 'lemo' ? 'Lemo 风格包' : '内置风格'
+    fillStylePrompt(`参考${label}里的「${item.title}」(${item.id}),照着它的调性做一套我自己的风格:先读它的原文,再出一版风格板。`)
     return
   }
   if (event.target.closest('[data-style-start]')) {

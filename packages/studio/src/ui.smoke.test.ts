@@ -559,6 +559,9 @@ describe.skipIf(!enabled)('工作台 UI 冒烟', () => {
     await page.waitForSelector('#stylePage:not([hidden]) .stp-item', { timeout: 20_000 })
     await page.waitForSelector('#msgs .m-agent:has-text("就按这一版定稿")', { timeout: 10_000 })
     expect(await page.getAttribute('#navStyles', 'class')).toContain('on')
+    // 在风格库页聊天、定稿都不会在库里多出工作区
+    const libState = (await (await fetch(`${studio.url}/api/library`)).json()) as { workspaces: unknown[] }
+    expect(libState.workspaces).toEqual([])
     expect(pageErrors).toEqual([])
   }, 60_000)
   it('风格库空态:建议快捷项把一句感觉填进对话输入框,可直接开工', async () => {
@@ -577,9 +580,12 @@ describe.skipIf(!enabled)('工作台 UI 冒烟', () => {
     await page.goto(studio.url, { waitUntil: 'domcontentloaded' })
     await library
     await page.click('#navStyles')
+    await page.waitForSelector('#stylePage:not([hidden]) .stp-item', { timeout: 20_000 })
+    // 还没有自己的风格时先落在现成参考上,不让页面空着;切到「我的」才显示开工画布
+    expect(await page.locator('#stylePage [data-style-tab="mine"]').getAttribute('aria-selected')).toBe('false')
+    await page.click('#stylePage [data-style-tab="mine"]')
     await page.waitForSelector('#stylePage:not([hidden]) .stp-blank', { timeout: 20_000 })
-    // 空态不摆一条空的条目栏,直接给一张能开工的画布与三条可点的起点
-    expect(await page.locator('#stylePage .stp-list').count()).toBe(0)
+    expect(await page.locator('#stylePage .stp-list .stp-item').count()).toBe(0)
     expect(await page.locator('#stylePage .stp-sugs button').count()).toBe(3)
     // 说明文字不会把最后两个字挤成孤行:空态说明最多两行,每行至少放得下一半文字
     const blankLines = await page.locator('#stylePage .stp-blank p').evaluate((el) => {
@@ -597,6 +603,11 @@ describe.skipIf(!enabled)('工作台 UI 冒烟', () => {
     await page.click('#stylePage .stp-blank [data-style-start]')
     expect(await page.inputValue('#draft')).toBe('从零做一套风格:')
     expect(await page.locator('#send').isDisabled()).toBe(false)
+    // 风格库页是库级的:点「素材」不能偷偷建一个未命名工作区
+    await page.click('#navAssets')
+    await page.waitForTimeout(200)
+    const libState = (await (await fetch(`${studio.url}/api/library`)).json()) as { workspaces: unknown[] }
+    expect(libState.workspaces).toEqual([])
     expect(pageErrors).toEqual([])
   }, 60_000)
   it('风格库参考目录:内置 8 套与 Lemo 风格包可翻看、可筛选,点开能照着做一套', async () => {
@@ -621,41 +632,39 @@ describe.skipIf(!enabled)('工作台 UI 冒烟', () => {
     await page.goto(studio.url, { waitUntil: 'domcontentloaded' })
     await library
     await page.click('#navStyles')
-    await page.waitForSelector('#stylePage:not([hidden]) .stc-card', { timeout: 20_000 })
-    // 默认是内置 8 套,每张都有色板画的示意(不靠远程图片)
-    expect(await page.locator('#stylePage [data-style-ref-tab="builtin"]').count()).toBe(1)
-    expect(await page.locator('#styleRefGrid .stc-card').count()).toBe(8)
-    expect(await page.textContent('#styleRefGrid')).toContain('暗色科技发布')
-    expect(await page.locator('#styleRefGrid .stc-card .style-frame').count()).toBe(8)
-    // 点开一张:大图、说明、色板;「照着做一套」把带参考 id 的开头填进对话输入框
-    await page.click('#styleRefGrid [data-style-ref="guide:style-keynote"]')
-    await page.waitForSelector('#modal.on .stc-dialog')
-    expect(await page.textContent('#dialog .stc-dialog')).toContain('内置风格')
-    expect(await page.textContent('#dialog .stc-dialog')).toContain('暗色科技发布')
-    await page.click('#dialog .dlg-foot .btn-dark')
+    await page.waitForSelector('#stylePage:not([hidden]) .stp-item.stp-ref', { timeout: 20_000 })
+    // 默认是内置 8 套,左侧列表每行都有色板画的示意;右侧直接是选中项的完整详情
+    expect(await page.locator('#stylePage [data-style-tab="builtin"]').count()).toBe(1)
+    expect(await page.locator('#stylePage [data-style-tab="lemo"]').count()).toBe(1)
+    expect(await page.locator('#stylePage .stp-list .stp-item').count()).toBe(8)
+    expect(await page.textContent('#stylePage .stp-list')).toContain('暗色科技发布')
+    expect(await page.locator('#stylePage .stp-list .stp-item .style-frame').count()).toBe(8)
+    expect(await page.textContent('#stylePage .stp-detail')).toContain('内置风格 · 只读')
+    expect(await page.textContent('#stylePage .stp-detail')).toContain('暗色科技发布')
+    // 「照着做一套」把带参考 id 的开头填进对话输入框
+    await page.click('#stylePage [data-style-ref-use="guide:style-keynote"]')
     expect(await page.inputValue('#draft')).toContain('guide:style-keynote')
     expect(await page.locator('#send').isDisabled()).toBe(false)
     // Lemo 风格包:按真实画面展示,能按关键词筛选
-    await page.click('#stylePage [data-style-ref-tab="lemo"]')
-    await page.waitForSelector('#styleRefGrid .stc-card[data-style-ref="guide:lemo-style-neon-tubes"]')
-    expect(await page.locator('#styleRefGrid .stc-card').count()).toBe(1)
-    expect(await page.textContent('#styleRefGrid')).toContain('霓虹管')
-    expect(await page.textContent('#styleRefGrid')).toContain('都市夜景')
-    await expect.poll(() => page.locator('#styleRefGrid .stc-card img.sf-photo').evaluate((img) => {
+    await page.click('#stylePage [data-style-tab="lemo"]')
+    await page.waitForSelector('#stylePage .stp-item[data-style-ref-pick="guide:lemo-style-neon-tubes"]')
+    expect(await page.locator('#stylePage .stp-list .stp-item').count()).toBe(1)
+    expect(await page.textContent('#stylePage .stp-list')).toContain('霓虹管')
+    expect(await page.textContent('#stylePage .stp-detail')).toContain('Lemo 风格包 · 只读 · 都市夜景')
+    expect(await page.textContent('#stylePage .stp-detail')).toContain('霓虹下的城市切片。')
+    await expect.poll(() => page.locator('#stylePage .stp-detail img.sf-photo').evaluate((img) => {
       const el = img as unknown as { complete: boolean; naturalWidth: number }
       return el.complete && el.naturalWidth > 0
     })).toBe(true)
     await page.fill('#styleRefQuery', '夜景')
-    expect(await page.locator('#styleRefGrid .stc-card').count()).toBe(1)
-    expect(await page.textContent('#styleRefCount')).toContain('1 / 1')
+    expect(await page.locator('#stylePage .stp-list .stp-item').count()).toBe(1)
+    expect(await page.textContent('#stylePage .stp-count')).toContain('1 / 1')
     await page.fill('#styleRefQuery', '不存在的风格')
-    expect(await page.locator('#styleRefGrid .stc-card').count()).toBe(0)
-    expect(await page.textContent('#styleRefGrid')).toContain('没找到')
+    expect(await page.locator('#stylePage .stp-list .stp-item').count()).toBe(0)
+    expect(await page.textContent('#stylePage .stp-main')).toContain('没找到')
     await page.fill('#styleRefQuery', '')
-    await page.click('#styleRefGrid [data-style-ref="guide:lemo-style-neon-tubes"]')
-    await page.waitForSelector('#modal.on .stc-dialog')
-    expect(await page.textContent('#dialog .stc-dialog')).toContain('Lemo 风格包')
-    await page.click('#dialog .dlg-foot .btn-dark')
+    await page.click('#stylePage .stp-item[data-style-ref-pick="guide:lemo-style-neon-tubes"]')
+    await page.click('#stylePage [data-style-ref-use="guide:lemo-style-neon-tubes"]')
     expect(await page.inputValue('#draft')).toContain('guide:lemo-style-neon-tubes')
     expect(pageErrors).toEqual([])
   }, 60_000)
