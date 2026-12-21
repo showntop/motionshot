@@ -1,398 +1,397 @@
 # Motionshot
 
-开源的 motion 视频 agent。一句话简报做成一支动态视频:每镜是用代码画的网页,剪辑单落成文件,再渲染出成片。文件夹可读、可手改、可换一个模型接着改。
+English | [简体中文](./README.zh-CN.md)
 
 Open-source AI agent for motion video and motion graphics. One sentence becomes a film: each shot is code, the edit is a file, and human edits are never overwritten.
 
-三条硬约束:
+> The studio UI and CLI help are currently in Chinese. The agent replies in the language you use. Button names below are shown in Chinese so you can find them in the UI.
 
-- **画面是代码。** agent 写 `frame(t)` 页面;同一时刻永远同一画面。素材、图片、视频是可选工具,不是出片前提。
-- **决策在文件里。** 剪辑单是 `film.html`,策划是 `treatment.md`,镜头是 `shots/<id>.html`;运行时保持薄。
-- **人改的不会被 agent 覆盖。** 手改进 `overrides`;门禁只能由人批准;agent 的自审最多两轮,永不无限卡住。
+Three hard constraints:
 
-## 架构
+- **The picture is code.** The agent writes `frame(t)` pages; the same timestamp always yields the same frame. Stock footage, images, and video are optional tools, not a prerequisite for a finished film.
+- **Decisions live in files.** The edit is `film.html`, the treatment is `treatment.md`, and each shot is `shots/<id>.html`. The runtime stays thin.
+- **Human edits are never overwritten by the agent.** Manual changes go into `overrides`; gates can only be approved by a person; the agent reviews itself at most twice and never loops forever.
+
+## Architecture
 
 ```
-capabilities(可选 TTS / 素材 / 图片)
+capabilities (optional TTS / stock / images)
         │
-guides ─┼─→ agent(工具循环)──→ studio(对话 + 预览)
+guides ─┼─→ agent (tool loop) ──→ studio (chat + preview)
         │        │
 protocol ────────┤
    │             ▼
-   └──→ render(OpenFilm)──→ review(体检)
+   └──→ render (OpenFilm) ──→ review (health check)
 ```
 
-| 包 | 职责 |
+| Package | Role |
 | --- | --- |
-| `packages/protocol` | 读写 `film.html`(OpenFilm 协议)与镜头页面;静态校验片子约定;工作区与片子的两级库 |
-| `packages/render` | 以命令行为边界封装 OpenFilm 渲染器:整片、静帧、确定性检查、逐镜重渲;程序化配乐与音效;`pnpm render` |
-| `packages/review` | 成片体检:黑帧、静止、响度,以及给 agent 看的联系表、取帧做海报;出片时的响度归一 |
-| `packages/guides` | 参考注册表:内置方法与风格指南、片子自带指南、我们自己的案例、用户自行安装的外部风格包(Lemo,只在本机存在时提供);知识是文档、范例是可读工程,都没有强制力 |
-| `packages/capabilities` | 旁白 TTS、语音回查、素材检索、图片生成;无密钥 = 明确不可用,不阻塞出片 |
-| `packages/agent` | 45 个原子工具 + OpenAI 兼容工具循环 + 片子工作区(每轮的变更集与撤销、门禁、素材索引与渲染记录、决策日志);没有批准与撤销工具 |
-| `packages/studio` | 工作台:工作区 → 片子两级、成片播放与实时预览、时间线与定点返修、撤销、对话与确认卡、中途叫停与断线重连、设置界面配密钥(Node HTTP,零构建) |
-| `packages/cli` | `motionshot` 命令(npx 用的就是它):`studio` / `agent` / `render` / `doctor` |
+| `packages/protocol` | Read and write `film.html` (the OpenFilm protocol) and shot pages; statically check film conventions; two-level library of workspaces and films |
+| `packages/render` | Wrap the OpenFilm renderer behind a CLI: full film, stills, determinism checks, per-shot re-render; procedural music and sound effects; `pnpm render` |
+| `packages/review` | Film health check: black frames, freezes, loudness, plus contact sheets for the agent and frame grabs for posters; loudness normalization on delivery |
+| `packages/guides` | Reference registry: built-in method and style guides, film-local guides, our own cases, and a user-installed external style pack (Lemo, only when present on the machine). Knowledge is documentation and examples are readable projects; neither is binding |
+| `packages/capabilities` | Narration TTS, speech check-back, stock search, image generation. No key means the tool reports itself unavailable; it does not block delivery |
+| `packages/agent` | 45 atomic tools + an OpenAI-compatible tool loop + the film workspace (per-turn change set and undo, gates, asset index and render log, decision log). There are no approve or undo tools |
+| `packages/studio` | Workbench: workspace → film, playback and live preview, timeline and targeted revision, undo, chat and confirmation cards, mid-run stop, reconnect, and a settings UI for keys (Node HTTP, zero build) |
+| `packages/cli` | The `motionshot` command (what `npx` runs): `studio` / `agent` / `render` / `doctor` |
 
-渲染边界是 [OpenFilm](https://www.npmjs.com/package/openfilm)(MIT)的命令行,锁定 `0.5.5`:它的 JS 接口在 0.4 → 0.5 之间整体重组过,只有命令行与文件格式是稳定面。
+The render boundary is the [OpenFilm](https://www.npmjs.com/package/openfilm) CLI (MIT), pinned at `0.5.5`. Its JS API was reorganized wholesale between 0.4 and 0.5; only the CLI and the file format are a stable surface.
 
-## 快速开始
+## Quick start
 
-直接用(不用克隆仓库;要 Node 22.18+ 和 ffmpeg):
+Use it directly (no clone; needs Node 22.18+ and ffmpeg):
 
 ```bash
-npx motionshot doctor     # 先体检:Node、ffmpeg、模型配没配,附渲染器自己的检查
-npx motionshot studio     # 对话工作台,http://127.0.0.1:8787,库建在当前目录的 .motionshot/
+npx motionshot doctor     # check Node, ffmpeg, and whether a model is configured, plus the renderer's own checks
+npx motionshot studio     # chat workbench at http://127.0.0.1:8787; the library is created in .motionshot/ under the current directory
 ```
 
-打开工作台后点左下角「设置」填模型接口、密钥与模型名(任意 OpenAI 兼容接口),保存后立刻生效,
-不用重启、不用手改文件:配置写在当前目录的 `.env`。命令行做片用 `npx motionshot agent --brief "…"`,
-重建成片用 `npx motionshot render --dir <片子文件夹>`,从目录导入已有片子用 `npx motionshot import --source <目录>`
-(导出包带 `state.json` 整份导入,普通片子文件夹没有也行,只搬内容;工作台左侧栏的导入按钮做的是同一件事)。
+After the workbench opens, click 「设置」 (Settings) at the bottom left and fill in the model endpoint, key, and model name (any OpenAI-compatible API). Saving takes effect immediately: no restart, no hand-editing files. Config is written to `.env` in the current directory. To make a film from the CLI, use `npx motionshot agent --brief "…"`. To rebuild a finished film, use `npx motionshot render --dir <film folder>`. To import an existing film from a directory, use `npx motionshot import --source <directory>` (an export package with `state.json` is imported whole; a plain film folder without it is fine and only content is copied). The import button in the studio sidebar does the same thing.
 
-> `motionshot` 与 `@motionshot/*` 目前**还没有发布到 npm**,上面的命令要等发布后才可用。
-> 包已经按可发布整理好(`pnpm -r pack` 可以先看每个包会带上什么),发布步骤见[发布](#发布)。
+> `motionshot` and `@motionshot/*` are **not yet published to npm**, so the commands above will work only after publish.
+> The packages are already laid out for publish (`pnpm -r pack` shows what each package would include). See [Publish](#publish).
 
-从源码(开发):
+From source (development):
 
 ```bash
 pnpm install
-pnpm motionshot doctor   # 与 npx motionshot doctor 是同一个命令
-pnpm example      # 渲染 examples/hello → out/hello.mp4(7.5s,1280×720,含交叉淡化)
-pnpm test         # 离线测试,不启动浏览器
-pnpm test:ui      # 浏览器冒烟:首页开片 → 发一句 → 刷新 → 撤销(默认跳过,需要 Chrome/Chromium)
-pnpm typecheck    # TypeScript 严格类型检查
+pnpm motionshot doctor   # the same command as npx motionshot doctor
+pnpm example      # render examples/hello → out/hello.mp4 (7.5s, 1280×720, with a crossfade)
+pnpm test         # offline tests; does not start a browser
+pnpm test:ui      # browser smoke: open a film from home → send one line → refresh → undo (skipped by default; needs Chrome/Chromium)
+pnpm typecheck    # strict TypeScript check
 ```
 
-真实出图用例(本机 Chromium + ffmpeg)默认跳过:
+Real render cases (local Chromium + ffmpeg) are skipped by default:
 
 ```bash
 MOTIONSHOT_NET=1 pnpm test
 ```
 
-CI 在每次提交与 PR 上跑类型检查和离线测试;真实出图的冒烟在合并到 `main`、每晚定时和手动触发时跑(`.github/workflows/ci.yml`),不挡提交。
-`pnpm test:ui` 是浏览器冒烟,不在默认测试里跑;找不到 Chrome/Chromium 时只跳过,可以用 `MOTIONSHOT_CHROME=<绝对路径>` 指定浏览器。
+CI runs typecheck and offline tests on every commit and PR. The real-render smoke runs on merge to `main`, on a nightly schedule, and on manual trigger (`.github/workflows/ci.yml`); it does not block commits.
+`pnpm test:ui` is a browser smoke and is not part of the default test run. If Chrome/Chromium is missing it only skips; set `MOTIONSHOT_CHROME=<absolute path>` to point at a browser.
 
-## 用一句话做一部片
+## Make a film from one sentence
 
 ```bash
-cp .env.example .env   # 填 MOTIONSHOT_LLM_BASE_URL / KEY / MODEL:任意 OpenAI 兼容接口
-pnpm agent --brief "做一个 10 秒横屏短片,向开发者介绍 Motionshot" --workspace intro --film main
-pnpm agent --brief "同一个片子,换成竖版" --workspace intro --film vertical --variant-of main   # 变体
-pnpm agent --shots --workspace intro --film main --workers 3   # 并行写镜头:把选定的分镜分给几个写手同时写
+cp .env.example .env   # fill MOTIONSHOT_LLM_BASE_URL / KEY / MODEL: any OpenAI-compatible API
+pnpm agent --brief "Make a 10-second landscape short that introduces Motionshot to developers" --workspace intro --film main
+pnpm agent --brief "Same film, switch to portrait" --workspace intro --film vertical --variant-of main   # variant
+pnpm agent --shots --workspace intro --film main --workers 3   # write shots in parallel: split the chosen storyboard across several writers
 ```
 
-片子放在库根(`.motionshot/`,缺省在当前目录下;`--root <目录>` 可指别处)下的 `<工作区>/<片子>/` 里:一个工作区是一份简报、一种风格、一批共享素材,下面可以有多部片子;
-工作区或片子不存在就建,新片子自动带上一份工作区层的共享素材(硬链接,不占空间)。
-门禁、手改与决策审计在库里(`.motionshot/db/library.db`),所以片子必须在库中:没有库的散文件夹做不了片。
+Films live under `<workspace>/<film>/` in the library root (`.motionshot/` under the current directory by default; `--root <directory>` can point elsewhere). A workspace is one brief, one style, and a shared asset set, and can hold several films.
+If the workspace or film does not exist, it is created. A new film automatically gets a copy of the workspace-level shared assets (hard links, no extra space).
+Gates, manual edits, and the decision audit live in the library (`.motionshot/db/library.db`), so a film must be in the library: a loose folder with no library cannot be used to make a film.
 
-agent 会先读指南、只问你一轮、推荐风格让你选,然后往下走。之后命令行进入交互:
-每输入一句返修意见就是新一轮,`exit` 退出。
+The agent reads the guides first, asks you one round of questions, recommends styles for you to pick, then continues. After that the CLI becomes interactive:
+each revision note you type is a new turn; `exit` quits.
 
-`--shots` 用片子里选定的分镜结构(或 `--shots-file <清单.json>`)把镜头按顺序分给几个写手同时写(缺省 3 个,`MOTIONSHOT_SHOT_WORKERS` 可改,封顶 8)。
-写手只写自己分到的镜头页,越界写入会被拒;剪辑单、旁白、配乐与渲染仍由主对话在收工之后做。撤销时这一批写手一起撤。
+`--shots` uses the storyboard chosen in the film (or `--shots-file <list.json>`) and assigns shots in order to several writers (3 by default; `MOTIONSHOT_SHOT_WORKERS` can change this, capped at 8).
+A writer only writes the shot pages it was given; out-of-bounds writes are rejected. The edit, narration, music, and render are still done by the main conversation after the writers finish. Undo rolls back that whole batch of writers together.
 
-### 流程与门禁
+### Flow and gates
 
-| 步 | agent 做什么 | 产物 | 门禁 |
+| Step | What the agent does | Output | Gate |
 | --- | --- | --- | --- |
-| 1 | 问一轮:事实、时长画幅、自带素材、给谁看 | — | 等你回答 |
-| 2 | 推荐两三种风格 | — | 你来选 |
-| 3 | 写策划:三个候选结构,选一个 | `treatment.md` | 可选确认 |
-| 4 | 用真实代码出关键镜头静帧,自己看 | 静帧 | — |
-| 5 | 逐镜写页面、合成旁白(按真实时长定镜头时长)、配乐音效 | `shots/`、`assets/` | — |
-| 6 | 排剪辑单 | `film.html` | — |
-| 7 | 渲染并体检(黑帧、静止、响度、联系表) | 成片 | **look 必须由你批准**;成片超过 30 秒的还要先批准一段样片 |
-| 8 | 交付:成片、海报、字幕、策划、致谢、构建脚本 | 全部 | 自审最多两轮 |
+| 1 | Asks one round: facts, duration and aspect, assets you already have, who it is for | — | Waits for your answer |
+| 2 | Recommends two or three styles | — | You choose |
+| 3 | Writes the treatment: three candidate structures, pick one | `treatment.md` | Optional confirmation |
+| 4 | Renders key-shot stills from real code and looks at them | Stills | — |
+| 5 | Writes each shot page, synthesizes narration (shot length follows real duration), music and sound effects | `shots/`, `assets/` | — |
+| 6 | Lays out the edit | `film.html` | — |
+| 7 | Renders and health-checks (black frames, freezes, loudness, contact sheet) | Finished film | **look must be approved by you**; films longer than 30 seconds also need a sample approved first |
+| 8 | Delivers: film, poster, subtitles, treatment, credits, build script | Everything | Self-review at most twice |
 
-门禁在工具层强制:`look` 没批准时 `render_film` 只肯渲一小段;agent 只能"申请"批准,没有"批准"用的工具。
+Gates are enforced at the tool layer: if `look` is not approved, `render_film` will only render a short segment. The agent can only *request* approval; it has no tool that grants approval.
 
-### 交付物
+### Deliverables
 
 ```
-.motionshot/                  整个库:库根 = 你给的目录(缺省当前目录)之下的 .motionshot/
-├── db/library.db            库:工作区与片子的列表、门禁与用户决定、人工手改、决策日志、审查轮次、素材索引与渲染记录
-├── intro/                   工作区:简报、风格、共享素材
+.motionshot/                  the whole library: library root = .motionshot/ under the directory you give (current directory by default)
+├── db/library.db            library: workspace and film lists, gates and user decisions, manual edits, decision log, review rounds, asset index and render log
+├── intro/                   workspace: brief, style, shared assets
 │   ├── .state/workspace.json
-│   ├── assets/              工作区层的共享素材,每部片子带一份(硬链接)
-│   ├── main/                一部片子 = 一个完整的 OpenFilm 项目
-│   │   └── …(下面这些)
-│   └── vertical/            另一部片子;变体会把来源片子的剪辑单、页面、素材原样带过来
-
+│   ├── assets/              workspace-level shared assets; each film gets a copy (hard links)
+│   ├── main/                one film = one complete OpenFilm project
+│   │   └── … (the files below)
+│   └── vertical/            another film; a variant copies the source film's edit, pages, and assets as-is
+│
  .motionshot/intro/main/
-├── film.html          剪辑单:轨道、片段、声音、手改的 overrides
-├── shots/<id>.html    每镜一页,暴露 window.film = { duration, ready, frame(t) }
-├── timeline.js         共享时间线,页面和配乐读同一份
-├── treatment.md        策划
-├── credits.md          第三方素材与许可
-├── build.sh            一键重建(照抄 pnpm render --dir <片子>)
-├── poster.png          海报
-├── demo.mp4            成片
-├── assets/             旁白(及逐词字幕 .vtt)、配乐、音效、图片
-└── .state/             状态:可读的 JSON 与中间产物
-    ├── credits.json        第三方素材登记
-    ├── parts.json          长片的制作段落与各自的进度
-    ├── objects/            变更集引用的改前内容,按 sha256 命名(撤销一轮时按它放回去)
-    ├── conversation/        对话分片:一轮一个 <轮次>.jsonl,一行一条事件(完整原文 + 给人看的那一半);模型侧对话与断点的事实源
-    │   └── prompts/         系统提示按内容寻址存一份,事件里只留 hash
-    ├── stills/             关键帧与联系表
-    ├── samples/            样片(只渲一段 range 的那一版)
-    ├── reference/          参考图与参考视频
+├── film.html          edit: tracks, clips, sound, manual overrides
+├── shots/<id>.html    one page per shot, exposing window.film = { duration, ready, frame(t) }
+├── timeline.js         shared timeline; pages and music read the same copy
+├── treatment.md        treatment
+├── credits.md          third-party assets and licenses
+├── build.sh            one-shot rebuild (same as pnpm render --dir <film>)
+├── poster.png          poster
+├── demo.mp4            finished film
+├── assets/             narration (and word-level .vtt), music, sound effects, images
+└── .state/             state: readable JSON and intermediate artifacts
+    ├── credits.json        third-party asset registry
+    ├── parts.json          production parts of a long film and each part's progress
+    ├── objects/            pre-change content referenced by the change set, named by sha256 (undo restores from here)
+    ├── conversation/        conversation shards: one <turn>.jsonl per turn, one event per line (full original + the human-facing half); source of truth for the model-side conversation and breakpoints
+    │   └── prompts/         system prompts stored once by content address; events keep only the hash
+    ├── stills/             keyframes and contact sheets
+    ├── samples/            samples (a version that rendered only a range)
+    ├── reference/          reference images and videos
     └── cache/
-        ├── render/         分段缓存:每个镜头段一段视频,内容没变就直接复用
-        └── staged/         外部写手(渲染器、海报)先落在这里,再按内容记账搬进片子
+        ├── render/         segment cache: one video per shot segment; reused when content is unchanged
+        └── staged/         external writers (renderer, poster) land here first, then are moved into the film after content is booked
 ```
 
-库根与状态都在点目录里:Finder / 资源管理器默认不显示,`rg` 与 IDE 的全局搜索也会跳过——要搜状态文件请加 `--hidden`。
-门禁与用户决定(哪个阶段被批准、选了哪一版风格/结构)、人工手改、决策日志、审查轮次、素材索引(调用键 → 片子里的文件,联系表按镜头 id 记)
-与渲染记录(上一次成功渲染的整片键与输出、上一次整片渲染失败的原因)不在片子的文件里,在库文件 `db/library.db` 中:
-它们只能由人写(工作台的 API、命令行的答复),agent 只读得到。
+The library root and state live in dot-directories: Finder / File Explorer hide them by default, and `rg` plus IDE global search skip them. To search state files, add `--hidden`.
+Gates and user decisions (which stage was approved, which style/structure was chosen), manual edits, the decision log, review rounds, the asset index (call key → file in the film; contact sheets are keyed by shot id),
+and the render log (the last successful full-film key and output, and the last full-film render failure) are not in the film's files. They live in `db/library.db`:
+only a person can write them (the studio API, or a CLI reply). The agent can only read them.
 
-保留策略让一部片子长期做下去也不无限增长,每轮收尾与撤销之后顺手做一次:
+Retention keeps a long-running film from growing without bound. It runs after each turn finishes and after undo:
 
-- **对话分片**:最近 20 轮的完整过程留着(`MOTIONSHOT_CONVERSATION_KEEP_ROUNDS` 可改);更早的轮次压成首末两行——用户问了什么、agent 最后答了什么还在,
-  工具调用与模型请求这些过程细节随分片走。库里的 `conversation` 行(状态与用量)永久保留。
-- **改前内容**:`.state/objects/` 只留变更集还在引用的那些(还可能撤销的轮次用得上);没人引用的删掉。
-- **分段缓存**:`.state/cache/render/` 里 `mtime` 早于 14 天的分段删掉(`MOTIONSHOT_SEGMENT_KEEP_DAYS` 可改,0 就是渲完即清空);淘汰不看当前剪辑单,换版本留下的旧分段照样能用。
-- **执行 span**:`.state/` 下 `mtime` 早于 14 天的 `spans.jsonl` 与它的归档删掉(`MOTIONSHOT_SPAN_KEEP_DAYS` 可改,0 就是收尾即清空)。span 只用于排障,没人读;别的状态文件不碰。
+- **Conversation shards**: the last 20 turns keep the full process (`MOTIONSHOT_CONVERSATION_KEEP_ROUNDS` can change this). Older turns are compressed to the first and last lines — what the user asked and what the agent finally answered stay;
+  tool calls, model requests, and other process detail go with the shard. The `conversation` rows in the library (status and usage) are kept forever.
+- **Pre-change content**: `.state/objects/` keeps only what the change set still references (turns that can still be undone). Unreferenced objects are deleted.
+- **Segment cache**: segments in `.state/cache/render/` whose `mtime` is older than 14 days are deleted (`MOTIONSHOT_SEGMENT_KEEP_DAYS` can change this; 0 means clear as soon as render finishes). Eviction does not look at the current edit; old segments left by a version switch can still be reused.
+- **Execution spans**: `spans.jsonl` and its archives under `.state/` whose `mtime` is older than 14 days are deleted (`MOTIONSHOT_SPAN_KEEP_DAYS` can change this; 0 means clear as soon as the turn finishes). Spans are only for debugging; nobody else reads them. Other state files are left alone.
 
-### 返修
+### Revision
 
-- **定位靠剪辑单**:按 `film.html` 找镜头,不靠看视频猜。
-- **改动先记账再落盘**:每一轮开工时,agent 对片子文件的每次写入都先记进库里的变更集(改前的内容存进 `.state/objects/<sha256>`,记一行改前与改后的 hash),然后才动文件;
-  缓存、静帧、样片、对话、参考与渲染器的内部目录不进变更集——撤销不该动它们。
-- **一句话可撤销一轮**:撤销 = 库里那一轮标成撤销,再按相反的顺序把文件放回去(这一轮新建的删掉、改过的还原),连那一轮的对话一起作废
-  (模型不会以为改过,界面也不会把已作废的成片当成片)。这一轮里你自己手改过的文件保持你的版本;没动过的成片留着。崩在半路时变更集里剩下的行就是没回滚完的,下次打开片子接着做。
-  第一次制作的那一轮撤销后回到开工前的空片子。确认走输入框上方的一条内联确认,不弹浏览器原生对话框。
-- **逐镜重渲**:整片按镜头切点分段渲染,每段的缓存键只含这一段时间里用到的片段与素材。改一个镜头只重渲那一段,
-  其余段直接拼接(与整片渲染逐帧一致);给模型一个片段改手改时同样只重渲那一段。文档类文件变了不会触发重渲。
-  出片时自动把整体响度调到 -14 LUFS(只加线性增益,不动画面、不压限),体检因此不再卡在响度上。
-- **变体**:同一工作区里做另一版(横竖、文案、时长),`--variant-of` 把来源片子原样带过来,agent 只重做你要求的部分,
-  没改到的镜头直接复用分段缓存。
-- **写入先校验再落盘**:页面与剪辑单都是原子写入,会让片子不合规的写入被拒绝并回退。
-- **手改保护**:人工修改写进库里的手改补丁(按片段与定位元素分行,带写入时间),`put_film` / `patch_film` 落盘时逐格合并回剪辑单,agent 覆盖不掉。
-  合并按时间:补丁比 agent 上一次写剪辑单新,就是最新的意图,盖回去;更旧时只有文件里这一格还是补丁那个值才盖——
-  你后来直接在 `film.html` 里把同一格改成了新值,旧补丁不会盖回去。
+- **Locate from the edit**: find shots from `film.html`, not by guessing from the video.
+- **Book the change before writing**: at the start of each turn, every write the agent makes to film files is first recorded in the library change set (pre-change content goes to `.state/objects/<sha256>`, with a row of before and after hashes), then the file is touched.
+  Cache, stills, samples, conversation, references, and the renderer's internal directories are not in the change set — undo must not touch them.
+- **One sentence can undo a turn**: undo marks that turn as voided in the library, then puts files back in reverse order (files created in that turn are deleted, changed files are restored), and voids that turn's conversation
+  (the model will not think the change happened, and the UI will not treat a voided film as the finished film). Files you edited yourself in that turn keep your version; an untouched finished film stays. If a crash happens mid-undo, leftover rows in the change set are the unfinished rollback; the next time the film is opened, undo continues.
+  Undoing the first production turn returns to the empty film from before work started. Confirmation is an inline bar above the input, not a native browser dialog.
+- **Per-shot re-render**: the full film is rendered in segments at shot cuts. Each segment's cache key includes only the clips and assets used in that time range. Changing one shot re-renders only that segment;
+  the other segments are concatenated (frame-identical to a full render). A manual edit to one clip likewise re-renders only that segment. Document-only changes do not trigger a re-render.
+  On delivery, overall loudness is automatically brought to -14 LUFS (linear gain only; picture is untouched, no limiter), so the health check no longer stalls on loudness.
+- **Variants**: make another version in the same workspace (aspect, copy, duration). `--variant-of` copies the source film as-is; the agent only redoes what you asked for,
+  and unchanged shots reuse the segment cache.
+- **Validate before write**: pages and the edit are written atomically. A write that would make the film invalid is rejected and rolled back.
+- **Manual-edit protection**: human changes are stored as library patches (one row per clip and located element, with a write time). When `put_film` / `patch_film` writes, it merges those patches back into the edit cell by cell, so the agent cannot overwrite them.
+  Merge is by time: if the patch is newer than the agent's last write of the edit, it is the latest intent and is applied. If it is older, it is applied only when that cell in the file is still the patch value —
+  if you later changed the same cell in `film.html` to a new value, the old patch is not applied.
 
-## 对话工作台
+## Chat workbench
 
 ```bash
-pnpm studio                                    # http://127.0.0.1:8787,库根缺省当前目录(库在 ./.motionshot/)
-pnpm studio --root <别的目录> --port 8787 --max-steps 24
+pnpm studio                                    # http://127.0.0.1:8787; library root defaults to the current directory (library in ./.motionshot/)
+pnpm studio --root <another directory> --port 8787 --max-steps 24
 ```
 
-- **左侧栏**:去哪儿在上、工具在下。品牌下面是「首页」(开始新的);中间是工作区列表,当前工作区展开它的片子,片子在这里切换(主区不再有片子条);
-  底部是素材、指南、设置和一行模型状态。可收成图标条。
-- **首页**:打开工作台先落在这里,只有一件事——开始。输入框上方两个入口:「做一支片子」(说一句主题、给谁看、多长时间,agent 开好片子带你进去)与
-  「建一个项目」(多支片子共用一套设定与规划,进的是工作区页);下面一行灵感小卡(`cases/` 里的真实案例优先,读不到退回内置的 16 个),点一个只把说法填进输入框。
-  「全部灵感」展开看全;建项目时这一行换成四个项目模板。
-- **工作区页**:从左侧栏点工作区名进来:头部是封面、名称、一句话与「编辑设定」;左边是片子列表(缩略图、片名、时长、状态),右边是整体规划,
-  每一行标「已开 / 未开」,和左边的片子对得上;下面是共同约束(背景、意图、目标、受众、平台、风格),你手改过的字段带「你改过」标记。
-  「加一部」显式开一部;也可以在右边的对话里直接说"做一支 20 秒的…",agent 会开好片子并带你过去。新建的工作区页一开始还没有保存,页面上会写明。
-- **整体规划**:工作区页右栏的一张选题表:打算做哪些片子、每部表达什么、预计多长,行的顺序就是制作顺序。它是项目级的参考,不与任何片子绑定;
-  「改规划」里增删改与调序,你改过的行 agent 不再覆盖。行尾的「照这一行开一部」只把这一行填进输入框,由 agent 展开成这部片子的主题与叙事。
-  片子页的「概览」视图里有一份只读的规划参考。
-- **工作区层的对话**:在工作区页,右栏聊的是共同约束与整体规划:agent 先写出它的理解让你确认,确认后用 `update_workspace` / `update_plan` 写回;说
-  "做一支…"时用 `create_film` 开片子。这一层不改片子里的文件,对话落在工作区目录,不在任何片子里。
-- **片子页就是视频页**:顶栏一行是「工作区 › 片子」与视图切换「成片 / 实时预览 / 概览」;主区只有大画面和时间线,不再有片子条、方案条与步骤条。
-  「概览」不弹窗,是把画面这一块换成这一部的主题与叙事、镜头表(点一格跳到那一镜)、用量与规划参考,时间线仍在下面。
-  播放器有"成片"和"实时预览"两种看法,有剪辑单还没成片时自动按剪辑单画出来;播放时进度条与画面上的工具会淡出,
-  移动鼠标、按 Tab 或暂停时回来,点画面也能播放/暂停。时间线有画面、旁白、
-  字幕(旁白的 vtt)、配乐与音效四条轨。拖时间轴选时间段、点镜头或字幕条选位置,播放器里还能钉住当前帧、框选画面局部;
-  这些位置以「返修位置」挂在对话输入框上方,配上修改意见一起发给 agent,点 chip 即可移除。底部"重新渲染"按镜头重渲,
-  没改到的段直接复用。
-- **制作中的实时进度**:一轮进行中,画面下半部浮出一块进度:本轮已运行的时长、按已完成的工具调用推断的五段进度
-  (定方案 → 做画面 → 配声音 → 排剪辑 → 渲染交付)、最近几步在做什么,以及已经产出的镜头、旁白、静帧、声音与成片计数。
-  进度只跟真实事件流走,不猜 agent 后头还要做什么;这一轮结束它就消失,画面回到干净。
-  最上面一行说的是此刻在途的那一步(工具开工或模型请求在途)并跟着报秒数:长工具与慢请求期间看得出还在跑,不会停在上一句。
-- **工作区设定**:点工作区页右上角的「编辑设定」打开:名称、一句话、背景、意图、目标(一行一条)、受众、平台、风格与封面。这些是工作区层的
-  约束,工作区里每部片子都照着做,agent 每轮都会读;你在这里改过的字段 agent 不再覆盖,留空就是清掉那一项。
-- **长片**:超过 5 分钟时,agent 只在内部拆成制作段落来安排顺序、记进度;「拆段」「按段推进」这些技术过程不进入产品界面,也不向你确认。
-  你要确认的只有创作节点:风格与叙事、分镜与关键帧(每个镜头的编号、时长、这一镜讲什么、关键帧在第几秒)、以及长片的样片;整片渲染由这些确认把关。
-- **并行写镜头**:已选方案页顶部有「并行写镜头」:把这一版的镜头分给几个写手同时写(缺省 3 个,`MOTIONSHOT_SHOT_WORKERS` 可改),后台跑,界面按状态轮询到收工并报结果。
-  写手只写自己分到的镜头页;剪辑单、旁白、配乐与渲染仍由主对话在收工之后做。写手的轮次不进对话栏,撤销时这一批写手一起撤。
-- **右栏**:对话栏跟着当前这一层走:工作区页聊共同约束,片子页聊这部片子(Markdown 文字、紧凑的工具行、缩略图)。需要你拍板时,确认卡在对话栏里有一份、
-  画面上也浮一份,两处都能点;窄屏下对话栏是浮层,有确认卡时自动打开。
-  撤销按库里的变更集把这一轮改过的文件逆序放回去;撤销只属于片子。
-- **中途叫停**:一轮进行中发送键变成「停下」。在途的模型请求和渲染被打断,已经落盘的改动留着,撤销就能整轮还原。
-- **输入框与模型选择**:输入框是文字在上、工具条在下:左边是模型按钮与「托管」开关,右边是发送键(没内容或没配模型时是灰的)。
-  点模型按钮弹出列表(问接口的 `/models` 要,带搜索;接口列不出来时可以直接输入模型名),换模型立刻生效并写回 `.env`;一轮进行中不让换。
-- **断线不丢进展**:每一轮的进展是带序号的事件流。刷新页面、断网重连都会按序号补发没收到的那一段,不用重头来;
-  另一个标签页开的一轮也会实时跟过来。联系不上工作台时对话栏会如实说明正在重试,工作台回来后接着看;工作台重启过
-  (这一轮确实结束而收尾的事件补不回来)才按落盘的状态收尾。
-- **只应答本机**:带别的 `Host` 的请求(域名重绑定)和别的网页发起的请求(`Origin` 对不上)一律 403;请求体上限 256 MiB。
-- **新建不落盘、空片子是一整页开始画面**:点左侧栏工作区那一行的「＋」不弹表单、也不写任何东西,只打开一个还没保存的工作区页
-  (共同约束全空、没有片子);聊一句、改一下设定、改规划、加一部片子、传封面或打开素材面板时才真正把它建出来,什么都不做就离开不会留下痕迹。
-  库里一个工作区都没有时,启动会先建一个「默认工作区」,左侧栏不会是空的,点开就能直接开工。
-  空片子的开始页与首页用同一批灵感(`cases/` 里的案例优先,读不到退回内置 16 个),每次最多 4 个,可以"换一批"或去"全部灵感";
-  点一下只把说法填进输入框,有同工作区的其它片子时还能一键"做变体"。第一句话说出口后,仍未命名的工作区按那句话改名,
-  那句话也留作工作区简报(只改显示名,文件夹名不动)。
-- **选方案**:讲法上确实有几种都成立的选择时,agent 用 `propose_options` 给 2–3 个分镜版本:主区换成版本页(版本切换、方案标题与说明、
-  示意画面、预览控制条、画面 / 字幕 / 旁白 / 音乐四条轨道),对话栏列出三个方案卡与确认卡;点一个方案卡,主区就换成那一版,「用这个方案」把它交给 agent。
+- **Sidebar**: navigation on top, tools below. Under the brand is 「首页」 (Home), which starts something new. The middle is the workspace list; the current workspace expands its films, and films are switched here (the main area no longer has a film strip).
+  The bottom has assets, guides, settings, and a model-status line. It can collapse to an icon rail.
+- **Home**: opening the workbench lands here, and there is only one job — start. Above the input are two entries: 「做一支片子」 (Make a film: say the topic, audience, and length; the agent opens the film and takes you in) and
+  「建一个项目」 (Create a project: several films share one set of constraints and a plan; this opens the workspace page). Below is a row of inspiration cards (real cases from `cases/` first; if those cannot be read, 16 built-in starters). Clicking one only fills the input.
+  「全部灵感」 (All inspiration) expands the full set. When creating a project, that row becomes four project templates.
+- **Workspace page**: click a workspace name in the sidebar. The header has the cover, name, one-liner, and 「编辑设定」 (Edit settings). On the left is the film list (thumbnail, title, duration, status); on the right is the overall plan,
+  each row marked 「已开 / 未开」 (opened / not opened) and matching the films on the left. Below are the shared constraints (background, intent, goals, audience, platform, style). Fields you edited by hand are marked 「你改过」 (you changed this).
+  「加一部」 (Add a film) explicitly opens one. You can also say "make a 20-second …" in the chat on the right; the agent opens the film and takes you there. A newly created workspace page is unsaved at first, and the page says so.
+- **Overall plan**: a topic table in the right column of the workspace page: which films you intend to make, what each should say, and how long it should be. Row order is production order. It is a project-level reference and is not bound to any film.
+  「改规划」 (Edit plan) adds, removes, edits, and reorders. Rows you changed are no longer overwritten by the agent. 「照这一行开一部」 (Open a film from this row) at the end of a row only fills the input; the agent expands it into that film's topic and narrative.
+  The film page's 「概览」 (Overview) view has a read-only copy of the plan.
+- **Workspace-level chat**: on the workspace page, the right column talks about shared constraints and the overall plan. The agent first writes its understanding for you to confirm, then writes back with `update_workspace` / `update_plan`. Saying
+  "make a …" uses `create_film` to open a film. This layer does not change files inside a film. The conversation lives in the workspace directory, not in any film.
+- **The film page is the video page**: the top bar is 「工作区 › 片子」 (workspace › film) plus the view switch 「成片 / 实时预览 / 概览」 (Film / Live preview / Overview). The main area is only the large picture and the timeline; there is no film strip, option strip, or step strip.
+  「概览」 does not open a dialog; it replaces the picture area with this film's topic and narrative, the shot table (click a cell to jump to that shot), usage, and the plan reference. The timeline stays below.
+  The player has two views, "finished film" and "live preview". If there is an edit but no finished film yet, it draws from the edit automatically. During playback the progress bar and on-picture tools fade out,
+  and return when you move the mouse, press Tab, or pause. Clicking the picture also plays/pauses. The timeline has four tracks: picture, narration,
+  subtitles (the narration vtt), and music plus sound effects. Drag the timeline to select a time range, click a shot or subtitle bar to pick a location, pin the current frame in the player, or box-select a region of the picture.
+  Those locations hang above the chat input as revision targets; send them with your note to the agent, and click a chip to remove it. 「重新渲染」 (Re-render) at the bottom re-renders by shot;
+  unchanged segments are reused.
+- **Live progress while working**: during a turn, a progress card floats over the lower half of the picture: elapsed time this turn, five stages inferred from completed tool calls
+  (choose a plan → make pictures → add sound → lay out the edit → render and deliver), the latest steps, and counts of shots, narration, stills, sound, and finished film already produced.
+  Progress follows the real event stream and does not guess what the agent will do next. When the turn ends the card disappears and the picture is clean again.
+  The top line names the step currently in flight (a tool starting, or a model request in flight) and counts seconds, so a long tool or slow request still looks alive instead of freezing on the previous sentence.
+- **Workspace settings**: click 「编辑设定」 at the top right of the workspace page. Fields: name, one-liner, background, intent, goals (one per line), audience, platform, style, and cover. These are workspace-level
+  constraints; every film in the workspace follows them, and the agent reads them every turn. Fields you change here are no longer overwritten by the agent. Leaving a field empty clears it.
+- **Long films**: past 5 minutes, the agent only splits production into internal parts to order the work and record progress. Technical process such as splitting and advancing by part does not enter the product UI and is not confirmed with you.
+  You only confirm creative checkpoints: style and narrative, storyboard and keyframes (each shot's number, duration, what the shot says, and at which second the keyframe sits), and the sample for a long film. Full-film render is gated by these confirmations.
+- **Parallel shot writing**: the chosen-plan page has 「并行写镜头」 (Write shots in parallel) at the top: shots from this version are split across several writers (3 by default; `MOTIONSHOT_SHOT_WORKERS` can change this). It runs in the background; the UI polls status until they finish and reports the result.
+  A writer only writes the shot pages it was given. The edit, narration, music, and render are still done by the main conversation after the writers finish. Writer turns do not enter the chat column; undo rolls back that whole batch together.
+- **Right column**: the chat column follows the current layer: the workspace page talks about shared constraints, the film page talks about this film (Markdown text, compact tool rows, thumbnails). When you need to decide, the confirmation card appears in the chat column and
+  also floats on the picture; both can be clicked. On a narrow screen the chat column is an overlay and opens automatically when a confirmation card is present.
+  Undo restores files changed in that turn in reverse order from the library change set. Undo belongs only to films.
+- **Stop mid-run**: during a turn the send button becomes 「停下」 (Stop). In-flight model requests and renders are interrupted; changes already written stay, and undo can restore the whole turn.
+- **Input and model picker**: the input is text on top and a toolbar below: model button and 「托管」 (autopilot) switch on the left, send on the right (grey when there is no content or no model is configured).
+  Clicking the model button opens a list (fetched from the API's `/models`, with search; if the API cannot list models you can type a model name). Switching models takes effect immediately and writes back to `.env`. Switching is blocked during a turn.
+- **Disconnect does not lose progress**: each turn's progress is an event stream with sequence numbers. Refreshing the page or reconnecting after a drop replays the missing segment by sequence number; you do not start over.
+  A turn started in another tab also streams in live. If the workbench cannot be reached, the chat column says it is retrying and continues when the workbench is back. Only if the workbench restarted
+  (the turn really ended and the closing events cannot be replayed) does it close from the on-disk state.
+- **Local only**: requests with a different `Host` (DNS rebinding) and requests from another page (`Origin` mismatch) get 403. Request body limit is 256 MiB.
+- **Create does not write; an empty film is a full start page**: clicking 「＋」 on the workspace row in the sidebar does not open a form or write anything. It only opens an unsaved workspace page
+  (shared constraints empty, no films). The workspace is actually created only when you chat, change settings, change the plan, add a film, upload a cover, or open the assets panel. Leaving without doing anything leaves no trace.
+  If the library has no workspace at startup, it creates 「默认工作区」 (Default workspace) first, so the sidebar is not empty and you can start immediately.
+  The empty-film start page uses the same inspiration as home (`cases/` first; if those cannot be read, the 16 built-in starters), at most 4 at a time, with "shuffle" or "all inspiration".
+  Clicking one only fills the input. If the same workspace already has other films, you can also make a variant in one click. After the first sentence, an unnamed workspace is renamed from that sentence,
+  and that sentence is kept as the workspace brief (display name only; the folder name does not change).
+- **Choose a plan**: when several treatments are genuinely valid, the agent uses `propose_options` to offer 2–3 storyboard versions. The main area becomes the version page (version switch, plan title and notes,
+  schematic picture, preview controls, and picture / subtitle / narration / music tracks). The chat column lists the plan cards and the confirmation card. Clicking a plan card switches the main area to that version; 「用这个方案」 (Use this plan) hands it to the agent.
 
-没有 LLM 密钥也能启动,此时只读浏览,创作端点返回 503。成片支持 Range 拖动。
-每轮对话的 token 用量与耗时记在库里的 `conversation` 表(按轮、按片子归属),工作台按轮读它;分片里另有一条 `usage` 事件跟着对话走。
-每部片子的对话只有一本账,按轮分片:
+The workbench can start without an LLM key; it is then read-only, and creation endpoints return 503. Finished films support Range seeking.
+Token usage and duration for each chat turn are stored in the library `conversation` table (by turn, attributed to a film); the workbench reads them by turn. The shard also has a `usage` event that travels with the conversation.
+Each film has one conversation ledger, sharded by turn:
 
-- **`<片子>/.state/conversation/<轮次>.jsonl`**:一轮一个文件,一行一条事件——用户消息、每次模型请求(只记这次视图的规模与 system prompt 的内容寻址引用,不存消息本体)、模型响应、工具参数与完整结果、工具产出的图片(只记路径)、系统注入的消息、挂起、答复、交付、异常与用量,带时间、进程与全片自增的序号;长片按段推进时还带 `part:<id>`。
-  每一行同时带着给人看的那一半 `view`(用户说的话、agent 的整段话、裁剪过的工具行:工具名、参数形状、成没成、一句人话;不给人看的为 `null`),对话框只读它——两份同源,不需要跨文件对齐。
-- **哪一轮还活着由库里的 `conversation` 表说了算**:一轮一行(`running` / `committed` / `voided`)。撤销与重置只把那一行标成 `voided`,分片文件不动、读的时候不读它;轮次编号不复用。
-  工作台重启或命令行接手时,从还活着的那几轮重建**模型侧**对话与挂起的追问(没跑完的工具调用补一条「没做完」,保证调用与回执成对),断点接着做。
+- **`<film>/.state/conversation/<turn>.jsonl`**: one file per turn, one event per line — user messages, each model request (only the size of this view and a content-addressed reference to the system prompt; the message body is not stored), model responses, tool arguments and full results, images produced by tools (path only), system-injected messages, hangs, replies, delivery, exceptions, and usage, with time, process, and a film-wide incrementing sequence number. When a long film advances by part, events also carry `part:<id>`.
+  Each line also carries the human-facing half `view` (what the user said, the agent's full reply, a trimmed tool row: tool name, argument shape, success or failure, one plain sentence; `null` when it should not be shown). The chat box reads only that — the two halves share one source, so they do not need to be aligned across files.
+- **Which turns are still alive is decided by the library `conversation` table**: one row per turn (`running` / `committed` / `voided`). Undo and reset only mark that row `voided`; shard files stay and are not read. Turn numbers are not reused.
+  When the workbench restarts or the CLI takes over, the **model-side** conversation and any hanging question are rebuilt from the still-live turns (an unfinished tool call gets a "did not finish" receipt so call and receipt stay paired), and work continues from the breakpoint.
 
-模型每一步的输入不落盘:从分片重建现算(压缩视图是派生品,不是事实源)。
-工作台只是 `@motionshot/agent` 的一个前端:状态全部从磁盘派生(`film.html` 与 `.state/`),它不碰渲染、不猜镜数。
+The model's input at each step is not written to disk: it is rebuilt from the shards (the compressed view is derived, not the source of truth).
+The workbench is only a frontend for `@motionshot/agent`: all state is derived from disk (`film.html` and `.state/`). It does not render and does not guess shot counts.
 
-## Agent 工具
+## Agent tools
 
-| 工具 | 作用 |
+| Tool | Role |
 | --- | --- |
-| `get_workspace` / `list_references` / `read_reference` | 读取现状摘要(镜数、时长、校验问题、门禁、可用能力、所属工作区与本片信息,含一键重建命令;整份剪辑单和文件全文用 `read_file`);检索与读取参考——方法指南、风格、范例讲解给全文,范例源码先列文件再读单个(只读;外部范例要先写策划才能读,读时附契约差异说明) |
-| `update_workspace` | 把工作区层的信息写回 `workspace.json`:名称、一句话、背景、意图、目标、受众、平台、风格。用户在工作台手改过的字段不覆盖(列在 `skipped` 里),除非 `force=true`;空串不清空 |
-| `create_film` | 在当前工作区新开一部片子(工作区层和片子层都能用):把这句话的要点写进 `brief`,按规划里的某一行开时把那一行要表达什么写进 `topic`、怎么讲写进 `narrative`;开好后这一轮收尾,界面在对话里给出「去《片名》」的卡片,由用户点了才进去;`variantOf` 给出时是那部片子的变体。片子层里当前这一部还空着时会被拒绝:用 `update_film` 改这一部,只有用户明确要另开(`force=true`)才新开 |
-| `update_film` | 改这一部自己的名字与需求(`title` / `brief` / `topic` / `narrative`):用户描述这一部要做什么时用它,而不是另开一部;改完服务端发 `title` 事件,界面立刻更新片名。只在片子的对话里给 |
-| `update_plan` | 把工作区层的整体规划写回 `series.json`:总述与整份选题表(行的顺序就是制作顺序)。只在工作区层的对话里给;用户在工作台手改过的行与总述不覆盖(列在 `skipped` 里)、手改过的行也删不掉(列在 `kept` 里),除非 `force=true`;空串不清空 |
-| `ask_user` / `request_approval` | 问一个开放问题或简单文字选择;申请一个创作阶段的确认(`treatment`=风格与叙事 / `look`=分镜与关键帧 / `sample`=样片,答复只能来自用户) |
-| `propose_options` | 给 2–3 个风格或分镜版本让用户挑:structure 写标题、说明、镜头、字幕、旁白、配乐;style 写名称、色板、字体与运动。选中即 treatment 的决定,落进 `checkpoints`,不用再单独申请 treatment 审批 |
-| `write_file` / `edit_file` / `read_file` / `list_files` / `recall` / `delete_file` / `put_film` / `patch_film` | 写镜头页面、脚本、文档;`edit_file` 只换已有文件里的那几段(`old` 要和文件里的文字一字不差且只出现一次,多段在内存里按顺序应用,任一段失败整份不写),改几处时不必把整份文件重写一遍;读片子内文件(也能读同工作区其它片子的文件,沿用风格;缺省一次 12000 字,回执给 `total` 与 `nextOffset`,用 `offset` 接着读);`list_files` 列出片子里的文件(含 `assets/` 下的素材,可按前缀或关键字过滤——找路径用它,不要猜);`recall` 从执行 trace 里取回被折叠或截断的回执原文;删这一轮自己产出的文件;整体写剪辑单(人工手改自动保留);`patch_film` 只给要动的那一批片段(upsert 增或换、remove 删),别的片段原样不动——长片或只改几个镜头时用它,不必把全片片段重写一遍。`write_file` / `edit_file` 与 `delete_file` 碰不了剪辑单、`assets/lib`、`assets/fonts` 与 `.state/` 等隐藏路径:门禁、人工手改、决策日志只属于用户;`delete_file` 也删不了真正文件夹里已经有的东西(已交付的成片、用户自己的文件) |
-| `log_decision` | 追加一条决策日志 |
-| `add_research` / `read_research` / `check_facts` | 事实台账:记一条事实卡(结论、来源 URL、发布日期或数据截至日期;没有来源就照实记成未核实),读台账(可按关键词),核对稿子里的数字、金额与日期在台账里有没有对应条目。台账只存结论与出处,不存网页正文;它是提示不是门禁 |
-| `add_memory` / `read_memory` | 短记忆:记一条称呼或说法(`term`)、定下来的风格锚(`style`)、已经用过的画面手法(`technique`)、还没兑现的承诺(`promise`)。一句话,内部拆段的长片在段末追加,下一段开工时贴进第一条消息。术语、风格锚和手法不改措辞,要改就另写一条。事实出处仍走事实台账 |
-| `generate_voice` | 合成一句旁白,返回真实时长与逐词时间(`words` 里每个词的起止秒,同名 `.vtt` 里是同一份);全片同一个供应商与音色(第一句给了 `provider` / `voice` 就记进 `film.json`);可选语音回查(语音接口不给词时间时,用回查听到的词时间兜底;回查语种按文案判断,第一句给了 `language` 就沿用);不可用时如实返回,继续做默片 |
-| `list_voices` | 列出当前或指定供应商的音色(ID、名字、语种、性别、是否自带逐词时间),支持搜索与语种过滤;换音色或用户问有哪些声音时先查它,不要自己编音色 ID |
-| `get_media` | 取一份素材进 `assets/`:`kind=image` 时 `query` 用素材检索(带许可)、`prompt` 用图片生成;`kind=video` 时只能用 `query` 检索实拍视频(传 `prompt` 会明确报错),返回尺寸与素材时长,供剪辑单写 `start` / `end`;不可用则明确返回 |
-| `make_music` / `make_sfx` | 配乐或音效:不填来源就走本地采样/代码合成;`elevenlabs-music`、`elevenlabs-sfx`、`stability`、`minimax`、`suno`、`fal`、`replicate` 是生成式付费来源,必须点名;可用来源与每项能做什么看 `get_workspace` 的 `capabilities.audio.providers`;配乐按情绪与段落能量生成,长片按制作段落分段,超过 2 分钟自动压成 flac |
-| `find_audio` / `use_audio` | 在 Freesound(音效与音乐)、Jamendo(音乐)里检索现成素材,拿回时长、标签、许可与试听地址;选定后用候选 id 取回并落进 `assets/`,许可与作者写进 credits |
-| `use_lib` / `use_font` | 把页面要用的第三方库(p5、three、gsap、lottie、katex)与开源字体(Google Fonts,OFL;中文只带用到的字形)放进 `assets/`,渲染时不联网;版本与许可记进 `credits`。换库版本会让分段缓存失效、整片重渲 |
-| `mix_audio` | 按旁白给配乐让路:有人声的时间段把配乐压低,写进剪辑单的 `volume` 覆盖(用户手改过或锁定的片段不动),并报出旁白比画面长的镜头 |
-| `check_plan` / `check_subtitles` / `check_cues` | 核对策划(合计与目标差多少、每段旁白按语速够不够说)、字幕(每行字数与停留够不够读完)、切点与拍点(每个切点离最近拍点差多少毫秒) |
-| `check_film` | 核对剪辑单与页面,一个工具三个 `aspect`:`density` 画面密度(单个镜头最长 10 秒、每分钟至少 8 个镜头)、`sync` 音画是否对得上(画面与旁白起点、裁剪与变速、旁白比画面长、锚点表是否过期、页面有没有读锚点表)、`fonts` 文字有没有落在字体子集之外(`use_font` 传了 `text` 的中文字体只带用到的字形,改文案出现新字会悄悄换成别的字体)。默认只回 `problems` 与计数,逐镜明细用 `detail=true` |
-| `voice_cues` | 把旁白的逐词时间换算成成片时间与所属镜头页面本地时间,写进 `voice.js`;页面读 `window.VOICE` 按词取节点,旁白或剪辑单变了就重新跑一次 |
-| `export_subtitles` | 把各句旁白的逐词时间按成片时间轴汇总成 `.srt`(可按字数拆行);没有逐词时间的片段会报出来 |
-| `plan_parts` / `mark_part` | 长片的内部制作段落(超过 5 分钟可以拆,每段 2–5 分钟,合计不超过 30 分钟)与更新一段的进度(`making` / `rendered`);只用于 agent 自己安排顺序和记进度,不作为用户确认项,也不要求整片渲染前逐段批准 |
-| `read_video` | 看这部片子的参考视频在若干时刻的画面。参考图随用户消息直接进对话;参考视频只留路径,要看画面再调这个工具。一轮最多 6 次 |
-| `render_stills` / `render_film` / `review_film` / `make_poster` | 静帧、成片(门禁在此强制;`range` 或 `part` 可不加门禁渲一小段样片,整片渲染要求分镜与关键帧已确认,超过 30 秒还要求样片确认;逐镜重渲,返回复用与重渲的段数;出片时自动归一响度)、体检与联系表(默认再让独立审片看一遍)、海报 |
+| `get_workspace` / `list_references` / `read_reference` | Read a status summary (shot count, duration, validation issues, gates, available capabilities, owning workspace and this film, including the one-shot rebuild command; use `read_file` for the full edit and file text). Search and read references — method guides, styles, and example write-ups return full text; example source lists files first, then reads one (read-only; external examples require a treatment first, and the read includes a contract-difference note) |
+| `update_workspace` | Write workspace-level info back to `workspace.json`: name, one-liner, background, intent, goals, audience, platform, style. Fields the user edited in the workbench are not overwritten (listed in `skipped`) unless `force=true`. An empty string does not clear a field |
+| `create_film` | Open a new film in the current workspace (usable from both workspace and film layers): write the gist of this sentence into `brief`; when opening from a plan row, write what that row should say into `topic` and how to tell it into `narrative`. After opening, this turn ends and the UI shows a 「去《片名》」 (Go to 《title》) card in chat; the user clicks it to enter. If `variantOf` is given, the new film is a variant of that film. At the film layer, this is refused while the current film is still empty: use `update_film` to change this film; a new film is opened only when the user explicitly asks (`force=true`) |
+| `update_film` | Change this film's own name and brief (`title` / `brief` / `topic` / `narrative`): use it when the user describes what this film should do, rather than opening another. After the change the server sends a `title` event and the UI updates the title immediately. Offered only in a film conversation |
+| `update_plan` | Write the workspace-level overall plan back to `series.json`: the summary and the full topic table (row order is production order). Offered only in workspace-level chat. Rows and the summary the user edited in the workbench are not overwritten (listed in `skipped`), and edited rows cannot be deleted (listed in `kept`), unless `force=true`. An empty string does not clear a field |
+| `ask_user` / `request_approval` | Ask an open question or a simple text choice; request confirmation of a creative stage (`treatment` = style and narrative / `look` = storyboard and keyframes / `sample` = sample). The reply can only come from the user |
+| `propose_options` | Offer 2–3 style or storyboard versions for the user to pick: structure writes title, notes, shots, subtitles, narration, music; style writes name, palette, type, and motion. The choice is the treatment decision, stored in `checkpoints`, so a separate treatment approval is not requested |
+| `write_file` / `edit_file` / `read_file` / `list_files` / `recall` / `delete_file` / `put_film` / `patch_film` | Write shot pages, scripts, documents. `edit_file` replaces only those spans in an existing file (`old` must match the file text exactly and appear only once; multiple spans are applied in memory in order; if any span fails, nothing is written), so a few edits do not require rewriting the whole file. Read files inside the film (also files of other films in the same workspace, to reuse style; 12000 characters at a time by default; the receipt gives `total` and `nextOffset`; continue with `offset`). `list_files` lists files in the film (including assets under `assets/`, filterable by prefix or keyword — use it to find paths, do not guess). `recall` retrieves the original receipt from the execution trace after it was folded or truncated. Delete files this turn produced. Write the whole edit (manual edits are kept automatically). `patch_film` takes only the clips to change (upsert to add or replace, remove to delete); other clips stay — use it for long films or when only a few shots change, instead of rewriting every clip. `write_file` / `edit_file` and `delete_file` cannot touch the edit, `assets/lib`, `assets/fonts`, or hidden paths such as `.state/`: gates, manual edits, and the decision log belong to the user. `delete_file` also cannot delete things that already exist in the real folder (a delivered film, the user's own files) |
+| `log_decision` | Append a decision-log entry |
+| `add_research` / `read_research` / `check_facts` | Fact ledger: record a fact card (claim, source URL, publish date or data-as-of date; if there is no source, record it as unverified), read the ledger (optionally by keyword), and check whether numbers, amounts, and dates in the draft have matching ledger entries. The ledger stores claims and sources, not page bodies. It is a hint, not a gate |
+| `add_memory` / `read_memory` | Short memory: record a name or phrasing (`term`), a settled style anchor (`style`), a visual technique already used (`technique`), or a promise not yet kept (`promise`). One sentence. Long films split internally append at the end of a part, and the next part pastes them into the first message. Terms, style anchors, and techniques are not reworded; to change one, write a new entry. Fact sources still go through the fact ledger |
+| `generate_voice` | Synthesize one narration line; returns real duration and word timings (start and end seconds of each word in `words`; the matching `.vtt` holds the same data). The whole film uses one provider and voice (the first line that gives `provider` / `voice` is recorded in `film.json`). Optional speech check-back (when the voice API does not return word timings, timings heard by check-back are used as fallback; check-back language is inferred from the copy, and the first `language` given is reused). If unavailable, it reports that honestly and continues as a silent film |
+| `list_voices` | List voices for the current or a named provider (id, name, language, gender, whether word timings are included), with search and language filters. Check this before changing voice or when the user asks which voices exist; do not invent voice ids |
+| `get_media` | Fetch one asset into `assets/`: for `kind=image`, `query` uses stock search (with license) and `prompt` uses image generation; for `kind=video`, only `query` can search live-action video (passing `prompt` is an explicit error). Returns size and asset duration so the edit can write `start` / `end`. If unavailable, it reports that explicitly |
+| `make_music` / `make_sfx` | Music or sound effects: with no source named, local samples / code synthesis are used. `elevenlabs-music`, `elevenlabs-sfx`, `stability`, `minimax`, `suno`, `fal`, and `replicate` are paid generative sources and must be named. Available sources and what each can do are in `get_workspace`'s `capabilities.audio.providers`. Music is generated by mood and section energy; long films are split by production part; over 2 minutes it is compressed to flac |
+| `find_audio` / `use_audio` | Search existing assets on Freesound (sound effects and music) and Jamendo (music); returns duration, tags, license, and preview URL. After a candidate is chosen, fetch it by id into `assets/`; license and author go into credits |
+| `use_lib` / `use_font` | Put third-party libraries the page needs (p5, three, gsap, lottie, katex) and open-source fonts (Google Fonts, OFL; Chinese fonts include only the glyphs used) into `assets/`, so render does not hit the network. Version and license go into `credits`. Changing a library version invalidates the segment cache and re-renders the whole film |
+| `mix_audio` | Duck music under narration: lower music where there is voice, written as `volume` overrides on the edit (clips the user edited or locked are left alone), and report shots whose narration is longer than the picture |
+| `check_plan` / `check_subtitles` / `check_cues` | Check the treatment (how far the total is from the target, whether each narration beat is long enough to speak at the speaking rate), subtitles (characters per line and whether dwell is long enough to read), and cuts versus beats (how many milliseconds each cut is from the nearest beat) |
+| `check_film` | Check the edit and pages. One tool, three `aspect`s: `density` picture density (a single shot at most 10 seconds, at least 8 shots per minute); `sync` whether picture and sound line up (picture vs narration start, trim and speed, narration longer than picture, stale cue table, whether the page reads the cue table); `fonts` whether text falls outside a font subset (a Chinese font loaded with `text` by `use_font` includes only the glyphs used; new characters after a copy change silently fall back to another font). By default only `problems` and counts are returned; per-shot detail uses `detail=true` |
+| `voice_cues` | Convert narration word timings into film time and local time on the owning shot page, and write `voice.js`. Pages read `window.VOICE` to pick nodes by word. Re-run after narration or the edit changes |
+| `export_subtitles` | Collect word timings from each narration line onto the film timeline as `.srt` (can split lines by character count). Clips without word timings are reported |
+| `plan_parts` / `mark_part` | Internal production parts of a long film (over 5 minutes can be split; each part 2–5 minutes; total at most 30 minutes) and update a part's progress (`making` / `rendered`). Used only for the agent to order work and record progress; not a user confirmation item, and full-film render does not require approving each part |
+| `read_video` | Look at frames of this film's reference video at given times. Reference images enter the conversation with the user message; reference video keeps only the path, and this tool is called when frames need to be seen. At most 6 times per turn |
+| `render_stills` / `render_film` / `review_film` / `make_poster` | Stills, finished film (gates enforced here; `range` or `part` can render a short sample without the gate; full-film render requires storyboard and keyframes confirmed, and films over 30 seconds also require the sample confirmed; per-shot re-render, returning reused and re-rendered segment counts; loudness normalized on delivery), health check and contact sheet (by default an independent review also looks), poster |
 
-工具按顺序执行,失败返回可读的 `error` 或 `issues`,由模型自己修;没有任务图、没有状态机,也没有批准和撤销的工具。
+Tools run in order. Failure returns a readable `error` or `issues` for the model to fix. There is no task graph, no state machine, and no approve or undo tools.
 
-## 镜头页面契约
+## Shot page contract
 
 ```html
 <script>
 window.film = {
   duration: 4,
-  ready: Promise.all([/* 图片解码等 */]),
-  frame(t) { /* 画出 t 秒的完整画面,每次都重画,不累积状态 */ },
+  ready: Promise.all([/* image decode, etc. */]),
+  frame(t) { /* draw the complete picture at t seconds; redraw every time, do not accumulate state */ },
 };
 </script>
 ```
 
-- 一帧是 t 的函数:随机数按 t 播种,不用定时器推进。
-- 页面自包含:脚本样式内联,只用片子内相对路径,不访问外网;项目文件名全小写(页面、剪辑单、timeline.js、assets 素材),片子根上的成片与导出字幕不受此限——名字跟着片名走,中文与大小写都可以。
-- 想让用户能手改的元素给稳定 `id`。
+- A frame is a function of t: random numbers are seeded from t; do not advance with timers.
+- Pages are self-contained: scripts and styles are inlined, only relative paths inside the film are used, and the network is not accessed. Project filenames are all lowercase (pages, edit, timeline.js, assets). The finished film and exported subtitles at the film root are exempt — their names follow the film title, and Chinese and mixed case are allowed.
+- Give a stable `id` to any element you want the user to be able to edit by hand.
 
-## 环境要求与配置
+## Requirements and configuration
 
-- Node ≥ 22.18(渲染器 OpenFilm 的要求;发布包按这个把关)。源码开发用 22.18+ 的 LTS(推荐 24),仓根 `.nvmrc` 写的就是 24
-- ffmpeg / ffprobe ≥ 7(PATH,或 `MOTIONSHOT_FFMPEG=<绝对路径>`)
-- 出图需要 Chromium:随 OpenFilm 在第一次运行时下载,需要网络
-- 有显卡时渲染器自动走 Vulkan / Metal / Direct3D;`openfilm doctor` 的 Browser 一行显示 SwiftShader / llvmpipe 就是没用上显卡(容器里常见:没有 `/dev/dri`,或没装 Vulkan 驱动),渲染会慢很多,先修驱动或把 GPU 设备透传进容器
-- 从源码开发还要 pnpm ≥ 10
+- Node ≥ 22.18 (required by the OpenFilm renderer; published packages enforce this). Source development uses an LTS of 22.18+ (24 recommended); the repo-root `.nvmrc` is 24
+- ffmpeg / ffprobe ≥ 7 (on PATH, or `MOTIONSHOT_FFMPEG=<absolute path>`)
+- Rendering needs Chromium: OpenFilm downloads it on first run, which needs network
+- With a GPU the renderer automatically uses Vulkan / Metal / Direct3D. If the Browser line of `openfilm doctor` shows SwiftShader / llvmpipe, the GPU is not being used (common in containers: no `/dev/dri`, or Vulkan drivers missing). Render will be much slower; fix the driver or pass the GPU device into the container
+- Source development also needs pnpm ≥ 10
 
-配置有两种写法,改的是同一份东西:
+There are two ways to configure; they change the same thing:
 
-- **工作台左下角「设置」**:填完保存立刻生效,不用重启;密钥不回显,留空就是不改动,旁边的「清除」才会清掉。
-  写进启动目录的 `.env`(缺省当前目录,`--env` 可指定)。一轮进行中不让改。启动时就带在环境变量里的项
-  `.env` 覆盖不了,界面会指出来。
-- **手改 `.env`**:模板是 `.env.example`,改完要重启。`npx motionshot doctor` 能看出配没配齐。
+- **「设置」 (Settings) at the bottom left of the workbench**: save takes effect immediately, no restart. Keys are not echoed; leaving a field empty means leave it unchanged; 「清除」 (Clear) next to it is what clears it.
+  Written to `.env` in the start directory (current directory by default; `--env` can point elsewhere). Changes are blocked during a turn. Values already present in the environment at startup
+  cannot be overridden by `.env`; the UI points that out.
+- **Edit `.env` by hand**: the template is `.env.example`; restart after changing it. `npx motionshot doctor` shows whether configuration is complete.
 
-LLM 必配;素材检索、图片生成、旁白 TTS、语音回查都是可选,
-未配置只是对应工具明确返回"不可用",不会阻塞出片。旁白缺省走免密钥的 edge-tts(只需网络),
-也可以配 OpenAI 兼容接口、MiniMax、小米 MiMo、ElevenLabs 或火山豆包 3.0;每部片子的供应商与音色在「概览」里单独选,试听后再用;agent 定旁白时也会按题材先推荐一个。模型与密钥见 `.env.example`。
-同一协议可以挂多份入口(比如 MiniMax 国内外站):在 `.env` 里按 `MOTIONSHOT_TTS_PROVIDER_<ID>_{TYPE,KEY,BASE_URL,MODEL,VOICE,LABEL}` 加一段,
-再把 `MOTIONSHOT_TTS_PROVIDER` 写成小写的入口名;每家有自己的地址与模型,通用 `MOTIONSHOT_TTS_*` 只作用于默认入口。
-旧写法(通用键 + `MOTIONSHOT_MINIMAX_KEY` 这类专用键)照旧可用,入口 id 就是协议名。
-模型请求走流式,长输出在生成期间持续回包,不会因为等整段生成完才回响应头而被中间链路的空闲超时掐断。
-超时按三种情况分开算,不再用一把尺子量到底:总时限兜底(缺省 30 分钟)、首字节时限(模型排队或思考时没字节是正常的,缺省 10 分钟)、
-空闲时限(已经开始出字却迟迟没有新字节,才算卡死,缺省 120 秒),每收到一段字节就重置空闲计时——慢而健康的生成永远不会被掐断。
-可用 `MOTIONSHOT_LLM_TIMEOUT_MS` / `MOTIONSHOT_LLM_FIRST_BYTE_TIMEOUT_MS` / `MOTIONSHOT_LLM_IDLE_TIMEOUT_MS` 调整。
-流被打断时已经写出的内容不会跟着连接一起丢:够长就带着它续写(最多 `MOTIONSHOT_LLM_MAX_CONTINUATIONS` 次,缺省 3),
-续写接不上才整步重发;失败重试 2 次(`MOTIONSHOT_LLM_RETRIES`,429 / 408 / 5xx 与网络错误指数退避,401 / 403 / 400 这类配置错误与超时不重试)。
-每一步的流进度(首字节多久、收到多少字节、最长空档、续写了几次)会记进执行时间线,下次再慢能一眼看出是卡死还是太慢。
-推理模型的思考强度用 `MOTIONSHOT_LLM_REASONING_EFFORT`(`low` / `medium` / `high` / `xhigh` / `max`)调,留空不发;
-MiniMax-M4 省略时按最高档 `max` 跑,日常活降到 `low` / `medium` 能省下不少输出 token。
-要多家用同时挂着不用改代码:在 `.env` 里按 `MOTIONSHOT_LLM_PROVIDER_<ID>_BASE_URL` / `_KEY` / `_MODELS` 加一段入口
-(`<ID>` 只用大写字母与数字,`_MODELS` 逗号分隔),之后在输入框上方的模型菜单里只挑模型,
-路由按模型名选入口(选一次会把 `MOTIONSHOT_LLM_PROVIDER` 记下来);菜单里会标出每个模型走哪家。
-内置了 DeepSeek 入口:填 `MOTIONSHOT_LLM_PROVIDER_DEEPSEEK_KEY` 即可使用,地址缺省 `https://api.deepseek.com/v1`,模型缺省 `deepseek-chat` / `deepseek-reasoner`;
-把 `MOTIONSHOT_LLM_PROVIDER` 写成 `deepseek` 时也会吃通用 `MOTIONSHOT_LLM_KEY` / `_BASE_URL` / `_MODEL`,地址与模型仍可用 `_BASE_URL` / `_MODELS` 覆盖。
-走 Anthropic 协议的网关可以把 `MOTIONSHOT_LLM_PROMPT_CACHE=anthropic` 打开:给 system 消息加 `cache_control` 断点,让每一步都一样的 system 与工具定义被复用;
-缺省不发这个字段(多数 OpenAI 兼容接口自己会缓存前缀,多带字段反而可能被 400 拒掉)。
-其中 edge、MiniMax、ElevenLabs 与豆包原生返回逐词时间;OpenAI 兼容接口与 MiMo 不返回,需要配语音回查兜底。
+The LLM is required. Stock search, image generation, narration TTS, and speech check-back are optional;
+if unset, the matching tool reports itself unavailable and does not block delivery. Narration defaults to keyless edge-tts (network only),
+or you can configure an OpenAI-compatible API, MiniMax, Xiaomi MiMo, ElevenLabs, or Volcengine Doubao 3.0. Each film picks provider and voice separately in 「概览」 (Overview), after a preview. When the agent sets narration it also recommends one by topic. Model and keys are in `.env.example`.
+The same protocol can hang multiple endpoints (for example MiniMax China and international sites): add a block in `.env` as `MOTIONSHOT_TTS_PROVIDER_<ID>_{TYPE,KEY,BASE_URL,MODEL,VOICE,LABEL}`,
+then set `MOTIONSHOT_TTS_PROVIDER` to the lowercase endpoint name. Each has its own URL and model; the generic `MOTIONSHOT_TTS_*` keys apply only to the default endpoint.
+The old form (generic keys + dedicated keys such as `MOTIONSHOT_MINIMAX_KEY`) still works; the endpoint id is the protocol name.
+Model requests are streamed. Long output keeps returning packets while generating, so an idle timeout on an intermediate hop cannot cut the request just because response headers wait for the whole generation.
+Timeouts are split three ways instead of one ruler: a total cap as fallback (30 minutes by default), a first-byte timeout (no bytes while the model is queued or thinking is normal; 10 minutes by default),
+and an idle timeout (once output has started, a long gap with no new bytes counts as stuck; 120 seconds by default). Each received chunk resets the idle timer — a slow but healthy generation is never cut off.
+Adjust with `MOTIONSHOT_LLM_TIMEOUT_MS` / `MOTIONSHOT_LLM_FIRST_BYTE_TIMEOUT_MS` / `MOTIONSHOT_LLM_IDLE_TIMEOUT_MS`.
+If the stream is interrupted, content already written is not lost with the connection: if it is long enough, generation continues from it (at most `MOTIONSHOT_LLM_MAX_CONTINUATIONS` times, 3 by default);
+only if continuation cannot pick up is the whole step resent. Failures retry 2 times (`MOTIONSHOT_LLM_RETRIES`; 429 / 408 / 5xx and network errors back off exponentially; config errors such as 401 / 403 / 400 and timeouts are not retried).
+Stream progress for each step (time to first byte, bytes received, longest gap, continuation count) is written to the execution timeline, so the next slow run shows whether it was stuck or just slow.
+Reasoning-model effort is set with `MOTIONSHOT_LLM_REASONING_EFFORT` (`low` / `medium` / `high` / `xhigh` / `max`); leave empty to omit it.
+MiniMax-M4 runs at the highest `max` when omitted; dropping everyday work to `low` / `medium` saves a lot of output tokens.
+Multiple providers can hang at once without code changes: add an endpoint block in `.env` as `MOTIONSHOT_LLM_PROVIDER_<ID>_BASE_URL` / `_KEY` / `_MODELS`
+(`<ID>` uses only uppercase letters and digits; `_MODELS` is comma-separated). After that the model menu above the input only picks a model;
+routing chooses the endpoint by model name (one switch records `MOTIONSHOT_LLM_PROVIDER`). The menu marks which provider each model uses.
+A DeepSeek endpoint is built in: fill `MOTIONSHOT_LLM_PROVIDER_DEEPSEEK_KEY` to use it; URL defaults to `https://api.deepseek.com/v1`, models default to `deepseek-chat` / `deepseek-reasoner`.
+Setting `MOTIONSHOT_LLM_PROVIDER` to `deepseek` also accepts the generic `MOTIONSHOT_LLM_KEY` / `_BASE_URL` / `_MODEL`; URL and models can still be overridden with `_BASE_URL` / `_MODELS`.
+A gateway that speaks the Anthropic protocol can turn on `MOTIONSHOT_LLM_PROMPT_CACHE=anthropic`: it adds a `cache_control` breakpoint on the system message so the system prompt and tool definitions, which are the same every step, can be reused.
+The field is omitted by default (most OpenAI-compatible APIs already cache the prefix; sending the extra field can be rejected with 400).
+edge, MiniMax, ElevenLabs, and Doubao return word timings natively; OpenAI-compatible APIs and MiMo do not, and need speech check-back as fallback.
 
-配乐与音效同样按"来源注册表"装配:缺省用本地采样包或代码合成,不需要密钥。接好的来源有:
-**生成式**(按次计费、只在点名时用)——ElevenLabs Music、ElevenLabs 音效、Stable Audio、MiniMax 音乐(纯音乐,单次最长 5 分钟)、Suno(第三方线路)、
-fal(Stable Audio 3,模型可换)、Replicate(MusicGen);
-**检索**(找现成素材、许可与作者自动写进 `credits`)——Freesound(音效与音乐)、Jamendo(音乐);
-也可以把 `MOTIONSHOT_MUSIC_URL` 指向自己的配乐服务。Suno 没有官方公开 API,默认接 Kunavo($0.09/次、失败不计费),
-第三方线路没有原厂 SLA 与版权兜底,商用前确认渠道条款;换渠道只改 `MOTIONSHOT_SUNO_BASE_URL`。
-新增一家来源只要实现一个 `AudioSource` 并加进 `createRemoteAudioSources()` 或 `audioSources()`,
-工具、设置页与可用性摘要都会自动看到它。
+Music and sound effects are assembled the same way, from a source registry: local sample packs or code synthesis by default, no key required. Connected sources:
+**generative** (billed per call, used only when named) — ElevenLabs Music, ElevenLabs sound effects, Stable Audio, MiniMax music (instrumental only, at most 5 minutes per call), Suno (third-party route),
+fal (Stable Audio 3, model replaceable), Replicate (MusicGen);
+**search** (find existing assets; license and author written into `credits` automatically) — Freesound (sound effects and music), Jamendo (music).
+You can also point `MOTIONSHOT_MUSIC_URL` at your own music service. Suno has no official public API; the default route is Kunavo ($0.09 per call, failed calls not billed).
+A third-party route has no first-party SLA or copyright backstop; confirm the channel terms before commercial use. Switching channels only changes `MOTIONSHOT_SUNO_BASE_URL`.
+Adding a source only requires implementing one `AudioSource` and adding it to `createRemoteAudioSources()` or `audioSources()`;
+tools, the settings page, and the availability summary will see it automatically.
 
-本地采样包放在 `MOTIONSHOT_SAMPLE_PACK`(缺省 `~/.motionshot/samples`):每个乐器一个目录(`pad` / `bass` / `pluck` / `lead` / `bell` / `kick` / `hat` / `clap`),里面是按 MIDI 音高命名的 16bit PCM WAV(如 `60.wav`);包根的 `pack.json` 写 `name`、`license`、`url`。包里缺的声部会跳过,同一份乐谱仍按可用乐器演奏。放好以后 `motionshot doctor` 的「配乐 / 音效」应显示 `开 · sampler / synth`。
+Local sample packs live at `MOTIONSHOT_SAMPLE_PACK` (`~/.motionshot/samples` by default): one directory per instrument (`pad` / `bass` / `pluck` / `lead` / `bell` / `kick` / `hat` / `clap`), containing 16-bit PCM WAV files named by MIDI pitch (for example `60.wav`). `pack.json` at the pack root writes `name`, `license`, and `url`. Missing parts in the pack are skipped; the same score still plays on the instruments that are present. After placing a pack, the 「配乐 / 音效」 (Music / SFX) line of `motionshot doctor` should show `开 · sampler / synth`.
 
-## 参考:知识与范例
+## References: knowledge and examples
 
-`list_references` / `read_reference` 是模型看"这类片子怎么做"和"做出来长什么样"的唯一入口。四种来源同构,模型不需要知道一份参考来自哪里:
+`list_references` / `read_reference` is the model's only entry for "how this kind of film is made" and "what it looks like when made". The four sources are isomorphic; the model does not need to know where a reference came from:
 
-| 来源 | 有什么 | 怎么读 |
+| Source | What it has | How to read |
 | --- | --- | --- |
-| `builtin` | 5 篇方法 + 8 篇风格指南 | `read_reference(ref="guide:technique")` 给全文 |
-| `film` | 片子自带 `.state/guides/*.md` | 同上,`guide:film-<名字>` |
-| `case` | `cases/` 里我们自己的范例工程 | `example:case-<id>`:先列文件,再读单个;有策划的还带一份 `guide:case-<id>` |
-| `pack:lemo` | 用户自行安装的外部风格包(缺省 `~/lemo-opuscar`,或 `LEMO_LIB`) | `guide:lemo-style-<slug>`、`guide:lemo-demo-<slug>`、`example:lemo-<slug>` |
+| `builtin` | 5 method guides + 8 style guides | `read_reference(ref="guide:technique")` returns the full text |
+| `film` | `.state/guides/*.md` that ship with the film | same, `guide:film-<name>` |
+| `case` | our own example projects in `cases/` | `example:case-<id>`: list files first, then read one; if a treatment exists there is also `guide:case-<id>` |
+| `pack:lemo` | a user-installed external style pack (`~/lemo-opuscar` by default, or `LEMO_LIB`) | `guide:lemo-style-<slug>`, `guide:lemo-demo-<slug>`, `example:lemo-<slug>` |
 
-规矩只有三条:
+There are only three rules:
 
-- **检索式注入**:常驻的只有内置方法与风格;外部风格、范例讲解与范例源码数量大,用 `list_references(query="题材、用途或风格名")` 找(标签来自 `style.json` 的分类、别名与用途)。
-- **先策划再读范例**:外部范例源码要求这部片子已经有 `treatment.md`——范例是给你对照思路的,不是照抄的起点。
-- **只读、只学技术**:读外部范例时工具会附一段契约差异说明(它的页面用 `window.render(t) / READY / DUR`,本项目一律 `window.film = { duration, ready, frame(t) }`);每次读取都记进决策日志。
+- **Retrieval injection**: only built-in methods and styles stay resident. External styles, example write-ups, and example source are large in number; find them with `list_references(query="topic, use, or style name")` (tags come from category, aliases, and uses in `style.json`).
+- **Treatment before examples**: external example source requires this film to already have `treatment.md` — examples are for comparing approaches, not a starting point to copy.
+- **Read-only, learn technique only**: when reading an external example, the tool appends a contract-difference note (its pages use `window.render(t) / READY / DUR`; this project always uses `window.film = { duration, ready, frame(t) }`). Every read is written to the decision log.
 
-外部风格包不随本产品分发——它的文档许可是 CC BY-NC-4.0,只能用户自己装在本机。
+The external style pack is not distributed with this product — its documentation license is CC BY-NC-4.0, so users install it themselves on their own machine.
 
-## 发布
+## Publish
 
-七个 `@motionshot/*` 包加 `motionshot` 命令包,一共八个,发到 npm:
+Seven `@motionshot/*` packages plus the `motionshot` command package, eight in total, published to npm:
 
 ```bash
-pnpm -r pack       # 先在本地打出 tarball,看每个包会带上什么(源码、不带测试)
-pnpm -r publish    # 八个包一起发;workspace:* 会换成真实版本号,先 npm login
+pnpm -r pack       # pack tarballs locally first and see what each package would include (source, no tests)
+pnpm -r publish    # publish all eight; workspace:* is replaced with real versions; npm login first
 ```
 
-包里发的是 TypeScript 源码,运行时由 `tsx` 直接执行,没有构建步骤,发出去的和仓库里测试过的是同一份代码。
-版本号在各包的 `package.json` 里,发新版本前先改它。
+Packages ship TypeScript source, executed at runtime by `tsx`. There is no build step; what is published is the same code that was tested in the repo.
+Versions live in each package's `package.json`; bump them before publishing a new version.
 
-## 已知限制
+## Known limitations
 
-- **声音先混成一条**:不能在剪辑单里单独调某一处。
-- **变体复制整个来源片子**:剪辑单、页面、素材都带过来;工作区层的共享素材之后新增的,旧片子不会自动补上(重新上传即补)。
-- **实时预览是近似的**:按剪辑单驱动各页面的 `frame(t)`,不含转场细节,以成片为准。
-- **画面质量取决于模型**:弱模型出不了好画面,没有兜底。
-- **耗时**:一部片以几分钟到几十分钟计(取决于模型与本机渲染速度)。
+- **Sound is mixed to one track first**: you cannot adjust a single spot independently on the edit.
+- **A variant copies the whole source film**: edit, pages, and assets all come over. Shared assets added later at the workspace layer are not backfilled into old films automatically (upload again to backfill).
+- **Live preview is approximate**: it drives each page's `frame(t)` from the edit and does not include transition detail. The finished film is authoritative.
+- **Picture quality depends on the model**: a weak model cannot produce a good picture; there is no fallback.
+- **Time**: a film takes minutes to tens of minutes (depending on the model and local render speed).
 
-## 路线图
+## Roadmap
 
-按里程碑维护的需求、优先级与排期见 [docs/ROADMAP.md](./docs/ROADMAP.md)。
+Requirements, priorities, and scheduling by milestone are in [docs/ROADMAP.md](./docs/ROADMAP.md).
 
-## 参与贡献
+## Contributing
 
-开发环境、常用命令与提交约定见 [CONTRIBUTING.md](./CONTRIBUTING.md);安全问题请按 [SECURITY.md](./.github/SECURITY.md) 私下上报。
+Development environment, common commands, and commit conventions are in [CONTRIBUTING.md](./CONTRIBUTING.md). Report security issues privately as described in [SECURITY.md](./.github/SECURITY.md).
 
-## 许可证
+## License
 
-[Apache-2.0](./LICENSE);版权声明与第三方组件清单见 [NOTICE.md](./NOTICE.md)。
+[Apache-2.0](./LICENSE). Copyright notice and third-party component list are in [NOTICE.md](./NOTICE.md).
 
-要留意的几处外部许可:
+A few external licenses to note:
 
-- 渲染器 [OpenFilm](https://www.npmjs.com/package/openfilm)(MIT)锁定 `0.5.5`,`patches/openfilm@0.5.5.patch` 是对它的本地修补。
-- agent 可以把 p5(LGPL-2.1)、GSAP(GSAP Standard License,不是 OSI 认可的开源许可)以及 three、lottie-web、KaTeX(MIT)复制进片子,许可见 [NOTICE.md](./NOTICE.md)。
-- agent 取用的开源字体(Google Fonts)是 OFL-1.1 许可。
-- 示例里带了几款开源字体的子集:Droid Sans / Droid Sans Fallback(Apache-2.0),JetBrains Mono 与 Noto Sans SC(OFL-1.1);清单与许可全文见 [NOTICE.md](./NOTICE.md)。
+- The renderer [OpenFilm](https://www.npmjs.com/package/openfilm) (MIT) is pinned at `0.5.5`; `patches/openfilm@0.5.5.patch` is a local patch on it.
+- The agent may copy p5 (LGPL-2.1), GSAP (GSAP Standard License, not an OSI-approved open-source license), and three, lottie-web, KaTeX (MIT) into a film. Licenses are in [NOTICE.md](./NOTICE.md).
+- Open-source fonts the agent uses (Google Fonts) are OFL-1.1.
+- Examples include subsets of several open-source fonts: Droid Sans / Droid Sans Fallback (Apache-2.0), JetBrains Mono and Noto Sans SC (OFL-1.1). The list and full license texts are in [NOTICE.md](./NOTICE.md).
