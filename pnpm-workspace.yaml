@@ -1,5 +1,3 @@
 # pnpm workspace:协议/渲染/审查/指南/能力/库/agent/studio 八个包
 packages:
   - packages/*
-patchedDependencies:
-  openfilm@0.5.5: patches/openfilm@0.5.5.patch

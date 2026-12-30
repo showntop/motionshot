@@ -30,6 +30,11 @@ jobs:
       - name: 安装依赖
         run: pnpm install --frozen-lockfile
 
+      # 离线单测里有真调 ffmpeg 的用例(响度归一、运动能量、混音编码等),runner 镜像不带 ffmpeg;
+      # 装法与下方 render-smoke 一致,ubuntu-26.04 的 apt 版本满足仓库要求的 ≥7
+      - name: 安装 ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+
       - name: 类型检查
         run: pnpm typecheck
 

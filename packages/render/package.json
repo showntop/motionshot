@@ -23,7 +23,7 @@
   "homepage": "https://github.com/showntop/motionshot#readme",
   "dependencies": {
     "@motionshot/protocol": "workspace:*",
-    "openfilm": "0.5.5",
+    "openfilm": "0.6.1",
     "@motionshot/review": "workspace:*"
   },
   "engines": {

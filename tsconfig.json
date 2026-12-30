@@ -4,6 +4,7 @@
   "include": [
     "packages/*/src/**/*.ts",
     "bench/**/*.ts",
+    "scripts/**/*.ts",
     "examples/**/*.ts",
     "vitest.config.ts"
   ]

@@ -35,7 +35,7 @@ protocol ────────┤
 | `packages/studio` | 工作台:工作区 → 片子两级、成片播放与实时预览、时间线与定点返修、撤销、对话与确认卡、中途叫停与断线重连、设置界面配密钥(Node HTTP,零构建) |
 | `packages/cli` | `motionshot` 命令(npx 用的就是它):`studio` / `agent` / `render` / `doctor` |
 
-渲染边界是 [OpenFilm](https://www.npmjs.com/package/openfilm)(MIT)的命令行,锁定 `0.5.5`:它的 JS 接口在 0.4 → 0.5 之间整体重组过,只有命令行与文件格式是稳定面。
+渲染边界是 [OpenFilm](https://www.npmjs.com/package/openfilm)(MIT)的命令行,锁定 `0.6.1`:它的 JS 接口在 0.4 → 0.5 之间整体重组过,只有命令行与文件格式是稳定面。
 
 ## 快速开始
 
@@ -394,7 +394,7 @@ pnpm -r publish    # 八个包一起发;workspace:* 会换成真实版本号,先
 
 要留意的几处外部许可:
 
-- 渲染器 [OpenFilm](https://www.npmjs.com/package/openfilm)(MIT)锁定 `0.5.5`,`patches/openfilm@0.5.5.patch` 是对它的本地修补。
+- 渲染器 [OpenFilm](https://www.npmjs.com/package/openfilm)(MIT)锁定 `0.6.1`(直接使用上游 npm 原版,无本地补丁)。
 - agent 可以把 p5(LGPL-2.1)、GSAP(GSAP Standard License,不是 OSI 认可的开源许可)以及 three、lottie-web、KaTeX(MIT)复制进片子,许可见 [NOTICE.md](./NOTICE.md)。
 - agent 取用的开源字体(Google Fonts)是 OFL-1.1 许可。
 - 示例里带了几款开源字体的子集:Droid Sans / Droid Sans Fallback(Apache-2.0),JetBrains Mono 与 Noto Sans SC(OFL-1.1);清单与许可全文见 [NOTICE.md](./NOTICE.md)。

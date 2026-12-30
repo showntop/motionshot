@@ -30,8 +30,8 @@ describe('命令行边界', () => {
     expect(renderArgs()).toEqual(['film', 'render'])
     expect(renderArgs({ out: 'x.mp4', fps: 24, range: [1, 2.5] })).toEqual(['film', 'render', '1-2.5', '--out', 'x.mp4', '--fps', '24'])
     expect(renderArgs({ workers: 4 })).toEqual(['film', 'render', '--workers', '4'])
-    // 分段渲染只要画面:音轨单独混一次再接回去
-    expect(renderArgs({ out: 'x.mp4', silent: true })).toEqual(['film', 'render', '--out', 'x.mp4', '--silent'])
+    // 无补丁的 openfilm CLI 不接受 --silent:静音由 renderFilm 用 ffmpeg 无损剥离音轨实现
+    expect(renderArgs({ out: 'x.mp4', silent: true })).toEqual(['film', 'render', '--out', 'x.mp4'])
     process.env.MOTIONSHOT_RENDER_WORKERS = '6'
     try {
       expect(renderArgs()).toEqual(['film', 'render', '--workers', '6'])
@@ -109,11 +109,11 @@ describe.skipIf(process.env.MOTIONSHOT_NET !== '1')('真实渲染(需要 MOTIONS
     }
   }, 240_000)
 
-  it('补丁:页面没在 ready 里加载字体、画字时才要,宿主等它加载完再画一遍', async () => {
+  it('页面没在 ready 里加载字体、画字时才要,openfilm 0.6+ 原生等它加载完再画一遍', async () => {
     const dir = project()
     try {
       // openfilm 自带的一款字体:页面只在 canvas 上用它,DOM 里没有,ready 也不等它。
-      // 补丁前第一遍画字时它还没到(替代字体)、第二遍才到,同一个 t 两幅画面;补丁丢了这里就红。
+      // openfilm 0.6+ 已经在宿主内置迟到资源重画:同一个 t 两遍必须同画面。
       const fonts = join(dirname(dirname(openfilmBin())), 'library', 'text', 'text', 'files', 'fonts')
       mkdirSync(join(dir, 'assets'), { recursive: true })
       copyFileSync(join(fonts, 'SmileySans.woff2'), join(dir, 'assets', 'smiley.woff2'))
