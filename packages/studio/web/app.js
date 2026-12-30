@@ -115,10 +115,10 @@ const S = {
 }
 const clock = { t: 0, total: 0, playing: false }
 let docPlayRaf = 0
-const STATUS = { busy: '进行中', waiting: '待你确认', ready: '已成片', cut: '已排剪辑单 · 未渲染', empty: '还没开始' }
+const STATUS = { busy: 'In progress', waiting: 'Waiting on you', ready: 'Film delivered', cut: 'Cut · not rendered', empty: 'Not started' }
 /** 片子条上的一行状态,比大段状态短,免得把标签撑宽 */
-const FILM_STATUS = { busy: '进行中', waiting: '待你确认', ready: '已成片', cut: '已排单 · 未渲染', empty: '还没开始' }
-const STAGE = { treatment: '风格与叙事', script: '文案', look: '分镜与关键帧', sample: '样片' }
+const FILM_STATUS = { busy: 'In progress', waiting: 'Waiting on you', ready: 'Film delivered', cut: 'Cut · not rendered', empty: 'Not started' }
+const STAGE = { treatment: 'Style & story', script: 'Script', look: 'Shots & keyframes', sample: 'Sample' }
 
 async function api(path, body, method) {
   const init = body === undefined
@@ -496,7 +496,7 @@ function renderAll() {
     $('timeline').hidden = true
     $('overlay').hidden = true
     if (!S.sstate) {
-      $('stageLoadingText').textContent = '正在打开风格库…'
+      $('stageLoadingText').textContent = 'Opening the style library…'
       $('stageLoading').hidden = false
       $('stylePage').replaceChildren()
     }
@@ -509,7 +509,7 @@ function renderAll() {
     $('overlay').hidden = true
     // 状态还没读回来:先摆「正在打开」,别让人以为这个工作区是空的
     if (!S.wstate) {
-      $('stageLoadingText').textContent = '正在打开工作区…'
+      $('stageLoadingText').textContent = 'Opening the workspace…'
       $('stageLoading').hidden = false
       $('wsPage').replaceChildren()
     }
@@ -536,14 +536,14 @@ function workspaceDesc(workspace) {
 /** 收起/展开按钮:名字跟着状态走,悬停气泡与读屏都用它 */
 function syncSbToggle() {
   const toggle = $('sbToggle')
-  const label = S.sbCollapsed ? '展开侧栏' : '收起侧栏'
+  const label = S.sbCollapsed ? 'Expand sidebar' : 'Collapse sidebar'
   toggle.dataset.tip = label
   toggle.setAttribute('aria-label', label)
   toggle.setAttribute('aria-expanded', String(!S.sbCollapsed))
 }
 
 function renderNav() {
-  $('userLine').textContent = S.library?.llm ? '模型已连接' : '未配置模型 · 仅浏览'
+  $('userLine').textContent = S.library?.llm ? 'Model connected' : 'No model · browse only'
   $('userLine').classList.toggle('on', Boolean(S.library?.llm))
   $('navHome').classList.toggle('on', S.home && !S.settings)
   $('navStyles').classList.toggle('on', S.scope === 'styles' && !S.settings)
@@ -560,7 +560,7 @@ function renderSidebar() {
   if (!workspaces.length) {
     const empty = document.createElement('p')
     empty.className = 'wslist-empty'
-    empty.textContent = '还没有工作区。点上面「＋」建一个,或回首页说一句想做什么。'
+    empty.textContent = 'No workspaces yet. Use the “＋” above to create one, or say on the home page what you want to make.'
     list.append(empty)
     return
   }
@@ -578,7 +578,7 @@ function renderSidebar() {
     toggle.type = 'button'
     toggle.className = 'tree-toggle'
     toggle.setAttribute('aria-expanded', String(expanded))
-    toggle.setAttribute('aria-label', expanded ? `收起${workspace.title}` : `展开${workspace.title}`)
+    toggle.setAttribute('aria-label', expanded ? `Collapse ${workspace.title}` : `Expand ${workspace.title}`)
     toggle.innerHTML = ic('i-right')
     toggle.onclick = () => {
       if (S.openTrees.has(workspace.name)) S.openTrees.delete(workspace.name)
@@ -588,8 +588,8 @@ function renderSidebar() {
     const item = document.createElement('button')
     item.type = 'button'
     item.className = `wsitem${active ? ' active' : ''}`
-    item.title = `${workspace.title} · ${workspace.films.length} 部片子`
-    item.innerHTML = `${cover ? `<img class="wsthumb" src="${esc(cover)}" alt="">` : `<span class="wsthumb ph">${ic('i-folder')}</span>`}<span class="wscopy"><b>${esc(workspace.title)}</b><small>${workspace.films.length} 部片子</small></span>`
+    item.title = `${workspace.title} · ${workspace.films.length} films`
+    item.innerHTML = `${cover ? `<img class="wsthumb" src="${esc(cover)}" alt="">` : `<span class="wsthumb ph">${ic('i-folder')}</span>`}<span class="wscopy"><b>${esc(workspace.title)}</b><small>${workspace.films.length} films</small></span>`
     item.onclick = () => void openWorkspace(workspace.name).catch((error) => toast(error.message))
     row.append(toggle, item)
     tree.append(row)
@@ -609,7 +609,7 @@ function renderSidebar() {
       const add = document.createElement('button')
       add.type = 'button'
       add.className = 'wsfilm add'
-      add.innerHTML = `${ic('i-plus')}<span>加一部片子</span>`
+      add.innerHTML = `${ic('i-plus')}<span>Add a film</span>`
       add.onclick = () => {
         if (S.workspace !== workspace.name || S.home) {
           void openWorkspace(workspace.name).then(() => createFilm()).catch((error) => toast(error.message))
@@ -633,7 +633,7 @@ function renderTop() {
   // 工作区层的状态本身就是工作区;片子的状态里工作区是它的一个字段
   const workspace = S.scope === 'workspace' ? st : st?.workspace
   const filmTitle = !S.home && S.scope === 'film' ? st?.title ?? S.film ?? '' : ''
-  $('wsTitle').textContent = S.home ? '选择工作区' : S.scope === 'styles' ? '风格库' : workspace?.title ?? '…'
+  $('wsTitle').textContent = S.home ? 'Pick a workspace' : S.scope === 'styles' ? 'Styles' : workspace?.title ?? '…'
   $('wsFilmTitle').textContent = filmTitle
   $('wsFilmTitle').hidden = !filmTitle
   $('wsSep').hidden = !filmTitle
@@ -647,14 +647,14 @@ function renderTop() {
   $('wsBrief').textContent = S.home || S.scope === 'workspace' || S.scope === 'styles' || filmTitle ? '' : workspaceDesc(workspace)
   // 视图切换只属于有内容的片子页
   $('viewSeg').hidden = S.home || S.scope !== 'film' || filmIsEmpty() || Boolean(S.state?.pending?.plans?.length)
-  $('savePill').querySelector('span').textContent = S.scope === 'styles' ? `${st?.entries?.length ?? 0} 套风格` : st?.savedAt ? `已落盘 ${wallClock(st.savedAt)}` : '还没有写文件'
+  $('savePill').querySelector('span').textContent = S.scope === 'styles' ? `${st?.entries?.length ?? 0} styles` : st?.savedAt ? `Saved ${wallClock(st.savedAt)}` : 'No files written yet'
   $('draftPill').replaceChildren()
   // 只有工作区还没落盘时在这里提醒:片子层的改动直接落在片子里,没有"改到一半没合并"这回事
   if (st?.draft === true) {
     const pill = document.createElement('span')
     pill.className = 'draftpill'
-    pill.title = '这个工作区还没落盘:聊一句、改设定、加片子或传封面后才真正建出来。'
-    pill.innerHTML = '<i></i>未落盘'
+    pill.title = 'This workspace is not on disk yet: chat, change settings, add a film or upload a cover and it gets created.'
+    pill.innerHTML = '<i></i>Draft'
     $('draftPill').append(pill)
   }
 }
@@ -755,32 +755,32 @@ const caseCats = () => ['全部', ...new Set(activeCases().map((item) => item.ca
 /** 项目模板:建项目时点一个,把说法填进输入框。上面是结构,不是样片画面 */
 const PROJECT_TEMPLATES = [
   {
-    tag: '系列课程',
-    note: '多支 3 分钟左右的课,每支只讲一件事',
-    films: '每集一个知识点,片头片尾共用',
-    board: '<span class="ps ps-series"><i class="on"><b>01</b><em>这一集</em></i><i><b>02</b><em>下一集</em></i><i><b>03</b><em>再一集</em></i><i><b>04</b><em>还能续</em></i></span>',
-    say: '我要做一套系列课程:每支 3 分钟左右,每支只讲一件事。先帮我把课程整体规划出来,再一支一支做。',
+    tag: 'Course series',
+    note: 'Several ~3-minute lessons, each on one thing',
+    films: 'One idea per episode, shared intro and outro',
+    board: '<span class="ps ps-series"><i class="on"><b>01</b><em>This episode</em></i><i><b>02</b><em>Next</em></i><i><b>03</b><em>And one more</em></i><i><b>04</b><em>Keep going</em></i></span>',
+    say: 'I want to make a course series: several films of about 3 minutes each, each covering exactly one idea. Help me plan the whole course first, then make the films one by one.',
   },
   {
-    tag: '品牌片头 + 短片',
-    note: '先做片头定调,再做几支知识短片',
-    films: '先做片头,后面几支沿用同一套光',
-    board: '<span class="ps ps-brand"><i class="on wide"><b>片头</b><em>先定调</em></i><i><b>01</b><em>短片</em></i><i><b>02</b><em>短片</em></i><i><b>03</b><em>短片</em></i></span>',
-    say: '我要给频道做一套片头和知识短片:先做片头把调性定下来,后面几支短片都沿用同一套光效与配色。',
+    tag: 'Brand sting + shorts',
+    note: 'Set the tone with the intro, then a few knowledge shorts',
+    films: 'The sting first; the shorts reuse the same light',
+    board: '<span class="ps ps-brand"><i class="on wide"><b>Sting</b><em>Tone first</em></i><i><b>01</b><em>Short</em></i><i><b>02</b><em>Short</em></i><i><b>03</b><em>Short</em></i></span>',
+    say: 'I want a title sting and a set of knowledge shorts for my channel: the sting sets the tone, and the shorts that follow reuse the same glow and palette.',
   },
   {
-    tag: '产品发布',
-    note: '主片、竖屏切片、倒计时',
-    films: '一支主片,再切竖屏和倒计时',
-    board: '<span class="ps ps-launch"><i class="on main"><b>主片</b><em>把事讲清</em></i><i class="tall"><b>竖屏</b><em>切片</em></i><i class="count"><b>3</b><em>倒计时</em></i></span>',
-    say: '我要给一个产品做发布物料:一支主片、一支竖屏切片、一支倒计时。先帮我规划这个项目该有哪些片子。',
+    tag: 'Product launch',
+    note: 'Main film, vertical cutdown, countdown',
+    films: 'One main film, plus a vertical cut and a countdown',
+    board: '<span class="ps ps-launch"><i class="on main"><b>Main</b><em>Tell it straight</em></i><i class="tall"><b>Vertical</b><em>Cutdown</em></i><i class="count"><b>3</b><em>Countdown</em></i></span>',
+    say: 'I want launch material for a product: one main film, one vertical cutdown and a countdown. Help me plan what films this project needs first.',
   },
   {
-    tag: '活动宣传',
-    note: '预热、主片、回顾各一支',
-    films: '三支片子排在一条时间线上',
-    board: '<span class="ps ps-event"><i><b>预热</b><em>先把人请来</em></i><i class="on"><b>主片</b><em>当天这一支</em></i><i><b>回顾</b><em>结束后再发</em></i></span>',
-    say: '我要给一场活动做宣传:预热、主片、回顾各一支。先把整体规划聊出来。',
+    tag: 'Event promo',
+    note: 'Teaser, main film and recap',
+    films: 'Three films on one timeline',
+    board: '<span class="ps ps-event"><i><b>Teaser</b><em>Get people in</em></i><i class="on"><b>Main</b><em>On the day</em></i><i><b>Recap</b><em>After it ends</em></i></span>',
+    say: 'I want to promote an event: a teaser, the main film and a recap. Let us talk through the overall plan first.',
   },
 ]
 
@@ -788,8 +788,8 @@ const PROJECT_TEMPLATES = [
 const homeDraft = { film: '', project: '' }
 
 const HOME_COPY = {
-  film: { title: '今天想做一支什么片子?', sub: '说一句就行:主题、给谁看、多长时间。agent 会开好片子带你进去。', placeholder: '说说你要的片子…' },
-  project: { title: '今天想做一个什么项目?', sub: '多支片子共用一套设定与规划。先说项目要做什么、给谁看、什么调性。', placeholder: '说说这个项目:做什么、给谁看、什么调性…' },
+  film: { title: 'What film do you want today?', sub: 'One sentence is enough: topic, audience, length. The agent opens the film and takes you in.', placeholder: 'Describe the film you want…' },
+  project: { title: 'What project do you want today?', sub: 'Several films sharing one set of settings and a plan. Say what the project is, for whom, and in what tone.', placeholder: 'Describe this project: what, for whom, in what tone…' },
 }
 
 function renderHome() {
@@ -824,11 +824,11 @@ function filmCard(item, role) {
     .slice(0, 3)
     .map((tag) => `<span>${esc(tag)}</span>`)
     .join('')
-  const time = item.seconds ? `${item.seconds} 秒` : ''
+  const time = item.seconds ? `${item.seconds}s` : ''
   const poster = item.posterUrl ? `<img src="${esc(item.posterUrl)}" alt="" loading="lazy">` : ''
   const kicker = item.style ? `<p class="reel-kicker">${esc(item.style)}</p>` : ''
   return `<article class="reel is-${role}">
-    <button type="button" class="reel-stage" data-reel="${esc(item.id)}" aria-label="播放${esc(item.title)}">
+    <button type="button" class="reel-stage" data-reel="${esc(item.id)}" aria-label="Play ${esc(item.title)}">
       ${poster}
       <span class="reel-play" aria-hidden="true">${ic('i-play', 'ic')}</span>
       ${time ? `<span class="reel-time">${esc(time)}</span>` : ''}
@@ -876,13 +876,13 @@ function closeReel() {
 }
 
 function sourceLinkLabel(cat) {
-  if (/GitHub/.test(cat)) return '仓库'
-  if (/B站/.test(cat)) return '原片'
-  return '原文'
+  if (/GitHub/.test(cat)) return 'Repo'
+  if (/B站/.test(cat)) return 'Original video'
+  return 'Source'
 }
 
 function hotCard(item, index) {
-  const cat = item.cat || '热点'
+  const cat = item.cat || 'Trending'
   const photo = item.image ? `<img src="${esc(item.image)}" alt="" loading="lazy" onerror="this.remove()">` : ''
   const link = item.url
     ? `<a class="hot-link" href="${esc(item.url)}" target="_blank" rel="noreferrer">${esc(sourceLinkLabel(cat))}</a>`
@@ -924,7 +924,7 @@ function renderHomeHot(mode) {
     return
   }
   const count = $('homeHotCount')
-  if (count) count.textContent = `${topics.length} 条`
+  if (count) count.textContent = `${topics.length} topics`
   row.innerHTML = topics.map((item, index) => hotCard(item, index)).join('')
 }
 
@@ -948,7 +948,7 @@ function renderHomeIdeas(mode) {
     $('homeMore').hidden = true
     if (project) {
       project.hidden = false
-      project.innerHTML = `<div class="reel-head"><p class="reel-title">先选一种做法</p><span>${PROJECT_TEMPLATES.length} 种</span></div><div class="project-grid">${PROJECT_TEMPLATES.map(projectCard).join('')}</div>`
+      project.innerHTML = `<div class="reel-head"><p class="reel-title">Pick a way to start</p><span>${PROJECT_TEMPLATES.length} ways</span></div><div class="project-grid">${PROJECT_TEMPLATES.map(projectCard).join('')}</div>`
     }
     return
   }
@@ -959,7 +959,7 @@ function renderHomeIdeas(mode) {
   renderHomeHot('film')
   if (films.length) {
     reel.hidden = false
-    reel.innerHTML = `<div class="reel-head"><p class="reel-title">样片</p><span>${films.length} 支</span></div><div class="reel-grid">${filmWall(films)}</div>`
+    reel.innerHTML = `<div class="reel-head"><p class="reel-title">Showcase</p><span>${films.length} films</span></div><div class="reel-grid">${filmWall(films)}</div>`
     if (ideaHead) ideaHead.hidden = true
     if (ideaBlock) ideaBlock.hidden = true
     box.hidden = true
@@ -982,20 +982,20 @@ function renderHomeIdeas(mode) {
   const list = S.homeAll ? ideas : ideas.slice(0, 6)
   box.innerHTML = list.map((item) => `<button class="idea" data-case="${item.index}"><b>${esc(item.tag)}</b><small>${esc(item.note)}</small></button>`).join('')
   $('homeMore').hidden = ideas.length <= 6
-  $('homeMore').textContent = S.homeAll ? '收起' : `全部 ${ideas.length} 个灵感 ›`
+  $('homeMore').textContent = S.homeAll ? 'Show less' : `All ${ideas.length} ideas ›`
 }
 
 /** 首页发出去:做片子就直接开一部片子再说;建项目则进工作区层的对话(聊共同约束与规划) */
 async function sendFromHome() {
   const text = $('homeAsk').value.trim()
-  if (!text) return toast('先说说你想做什么')
-  if (!S.library?.llm) return toast('没有配置模型:先在左下角「设置」里把模型配好')
-  if (S.streaming) return toast('这一轮还在进行,等它结束再回首页')
+  if (!text) return toast('Say what you want first')
+  if (!S.library?.llm) return toast('No model configured: set one in “Settings” at the bottom left')
+  if (S.streaming) return toast('A round is still running; wait for it before going home')
   const mode = S.askMode === 'project' ? 'project' : 'film'
   const kept = S.refs.slice()
   $('homeAsk').value = ''
   if (mode === 'project') {
-    if (kept.length) toast('项目先聊规划,附件等第一支片子再附')
+    if (kept.length) toast('Projects start with planning; attachments wait for the first film')
     openDraftWorkspace()
     $('draft').value = text
     await send()
@@ -1012,7 +1012,7 @@ async function sendFromHome() {
     await send()
   } catch (error) {
     S.refs = kept
-    toast(`没能开片子:${error.message}`)
+    toast(`Couldn't open a film: ${error.message}`)
   }
 }
 
@@ -1128,19 +1128,19 @@ function initHome() {
 
 // ───────── 工作区页:片子为主,规划对照,共同约束 ─────────
 const WS_FIELDS = [
-  ['背景', 'background', '这个系列为什么值得做'],
-  ['意图', 'intent', '想让人记住什么'],
-  ['目标', 'goals', '看完之后能做什么'],
-  ['受众', 'audience', '主要讲给谁听'],
-  ['平台', 'platform', '发在哪个平台'],
-  ['风格', 'style', '画面与语气的气质'],
+  ['Background', 'background', 'Why this series deserves making'],
+  ['Intent', 'intent', 'What should stick with people'],
+  ['Goals', 'goals', 'What viewers can do afterwards'],
+  ['Audience', 'audience', 'Who this mainly speaks to'],
+  ['Platform', 'platform', 'Where it will be posted'],
+  ['Style', 'style', 'The look and the tone'],
 ]
 
 /** 规划的总述:几部、合计多长 */
 const planSum = (rows) => {
   const total = rows.reduce((sum, row) => sum + (Number(row.seconds) || 0), 0)
-  const span = total >= 60 ? `约 ${Math.round(total / 60)} 分钟` : total > 0 ? `${Math.round(total)} 秒` : ''
-  return rows.length ? `${rows.length} 部${span ? ` · ${span}` : ''}` : '还没定'
+  const span = total >= 60 ? `~${Math.round(total / 60)} min` : total > 0 ? `${Math.round(total)}s` : ''
+  return rows.length ? `${rows.length} films${span ? ` · ${span}` : ''}` : 'Not planned yet'
 }
 
 function renderWorkspace() {
@@ -1161,13 +1161,13 @@ function renderWorkspace() {
   const firstRow = rows[0]
   // 标题行只留短标签,括号里的补充说明留给下面的共同约束
   const short = (value) => String(value ?? '').split(/[(:：]/)[0].trim()
-  const meta = [['平台', st.platform], ['风格', st.style], ['受众', st.audience]]
+  const meta = [['Platform', st.platform], ['Style', st.style], ['Audience', st.audience]]
     .filter(([, value]) => value)
     .map(([label, value]) => [label, short(value), value])
-  const counts = [`片子 ${films.length} 部`, rows.length ? `规划 ${rows.length} 部` : '还没有规划']
+  const counts = [`${films.length} films`, rows.length ? `${rows.length} planned` : 'No plan yet']
   const primary = firstRow
-    ? `<button class="btn btn-dark btn-compact" data-plan-start="0" title="按第一集直接开始,不用再打一遍">${ic('i-play')}开始第一片</button>`
-    : `<button class="btn btn-dark btn-compact" data-plan-edit>${ic('i-book')}写规划</button>`
+    ? `<button class="btn btn-dark btn-compact" data-plan-start="0" title="Start straight from episode one, no retyping">${ic('i-play')}Start the first film</button>`
+    : `<button class="btn btn-dark btn-compact" data-plan-edit>${ic('i-book')}Write a plan</button>`
   /** 小节的序号:像一份项目档案,01 / 02 / 03 顺着读下来 */
   let sectionIndex = 0
   const sectionHead = (title, small = '', action = '') =>
@@ -1178,49 +1178,49 @@ function renderWorkspace() {
       <header class="wsp-masthead">
         <div class="wsp-masthead-top">
           <div class="wsp-eyebrow">
-            <span class="wsp-kicker">系列项目</span>
+            <span class="wsp-kicker">Series project</span>
             ${counts.map((text) => `<span class="wsp-dot" aria-hidden="true"></span><span>${text}</span>`).join('')}
           </div>
           <div class="wsp-actions">
-            <button class="btn btn-compact" data-edit>编辑设定</button>
-            ${films.length ? '' : `<button class="btn btn-compact" data-add title="开一部空片,内容由你来定">${ic('i-plus')}加一部</button>${primary}`}
+            <button class="btn btn-compact" data-edit>Edit settings</button>
+            ${films.length ? '' : `<button class="btn btn-compact" data-add title="Open an empty film; you decide the content">${ic('i-plus')}Add a film</button>${primary}`}
           </div>
         </div>
         <div class="wsp-masthead-main">
           <div class="wsp-titleblock">
             <h1>${esc(st.title ?? st.name)}</h1>
-            <p class="wsp-desc${st.description ? '' : ' empty'}">${esc(st.description || '还没定一句话。先在右边聊聊:这个项目要做什么、给谁看、什么调性。')}</p>
+            <p class="wsp-desc${st.description ? '' : ' empty'}">${esc(st.description || 'No one-liner yet. Chat on the right: what is this project, for whom, in what tone.')}</p>
           </div>
           ${st.coverUrl ? `<span class="wsp-cover"><img src="${esc(st.coverUrl)}" alt=""></span>` : ''}
         </div>
         <div class="wsp-mastfoot">
           ${meta.length
             ? `<div class="wsp-meta">${meta.map(([label, value, full]) => `<span title="${esc(full)}"><i>${label}</i>${esc(value)}</span>`).join('')}</div>`
-            : '<span class="wsp-meta-hint">平台、风格、受众定了之后会摆在这里</span>'}
-          <span class="wsp-complete" title="每聊定一项共同约束,这里就填上一格">
-            <span>设定 <b>${filled}/${WS_FIELDS.length}</b></span>
+            : '<span class="wsp-meta-hint">Platform, style and audience land here once they are set</span>'}
+          <span class="wsp-complete" title="Each shared constraint you settle fills one slot">
+            <span>Set <b>${filled}/${WS_FIELDS.length}</b></span>
             <span class="wsp-complete-bars" aria-hidden="true">${fields.map(([, , value]) => `<i class="${String(value ?? '').trim() ? 'on' : ''}"></i>`).join('')}</span>
           </span>
         </div>
-        ${st.draft ? '<p class="wsp-draft">这个项目还没保存:聊一句或改一下设定,它才真正建出来;什么都不做就离开,不会留下任何东西。</p>' : ''}
+        ${st.draft ? '<p class="wsp-draft">This project is not saved yet: chat once or change a setting and it becomes real; leave without doing anything and nothing is left behind.</p>' : ''}
       </header>
       ${films.length ? `<section class="wsp-section">
-        ${sectionHead('片子', `${films.length} 部`, `<button class="btn btn-compact" data-add>${ic('i-plus')}加一部</button>`)}
+        ${sectionHead('Films', `${films.length} in total`, `<button class="btn btn-compact" data-add>${ic('i-plus')}Add a film</button>`)}
         <div class="wsp-films">${films.map(filmCardHtml).join('')}</div>
       </section>` : ''}
       <section class="wsp-section">
-        ${sectionHead('剧集规划', planSum(rows), `<button class="btn btn-compact" data-plan-edit>${rows.length ? '改规划' : '写规划'}</button>`)}
+        ${sectionHead('Series plan', planSum(rows), `<button class="btn btn-compact" data-plan-edit>${rows.length ? 'Edit plan' : 'Write a plan'}</button>`)}
         ${plan?.note ? `<p class="wsp-plan-note">${esc(plan.note)}</p>` : ''}
         ${rows.length
           ? `<ol class="wsp-series">${rows.map((row, index) => seriesCardHtml(row, index, filmByTitle.get(row.title))).join('')}</ol>`
           : `<div class="wsp-empty">
               <div class="wsp-empty-strip" aria-hidden="true"><i></i><i></i><i></i></div>
-              <div class="wsp-empty-copy"><b>还没有剧集规划</b><p>在右边说一句「帮我规划 15 片,每片讲什么」,agent 会写好;也可以点右上「写规划」自己排。</p></div>
+              <div class="wsp-empty-copy"><b>No series plan yet</b><p>Say on the right “plan 15 films and what each one covers” and the agent will draft it — or click “Write a plan” to lay it out yourself.</p></div>
             </div>`}
       </section>
       <section class="wsp-section">
-        ${sectionHead('共同约束', '这个项目里每部片子都照着做')}
-        <dl class="wsp-fields">${fields.map(([label, key, value, hint]) => `<div class="wsp-field${human.has(key) ? ' human' : ''}${String(value ?? '').trim() ? '' : ' empty'}"><dt>${label}${human.has(key) ? '<em title="你手改过的字段,agent 不再覆盖">你改过</em>' : ''}</dt><dd>${String(value ?? '').trim() ? esc(value) : `<span class="wsp-todo">待定</span><small>${esc(hint)}</small>`}</dd></div>`).join('')}</dl>
+        ${sectionHead('Shared constraints', 'Every film in this project follows these')}
+        <dl class="wsp-fields">${fields.map(([label, key, value, hint]) => `<div class="wsp-field${human.has(key) ? ' human' : ''}${String(value ?? '').trim() ? '' : ' empty'}"><dt>${label}${human.has(key) ? '<em title="You edited this by hand; the agent will not overwrite it">hand-edited</em>' : ''}</dt><dd>${String(value ?? '').trim() ? esc(value) : `<span class="wsp-todo">To decide</span><small>${esc(hint)}</small>`}</dd></div>`).join('')}</dl>
       </section>
     </div>`
   syncWorkspaceProgress()
@@ -1491,35 +1491,35 @@ function syncWorkspaceProgress() {
 
 /** 片子卡:有封面就铺满,没有就用片场感的渐层,状态与时长压在画面上 */
 function filmCardHtml(film) {
-  const seconds = film.seconds ? `${Math.round(film.seconds * 10) / 10} 秒` : ''
+  const seconds = film.seconds ? `${Math.round(film.seconds * 10) / 10}s` : ''
   return `<div class="wsp-film-card">
     <button class="wsp-film" data-film="${esc(film.name)}">
       <span class="wsp-thumb${film.thumb ? '' : ' ph'}">${film.thumb ? `<img src="${esc(film.thumb)}" alt="" loading="lazy">` : ic('i-film')}<span class="wsp-film-st ${esc(film.status)}">${esc(FILM_STATUS[film.status] ?? '')}</span>${seconds ? `<span class="wsp-film-sec">${seconds}</span>` : ''}</span>
       <span class="wsp-film-title">${esc(film.title)}</span>
     </button>
-    <button class="film-more" data-film-menu="${esc(film.name)}" title="改片名 / 删除这部片子" aria-label="《${esc(film.title)}》的更多操作">${ic('i-more')}</button>
+    <button class="film-more" data-film-menu="${esc(film.name)}" title="Rename / delete this film" aria-label="More actions for “${esc(film.title)}”">${ic('i-more')}</button>
   </div>`
 }
 
 /** 规划卡:整张可点。已开出来的直接打开;没开的填进对话框,由 agent 展开 */
 function seriesCardHtml(row, index, film) {
   const opened = Boolean(film)
-  const seconds = Number(row.seconds) > 0 ? `${Math.round(Number(row.seconds))} 秒` : ''
+  const seconds = Number(row.seconds) > 0 ? `${Math.round(Number(row.seconds))}s` : ''
   const attrs = opened
-    ? `data-film="${esc(film.name)}" title="打开《${esc(row.title)}》"`
-    : `data-plan-row="${esc(row.id)}" data-plan-index="${index}" title="把这一集填进右边对话框,回车后 agent 开片"`
+    ? `data-film="${esc(film.name)}" title="Open “${esc(row.title)}”"`
+    : `data-plan-row="${esc(row.id)}" data-plan-index="${index}" title="Fill this episode into the dialog on the right; the agent opens the film when you send"`
   return `<li><button class="wsp-ep${opened ? ' on' : ''}" ${attrs}>
     <span class="wsp-ep-top"><span class="wsp-ep-no mono">${String(index + 1).padStart(2, '0')}</span><span class="wsp-ep-sec">${seconds}</span></span>
     <b class="wsp-ep-title">${esc(row.title)}</b>
     <span class="wsp-ep-say">${esc(row.say ?? '')}</span>
-    <span class="wsp-ep-foot"><span class="wsp-ep-state${opened ? ' on' : ''}">${opened ? '已开' : '未开'}</span><span class="wsp-ep-go">${opened ? '打开' : '开片'}${ic('i-right')}</span></span>
+    <span class="wsp-ep-foot"><span class="wsp-ep-state${opened ? ' on' : ''}">${opened ? 'Opened' : 'Not yet'}</span><span class="wsp-ep-go">${opened ? 'Open' : 'Start it'}${ic('i-right')}</span></span>
   </button></li>`
 }
 
 /** 规划的一行:序号、片名、要表达什么、预计时长;flag 标出这一行有没有已经开成片子 */
 function planRowHtml(row, index, action = '', flag = '') {
-  const seconds = Number(row.seconds) > 0 ? `${Math.round(Number(row.seconds))} 秒` : ''
-  const opened = flag === '已开'
+  const seconds = Number(row.seconds) > 0 ? `${Math.round(Number(row.seconds))}s` : ''
+  const opened = flag === 'Opened'
   return `<li class="ws-plan-row${opened ? ' opened' : ''}"><span class="chapter-no mono">${String(index + 1).padStart(2, '0')}</span><span class="ws-plan-title" title="${esc(row.title)}">${esc(row.title)}</span><span class="ws-plan-say">${esc(row.say ?? '')}</span><span class="ws-plan-sec">${seconds}</span>${flag ? `<span class="ws-plan-flag${opened ? ' on' : ''}">${flag}</span>` : ''}${action}</li>`
 }
 
@@ -1560,15 +1560,15 @@ function fillFromPlanRow(id, index) {
 /** 规划编辑:整份替换。改过的行记成"用户手改过",agent 的 update_plan 不再覆盖 */
 function planDialog() {
   const workspace = S.scope === 'workspace' ? S.wstate : S.state?.workspace
-  if (!workspace) return toast('先选一个工作区')
+  if (!workspace) return toast('Pick a workspace first')
   const current = workspace.plan ?? { films: [] }
   const rows = (current.films ?? []).map((row) => ({ id: row.id, title: row.title ?? '', say: row.say ?? '', seconds: row.seconds ? String(row.seconds) : '' }))
   const body = document.createElement('div')
   body.className = 'form'
-  body.insertAdjacentHTML('beforeend', '<p class="dlg-note">整体规划:打算做哪些片子、每部表达什么。顺序就是制作顺序。它只是参考,不与任何片子绑定;你在这里改过的行,agent 不会再覆盖。</p>')
+  body.insertAdjacentHTML('beforeend', '<p class="dlg-note">The series plan: which films to make and what each one says. Order is production order. It is a reference only, not bound to any film; rows you edit here will not be overwritten by the agent.</p>')
   const note = document.createElement('div')
   note.className = 'field'
-  note.innerHTML = `<label for="plan-note">总述<small>这份规划怎么来的、要注意什么</small></label><textarea class="inp" id="plan-note" rows="2" spellcheck="false">${esc(current.note ?? '')}</textarea>`
+  note.innerHTML = `<label for="plan-note">Summary<small>Where this plan came from, what to keep in mind</small></label><textarea class="inp" id="plan-note" rows="2" spellcheck="false">${esc(current.note ?? '')}</textarea>`
   body.append(note)
   const list = document.createElement('div')
   list.className = 'plan-rows'
@@ -1578,7 +1578,7 @@ function planDialog() {
     rows.forEach((row, index) => {
       const item = document.createElement('div')
       item.className = 'plan-row'
-      item.innerHTML = `<span class="chapter-no mono">${String(index + 1).padStart(2, '0')}</span><input class="inp" data-f="title" placeholder="片名" value="${esc(row.title)}" autocomplete="off"><input class="inp" data-f="say" placeholder="这一部要表达什么" value="${esc(row.say)}" autocomplete="off"><input class="inp plan-sec" data-f="seconds" placeholder="秒" value="${esc(row.seconds)}" autocomplete="off" inputmode="numeric"><button class="foot-btn icon-btn" data-up title="上移">${ic('i-up')}</button><button class="foot-btn icon-btn" data-down title="下移">${ic('i-down')}</button><button class="foot-btn icon-btn" data-del title="删掉这一行">${ic('i-x')}</button>`
+      item.innerHTML = `<span class="chapter-no mono">${String(index + 1).padStart(2, '0')}</span><input class="inp" data-f="title" placeholder="Film title" value="${esc(row.title)}" autocomplete="off"><input class="inp" data-f="say" placeholder="What this film says" value="${esc(row.say)}" autocomplete="off"><input class="inp plan-sec" data-f="seconds" placeholder="sec" value="${esc(row.seconds)}" autocomplete="off" inputmode="numeric"><button class="foot-btn icon-btn" data-up title="Move up">${ic('i-up')}</button><button class="foot-btn icon-btn" data-down title="Move down">${ic('i-down')}</button><button class="foot-btn icon-btn" data-del title="Delete this row">${ic('i-x')}</button>`
       for (const node of item.querySelectorAll('[data-f]')) node.oninput = () => { row[node.dataset.f] = node.value }
       item.querySelector('[data-up]').onclick = () => {
         if (index === 0) return
@@ -1598,7 +1598,7 @@ function planDialog() {
     })
     const add = document.createElement('button')
     add.className = 'btn btn-compact'
-    add.innerHTML = `${ic('i-plus')}加一行`
+    add.innerHTML = `${ic('i-plus')}Add a row`
     add.onclick = () => {
       rows.push({ id: '', title: '', say: '', seconds: '' })
       paint()
@@ -1617,12 +1617,12 @@ function planDialog() {
       await patch(`/api/workspaces/${S.workspace}`, { plan: { ...(noteText ? { note: noteText } : {}), films } })
       closeDialog()
       await refresh()
-      toast('规划已保存:开片子时 agent 会照着它取材')
+      toast('Plan saved: the agent will draw from it when opening films')
     } catch (error) {
-      toast(`没有保存:${error.message}`)
+      toast(`Not saved: ${error.message}`)
     }
   }
-  dialog('整体规划', body, [['取消', closeDialog], ['保存', save, true]], true)
+  dialog('Series plan', body, [['Cancel', closeDialog], ['Save', save, true]], true)
 }
 
 /** 概览里的一行旁白:显示这部片子定下的供应商与音色,点开同一个音色弹窗 */
@@ -1976,9 +1976,9 @@ function scriptHeadHtml(st, script) {
           look.changedStills?.length ? `关键帧变了 ${look.changedStills.join('、')}` : '',
           look.removed?.length ? `删了 ${look.removed.join('、')}` : '',
         ].filter(Boolean)
-        status = `<span class="sc-pill warn" title="${esc(`分镜与关键帧确认之后又改过:${bits.join(';')}。改了分镜或重出关键帧后要重新确认。`)}">已确认 · 有改动</span>`
+        status = `<span class="sc-pill warn" title="${esc(`Shots or keyframes changed after approval: ${bits.join('; ')}. Confirm again after changing shots or re-rendering keyframes.`)}">Approved · changed</span>`
       } else if (pendingLook) {
-        status = `<span class="sc-pill warn" title="分镜与关键帧正在等你确认:在确认页逐镜看一遍,批准或提出要改的镜头。">待你确认</span>`
+        status = `<span class="sc-pill warn" title="Shots & keyframes are waiting on you: review them shot by shot on the confirm page, then approve or point out what to change.">Waiting on you</span>`
       } else {
         status = `<span class="sc-pill" title="分镜与关键帧还没确认:出齐每拍关键帧后,在确认页一起确认分镜表与关键帧。">未确认</span>`
       }
@@ -1987,57 +1987,57 @@ function scriptHeadHtml(st, script) {
       const tip = `文案已确认${script.approvedAt ? `(${new Date(script.approvedAt).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })})` : ''}。改哪一拍只有那一拍会过期,旁白与时长照旧。`
       status = `<span class="sc-pill ok" title="${esc(tip)}">${ic('i-check')}已确认${when}</span>`
     } else if (script.stale) {
-      const tip = `确认之后又改了 ${changed.length} 拍:${changed.join('、')}。改动的拍要重新配旁白并回填时长。`
-      status = `<span class="sc-pill warn" title="${esc(tip)}">已确认 · 改动了 ${changed.length} 拍</span>`
+      const tip = `Changed ${changed.length} beats after approval: ${changed.join(', ')}. Those beats need narration re-synthesized and durations backfilled.`
+      status = `<span class="sc-pill warn" title="${esc(tip)}">Approved · ${changed.length} ${changed.length === 1 ? 'beat' : 'beats'} changed</span>`
     } else {
-      const tip = `文案还没确认${pendingScript ? ':agent 正在等你确认' : ''}。确认后才能进分镜确认与整片渲染。`
-      status = `<span class="sc-pill" title="${esc(tip)}">未确认</span>`
+      const tip = `The script is not confirmed yet${pendingScript ? ': the agent is waiting on you' : ''}. Shot confirmation and full rendering come after.`
+      status = `<span class="sc-pill" title="${esc(tip)}">Not confirmed</span>`
     }
   }
   const modeBadge = script.exists
-    ? `<span class="sc-pill sc-mode-pill" title="${esc(modeTip)} · 叙事方式由已写出的执行文档决定:要换模式得先把文档删掉重来">${ic('i-lock')}${mode === 'script' ? '文案驱动' : '画面驱动'}</span>`
+    ? `<span class="sc-pill sc-mode-pill" title="${esc(modeTip)} · The narrative mode is set by the written script document: to switch, delete the document and start over">${ic('i-lock')}${mode === 'script' ? 'script-driven' : 'visual-driven'}</span>`
     : ''
   let voice = ''
   if (script.exists && mode === 'script' && script.approved && !busy && need.length) {
     const canRevoice = Boolean(S.library?.llm)
-    const tip = `已确认的文案里还有这些拍没有可用旁白:${need.join('、')}${canRevoice ? ' · 点一下让 agent 重配' : ''}`
+    const tip = `These approved beats still have no narration: ${need.join(', ')}${canRevoice ? ' · click to have the agent redo them' : ''}`
     voice = canRevoice
-      ? `<button class="sc-pill sc-voice-btn" type="button" data-doc-revoice title="${esc(tip)}">${ic('i-mic')}重配旁白 ${need.length}</button>`
-      : `<span class="sc-pill sc-voice-note" title="${esc(tip)}">${ic('i-mic')}缺旁白 ${need.length}</span>`
+      ? `<button class="sc-pill sc-voice-btn" type="button" data-doc-revoice title="${esc(tip)}">${ic('i-mic')}Re-voice ${need.length}</button>`
+      : `<span class="sc-pill sc-voice-note" title="${esc(tip)}">${ic('i-mic')}No voice ${need.length}</span>`
   }
   const preambleToggle = script.preamble?.trim()
-    ? `<button class="sc-pill sc-preamble-btn${S.docPreambleOpen ? ' on' : ''}" type="button" data-preamble-toggle aria-expanded="${S.docPreambleOpen}" title="看这份文档开头写的口径">${ic('i-book')}口径</button>`
+    ? `<button class="sc-pill sc-preamble-btn${S.docPreambleOpen ? ' on' : ''}" type="button" data-preamble-toggle aria-expanded="${S.docPreambleOpen}" title="Read the framing at the top of this document">${ic('i-book')}Framing</button>`
     : ''
   let confirm = ''
   if (mode === 'script' && script.exists) {
     if (pendingScript) {
-      confirm = `<button class="btn btn-accent" type="button" data-script-confirm ${busy ? 'disabled' : ''} title="${busy ? '这一轮还在进行' : '批准文案:agent 会接着往下做'}">批准文案并继续</button>`
+      confirm = `<button class="btn btn-accent" type="button" data-script-confirm ${busy ? 'disabled' : ''} title="${busy ? 'A round is still running' : 'Approve the script: the agent continues from there'}">Approve script & continue</button>`
     } else {
       const missing = beats.filter((beat) => !(beat.fields.say ?? '').trim()).map((beat) => beat.id)
       const done = script.approved && !script.stale
       const disabled = busy || beats.length === 0 || missing.length > 0 || done
-      let label = done ? '文案已确认' : script.stale ? '确认新版文案' : '确认文案'
-      if (!disabled && need.length > 0) label = '确认并配旁白'
-      const why = missing.length ? `这些拍还缺口播:${missing.join('、')}`
-        : beats.length === 0 ? '还没有拍'
-          : done ? '文案已确认且没有改动'
-            : busy ? '这一轮还在进行,等它结束再确认'
-              : '确认文案后 agent 才能进分镜确认与整片渲染'
-      const voiceWhy = !done && !missing.length && !busy && need.length ? ` · 这些拍要配旁白:${need.join('、')}` : ''
+      let label = done ? 'Script approved' : script.stale ? 'Approve the new version' : 'Approve script'
+      if (!disabled && need.length > 0) label = 'Approve & voice'
+      const why = missing.length ? `These beats are still missing narration: ${missing.join(', ')}`
+        : beats.length === 0 ? 'No beats yet'
+          : done ? 'The script is approved and unchanged'
+            : busy ? 'A round is still running; wait for it before confirming'
+              : 'The agent needs the script confirmed before shots and rendering'
+      const voiceWhy = !done && !missing.length && !busy && need.length ? ` · these beats need narration: ${need.join(', ')}` : ''
       confirm = `<button class="btn btn-accent" type="button" data-script-confirm ${disabled ? 'disabled' : ''} title="${esc(why + voiceWhy)}">${esc(label)}</button>`
     }
   } else if (mode === 'visual' && script.exists) {
     if (pendingLook) {
-      confirm = `<button class="btn btn-accent" type="button" data-open-look title="逐镜看分镜与关键帧,批准或提出要改的镜头">看确认页</button>`
+      confirm = `<button class="btn btn-accent" type="button" data-open-look title="Review shots and keyframes one by one; approve or point out what to change">Open the confirm page</button>`
     } else if (!(look?.approved && !look.stale)) {
       const missing = look?.missingStills?.length ?? 0
       const tip = missing > 0
-        ? `还有 ${missing} 拍没有关键帧:先去确认页看分镜,缺的关键帧让 agent 补`
-        : look?.stale ? '确认之后又改过分镜或关键帧:去确认页核对并重新确认' : '逐镜核对分镜与关键帧并确认'
-      confirm = `<button class="btn btn-accent" type="button" data-open-look title="${esc(tip)}">看确认页</button>`
+        ? `${missing} beats have no keyframe: see the shot list on the confirm page first, and let the agent fill the missing ones`
+        : look?.stale ? 'Shots or keyframes changed after approval: check and confirm again on the confirm page' : 'Review shots and keyframes one by one and confirm'
+      confirm = `<button class="btn btn-accent" type="button" data-open-look title="${esc(tip)}">Open the confirm page</button>`
     } else {
       // 画面驱动顶栏只有「关键帧」页签:从分镜表改完要能直接回到关键帧页
-      confirm = '<button class="btn btn-compact" type="button" data-open-look title="回到关键帧页逐镜核对">看关键帧</button>'
+      confirm = '<button class="btn btn-compact" type="button" data-open-look title="Back to the keyframe page to review shot by shot">See keyframes</button>'
     }
   }
   const seconds = Math.round((script.totalSeconds ?? 0) * 10) / 10
@@ -2802,21 +2802,21 @@ function revoiceBeats(ids) {
 async function confirmScript() {
   const script = currentScript()
   if (!script || script.mode !== 'script') return
-  if (S.streaming || S.state?.busy) return toast('这一轮还在进行,等它结束再确认')
+  if (S.streaming || S.state?.busy) return toast('A round is still running; wait for it before confirming')
   const pause = S.streaming ? S.livePause : S.state?.pending
-  if (pause?.kind === 'approval' && pause.stage === 'script') return answer('批准', 'approve')
+  if (pause?.kind === 'approval' && pause.stage === 'script') return answer('Approve', 'approve')
   const missing = (script.beats ?? []).filter((beat) => !(beat.fields.say ?? '').trim()).map((beat) => beat.id)
-  if (!(script.beats ?? []).length) return toast('还没有拍:先写出文案')
-  if (missing.length > 0) return toast(`这些拍还没有口播,补齐再确认:${missing.join('、')}`)
+  if (!(script.beats ?? []).length) return toast('No beats yet: write the script first')
+  if (missing.length > 0) return toast(`These beats still have no narration: ${missing.join(', ')}`)
   const need = needsVoiceBeats(script)
   try {
     const res = await api(statePath('script-approve'), {})
     applyScriptState(res.state)
     if (need.length > 0) {
-      if (!S.library?.llm) return toast(`文案已确认;${need.join('、')} 拍需要重配旁白,但还没有配置模型`)
+      if (!S.library?.llm) return toast(`Script approved; beats ${need.join(', ')} need narration re-synthesized, but no model is configured`)
       revoiceBeats(need)
     } else {
-      toast(script.stale ? '新版文案已确认' : '文案已确认')
+      toast(script.stale ? 'The new version of the script is approved' : 'Script approved')
     }
   } catch (error) {
     toast(error.message)
@@ -2914,21 +2914,21 @@ const askKeyOf = (pause) => `${pause?.kind ?? ''}:${pause?.stage ?? ''}:${String
 /** 舞台确认卡收起后只留一条细栏:点一下展开,不挡画面 */
 function askMiniHtml(pause) {
   const approval = pause.kind === 'approval'
-  const label = `等你确认 · ${approval ? (STAGE[pause.stage] ?? '确认') : '回答'}`
+  const label = `Your call · ${approval ? (STAGE[pause.stage] ?? 'approval') : 'answer'}`
   let peek = ''
   if (approval && pause.stage === 'look') {
     const beats = currentScript()?.beats ?? []
     if (beats.length) {
       const missing = beats.filter((beat) => stillsOf(beat).length === 0).length
-      peek = `${beats.length} 镜 · ${missing ? `还缺 ${missing} 张关键帧` : '关键帧已齐'}`
+      peek = `${beats.length} shots · ${missing ? `${missing} keyframes missing` : 'keyframes ready'}`
     }
   } else {
     peek = shortText(String(pause.question ?? '').replace(/\s+/g, ' '), 42)
   }
-  return `<div class="card-q qcard ask-mini" data-ask-toggle title="展开确认框">
+  return `<div class="card-q qcard ask-mini" data-ask-toggle title="Expand the confirm card">
     <span class="q-tag">${ic('i-wand')}${esc(label)}</span>
     <span class="ask-mini-peek">${esc(peek)}</span>
-    <button class="btn btn-compact" type="button" data-ask-toggle>展开</button>
+    <button class="btn btn-compact" type="button" data-ask-toggle>Expand</button>
   </div>`
 }
 
@@ -2942,36 +2942,36 @@ function lookAskCardHtml(pause, overlay = false) {
     const primary = stills[0] ?? ''
     const docMoved = snapshot ? (snapshot.beats?.[beat.id] ?? '') !== beat.hash : false
     const stillMoved = snapshot ? !sameStills(snapshot.stills?.[beat.id] ?? [], stills) : false
-    const flag = !primary ? '缺关键帧' : docMoved ? '分镜改过' : stillMoved ? '关键帧变了' : ''
+    const flag = !primary ? 'no keyframe' : docMoved ? 'shot changed' : stillMoved ? 'keyframe changed' : ''
     const sec = keyframeSecOf(beat)
-    const metaBits = [flag, beat.seconds ? `${beat.seconds}s` : '', sec ? `关键帧 ${sec}s` : '', stills.length > 1 ? `${stills.length} 张` : ''].filter(Boolean).join(' · ')
+    const metaBits = [flag, beat.seconds ? `${beat.seconds}s` : '', sec ? `keyframe at ${sec}s` : '', stills.length > 1 ? `${stills.length} stills` : ''].filter(Boolean).join(' · ')
     const shotUrl = primary ? fileUrl(primary) : ''
     const thumb = primary
-      ? `<span class="lk-ask-thumb"><img src="${shotUrl}" alt="第 ${esc(beat.id)} 镜关键帧" loading="lazy" data-look-zoom="${shotUrl}">${stills.length > 1 ? `<i>${stills.length}</i>` : ''}</span>`
-      : '<span class="lk-ask-thumb empty">缺图</span>'
+      ? `<span class="lk-ask-thumb"><img src="${shotUrl}" alt="Keyframe of shot ${esc(beat.id)}" loading="lazy" data-look-zoom="${shotUrl}">${stills.length > 1 ? `<i>${stills.length}</i>` : ''}</span>`
+      : '<span class="lk-ask-thumb empty">no image</span>'
     return `<div class="lk-ask-row${flag ? ' warn' : ''}">
       ${thumb}
       <span class="lk-ask-body">
-        <span class="lk-ask-t"><b>${esc(beat.id)}</b><span class="lk-ask-title">${esc(beat.title || '未命名')}</span></span>
+        <span class="lk-ask-t"><b>${esc(beat.id)}</b><span class="lk-ask-title">${esc(beat.title || 'Untitled')}</span></span>
         <em title="${esc(metaBits)}">${esc(metaBits)}</em>
       </span>
     </div>`
   }).join('')
   const missing = beats.filter((beat) => stillsOf(beat).length === 0).length
   const meta = beats.length
-    ? `${beats.length} 镜${missing ? ` · 还缺 ${missing} 张关键帧` : ' · 关键帧已齐'} · 分镜表与关键帧一起确认`
-    : '先等执行文档写出来再确认'
+    ? `${beats.length} shots${missing ? ` · ${missing} keyframes missing` : ' · keyframes ready'} · confirm the shot list and keyframes together`
+    : 'wait for the script before confirming'
   const collapse = overlay
-    ? '<button class="q-mini-btn" type="button" data-ask-toggle title="收起确认框,先看画面" aria-label="收起确认框">收起</button>'
+    ? '<button class="q-mini-btn" type="button" data-ask-toggle title="Collapse the confirm card and watch the film" aria-label="Collapse the confirm card">Collapse</button>'
     : ''
   return `<div class="card-q qcard lk-ask">
-    <div class="q-head"><span class="q-tag">${ic('i-wand')}等你确认 · 分镜与关键帧</span>${collapse}</div>
+    <div class="q-head"><span class="q-tag">${ic('i-wand')}Your call · shots & keyframes</span>${collapse}</div>
     <div class="lk-ask-meta">${esc(meta)}</div>
     ${rows ? `<div class="lk-ask-list">${rows}</div>` : ''}
     <div class="q-actions">
-      <button class="btn btn-accent q-strong" type="button" data-open-look>逐镜核对</button>
-      <button class="btn btn-dark q-opt q-strong" type="button" data-answer="批准" data-choice="approve">批准</button>
-      <button class="btn q-opt q-alt" type="button" data-answer="不批准,我要改" data-choice="reject">不批准,我要改</button>
+      <button class="btn btn-accent q-strong" type="button" data-open-look>Review shot by shot</button>
+      <button class="btn btn-dark q-opt q-strong" type="button" data-answer="Approve" data-choice="approve">Approve</button>
+      <button class="btn q-opt q-alt" type="button" data-answer="Not approved — I want changes" data-choice="reject">Not approved — I want changes</button>
     </div>
   </div>`
 }
@@ -2984,11 +2984,11 @@ function lookBeatFlags(beat, ctx) {
   const stillMoved = ctx.changedStills.has(beat.id) || Boolean(beat.stillChanged)
   const isMissing = ctx.missing.has(beat.id)
   return [
-    pendingDoc ? { text: '等待期间改过分镜', cls: 'warn' } : null,
-    pendingStill ? { text: '等待期间关键帧变了', cls: 'warn' } : null,
-    docMoved ? { text: '确认后改过', cls: 'warn' } : null,
-    stillMoved ? { text: '关键帧变了', cls: 'warn' } : null,
-    isMissing ? { text: '缺关键帧', cls: 'danger' } : null,
+    pendingDoc ? { text: 'script changed while waiting', cls: 'warn' } : null,
+    pendingStill ? { text: 'keyframes changed while waiting', cls: 'warn' } : null,
+    docMoved ? { text: 'changed after approval', cls: 'warn' } : null,
+    stillMoved ? { text: 'keyframes changed', cls: 'warn' } : null,
+    isMissing ? { text: 'no keyframe', cls: 'danger' } : null,
   ].filter(Boolean)
 }
 
@@ -3042,46 +3042,46 @@ function renderLook() {
   const have = beats.filter((beat) => stillsOf(beat).length > 0).length
   const seconds = Math.round((script.totalSeconds ?? 0) * 10) / 10
   const when = look.approvedAt ? lookTime(look.approvedAt) : ''
-  let status = '<span class="sc-pill">未确认</span>'
-  if (pendingLook) status = '<span class="sc-pill warn" title="分镜与关键帧正在等你确认:逐镜核对后批准,或指出要改的镜头。">待你确认</span>'
-  else if (look.approved && !look.stale) status = `<span class="sc-pill ok" title="分镜与关键帧已确认。之后改了分镜或重出关键帧,会自动退回未确认。">${ic('i-check')}已确认</span>`
-  else if (look.stale) status = '<span class="sc-pill warn" title="确认之后又改过分镜或关键帧,要重新确认。">已确认 · 有改动</span>'
+  let status = '<span class="sc-pill">Not confirmed</span>'
+  if (pendingLook) status = '<span class="sc-pill warn" title="Shots & keyframes are waiting on you: review shot by shot, then approve or point out what to change.">Waiting on you</span>'
+  else if (look.approved && !look.stale) status = `<span class="sc-pill ok" title="Shots & keyframes are confirmed. Changing shots or re-rendering keyframes afterwards reverts to unconfirmed.">${ic('i-check')}Confirmed</span>`
+  else if (look.stale) status = '<span class="sc-pill warn" title="Shots or keyframes changed after approval; confirm again.">Approved · changed</span>'
   const scriptBlocked = mode === 'script' && !script.approved
   let barHint = ''
   let barActs = ''
   if (pendingLook) {
     const lacks = missing.size > 0
     barHint = lacks
-      ? `还缺这些拍的关键帧:${[...missing].join('、')}。补上关键帧才能批准;也可以写意见让 agent 补。`
+      ? `These beats still have no keyframes: ${[...missing].join(', ')}. Fill the keyframes before approving — or write notes and let the agent fill them.`
       : notedTotal
-        ? `已写 ${notedTotal} 镜修改意见:批准会忽略这些意见,按意见改请点右上「按意见修改并重出」。`
+        ? `You wrote notes on ${notedTotal} shots: approving will ignore them; to apply them use “Rework per notes” at the top right.`
         : diff?.any
-          ? '当前版本在等待期间有改动,批准会按当前版本记录。'
-          : '逐镜看分镜和关键帧:要改就写修改意见,没问题点右上「批准并继续」。'
-    barActs = `<button class="btn btn-dark" type="button" data-look-reject ${busy ? 'disabled' : ''}>${notedTotal ? `按意见修改并重出(${notedTotal} 镜)` : '不批准,我要改'}</button>
-      <button class="btn btn-accent" type="button" data-look-approve ${busy || lacks ? 'disabled' : ''}>批准并继续</button>`
+          ? 'The current version changed while waiting; approving will record the current version.'
+          : 'Review shots and keyframes one by one: write notes to change things, or click “Approve & continue” at the top right if it all looks good.'
+    barActs = `<button class="btn btn-dark" type="button" data-look-reject ${busy ? 'disabled' : ''}>${notedTotal ? `Rework per notes (${notedTotal})` : 'Not approved — I want changes'}</button>
+      <button class="btn btn-accent" type="button" data-look-approve ${busy || lacks ? 'disabled' : ''}>Approve & continue</button>`
   } else {
     const lacks = missing.size > 0
     const done = look.approved && !look.stale
     const disabled = busy || done || lacks || scriptBlocked || beats.length === 0
-    const label = done ? '分镜与关键帧已确认'
-      : lacks ? '缺关键帧,不能确认'
-        : scriptBlocked ? '先确认文案'
-          : look.stale ? '重新确认分镜与关键帧' : '确认分镜与关键帧'
-    barHint = done ? '已确认;之后改了分镜或重出关键帧会自动退回未确认。'
-      : lacks ? `还缺这些拍的关键帧:${[...missing].join('、')}`
-        : scriptBlocked ? '文案驱动要先确认文案,再确认分镜与关键帧。'
-          : busy ? '这一轮还在进行,等它结束再确认'
-            : look.stale ? '确认之后又改过:核对后点右上「重新确认分镜与关键帧」;要改就写意见让 agent 重出。'
-              : '逐镜看分镜和关键帧,没问题点右上「确认分镜与关键帧」;要改就写意见让 agent 重出。'
-    barActs = `<button class="btn btn-dark" type="button" data-look-reject ${notedTotal === 0 || busy ? 'disabled' : ''}${notedTotal === 0 ? ' hidden' : ''}>${notedTotal ? `按意见修改并重出(${notedTotal} 镜)` : '写修改意见后可重出'}</button>
+    const label = done ? 'Shots & keyframes confirmed'
+      : lacks ? 'Missing keyframes'
+        : scriptBlocked ? 'Confirm the script first'
+          : look.stale ? 'Re-confirm shots & keyframes' : 'Confirm shots & keyframes'
+    barHint = done ? 'Confirmed; changing shots or re-rendering keyframes afterwards reverts to unconfirmed.'
+      : lacks ? `These beats still have no keyframes: ${[...missing].join(', ')}`
+        : scriptBlocked ? 'Script-driven films confirm the script first, then shots & keyframes.'
+          : busy ? 'A round is still running; wait for it before confirming'
+            : look.stale ? 'Changed since approval: check, then click “Re-confirm shots & keyframes” at the top right — or write notes and let the agent re-render.'
+              : 'Review shots and keyframes; if it all looks good click “Confirm shots & keyframes” at the top right — or write notes and let the agent re-render.'
+    barActs = `<button class="btn btn-dark" type="button" data-look-reject ${notedTotal === 0 || busy ? 'disabled' : ''}${notedTotal === 0 ? ' hidden' : ''}>${notedTotal ? `Rework per notes (${notedTotal})` : 'Write notes to rework'}</button>
       <button class="btn btn-accent" type="button" data-look-approve ${disabled ? 'disabled' : ''}>${esc(label)}</button>`
   }
   const top = `<div class="lk-top">
     <div class="lk-top-main">
-      <b class="sc-name">分镜与关键帧</b>
+      <b class="sc-name">Shots & keyframes</b>
       ${status}
-      <span class="sc-sum">${beats.length} 镜 · ${seconds} 秒 · 关键帧 ${have}/${beats.length}</span>
+      <span class="sc-sum">${beats.length} shots · ${seconds}s · keyframes ${have}/${beats.length}</span>
     </div>
     <div class="lk-top-right">
       ${mode === 'visual' && beats.length ? '<button class="btn btn-compact" type="button" data-look-script title="去改这一部的分镜表">改分镜</button>' : ''}
@@ -3106,16 +3106,16 @@ function renderLook() {
   const stageMedia = !stills.length
     ? `<div class="lk-stage-miss"><b>第 ${esc(beat.id)} 镜还没有关键帧</b><span>出这一拍的关键帧后才能确认:</span><code>render_stills(src="shots/${esc(beat.id)}.html", ts=[${esc(kfSec || '关键帧秒')}])</code></div>`
     : gridMode
-      ? `<div class="lk-grid-stills">${stills.map((ref, i) => `<button class="lk-grid-cell" type="button" data-look-zoom="${fileUrl(ref)}" title="点开看大图"><img src="${fileUrl(ref)}" alt="第 ${esc(beat.id)} 镜关键帧 ${i + 1}" loading="lazy"><span>${i + 1}/${stills.length}</span></button>`).join('')}</div>`
+      ? `<div class="lk-grid-stills">${stills.map((ref, i) => `<button class="lk-grid-cell" type="button" data-look-zoom="${fileUrl(ref)}" title="Open full size"><img src="${fileUrl(ref)}" alt="Keyframe ${i + 1} of shot ${esc(beat.id)}" loading="lazy"><span>${i + 1}/${stills.length}</span></button>`).join('')}</div>`
       : `<img class="lk-main-shot" src="${fileUrl(activeStill)}" alt="第 ${esc(beat.id)} 镜关键帧" loading="lazy" data-look-zoom="${fileUrl(activeStill)}" onerror="this.closest('.lk-stage').classList.add('empty');this.remove()">`
   const stageHead = onlyStill || !stills.length
     ? ''
     : `<div class="lk-stage-head">
         <span class="lk-num">${esc(beat.id)}</span>
-        <b class="lk-title">${esc(beat.title || '未命名')}</b>
+        <b class="lk-title">${esc(beat.title || 'Untitled')}</b>
         ${beat.seconds ? `<span class="lk-sec">${esc(beat.seconds)}s</span>` : ''}
         ${badges}
-        ${stills.length > 1 ? `<span class="lk-still-pos">关键帧 ${stillIdx + 1}/${stills.length}</span>` : ''}
+        ${stills.length > 1 ? `<span class="lk-still-pos">Keyframe ${stillIdx + 1}/${stills.length}</span>` : ''}
       </div>`
   const strip = stills.length > 1 && !gridMode
     ? `<div class="lk-strip" role="tablist" aria-label="这一镜的关键帧">
@@ -3234,8 +3234,8 @@ function syncLookBar() {
   const btn = view.querySelector('[data-look-reject]')
   if (btn) {
     btn.textContent = pending
-      ? (count ? `按意见修改并重出(${count} 镜)` : '不批准,我要改')
-      : (count ? `按意见修改并重出(${count} 镜)` : '写修改意见后可重出')
+      ? (count ? `Rework per notes (${count})` : 'Not approved — I want changes')
+      : (count ? `Rework per notes (${count})` : 'Write notes to rework')
     btn.disabled = busy || (!pending && count === 0)
     btn.hidden = !pending && count === 0
   }
@@ -3243,10 +3243,10 @@ function syncLookBar() {
   if (hint) {
     if (pending) {
       hint.textContent = count
-        ? `已写 ${count} 镜修改意见:批准会忽略这些意见,按意见改请点右上「按意见修改并重出」。`
+        ? `You wrote notes on ${count} shots: approving will ignore them; to apply them use “Rework per notes” at the top right.`
         : hint.dataset.default || ''
     } else {
-      hint.textContent = count ? `已写 ${count} 镜修改意见:点右上「按意见修改并重出」交给 agent 改分镜并重出关键帧。` : hint.dataset.default || ''
+      hint.textContent = count ? `You wrote notes on ${count} shots: click “Rework per notes” at the top right to hand them to the agent.` : hint.dataset.default || ''
     }
   }
 }
@@ -3256,25 +3256,25 @@ function clearLookNotes() {
 }
 
 function approveLookByAnswer() {
-  if (S.streaming) return toast('这一轮还在进行')
+  if (S.streaming) return toast('A round is still running')
   clearLookNotes()
   for (const card of document.querySelectorAll('.qcard')) card.classList.add('answered')
-  answer('批准', 'approve')
+  answer('Approve', 'approve')
 }
 
 async function approveLookDirect() {
-  if (S.streaming || S.state?.busy) return toast('这一轮还在进行,等它结束再确认')
+  if (S.streaming || S.state?.busy) return toast('A round is still running; wait for it before confirming')
   try {
     const res = await api(statePath('look-approve'), {})
     applyScriptState(res.state)
-    toast('分镜与关键帧已确认')
+    toast('Shots & keyframes confirmed')
   } catch (error) {
     toast(error.message)
   }
 }
 
 function rejectLook() {
-  if (S.streaming) return toast('这一轮还在进行')
+  if (S.streaming) return toast('A round is still running')
   const script = currentScript()
   if (!script) return
   const beats = script.beats ?? []
@@ -3284,16 +3284,16 @@ function rejectLook() {
   const pause = S.streaming ? S.livePause : S.state?.pending
   const pending = pendingLookOf(pause)
   const message = noted.length
-    ? `不批准,我要改:${noted.map(({ beat, note }) => `\n- 第 ${beat.id} 镜${beat.title ? `《${beat.title}》` : ''}:${note}`).join('')}`
-    : '不批准,我要改'
+    ? `Not approved — I want changes:${noted.map(({ beat, note }) => `\n- shot ${beat.id}${beat.title ? ` “${beat.title}”` : ''}: ${note}`).join('')}`
+    : 'Not approved — I want changes'
   clearLookNotes()
   if (pending) {
     for (const card of document.querySelectorAll('.qcard')) card.classList.add('answered')
     answer(message, 'reject')
     return
   }
-  if (noted.length === 0) return toast('先在要改的那一镜写修改意见')
-  if (!S.library?.llm) return toast('没有配置模型:先在左下角「设置」配好模型')
+  if (noted.length === 0) return toast('Write a note on the shot you want changed first')
+  if (!S.library?.llm) return toast('No model configured: set one under “Settings” at the bottom left')
   S.live = [{ kind: 'user', text: message }]
   S.livePause = null
   S.liveError = null
@@ -3769,18 +3769,18 @@ function initWorkspace() {
 
 // 灵感:服务端案例(真实样片)与全网热点优先;下面这份是服务端也没连上时的离线兜底,写具体选题而不是空泛的片子类型
 const CASES = [
-  { cat: 'AI', art: 'a', icon: 'i-cpu', tag: 'AI Agent 开始替你操作电脑', note: '30 秒 · 竖屏 · 深色科技', say: '做一支 30 秒竖屏科技短片,讲清「AI Agent 开始替你操作电脑」这一件事:先演示一个反常识的瞬间——鼠标自己动起来把活干完,再用三步说清它怎么看见屏幕、怎么决定下一步、什么时候会把事办砸,结尾落一句能被记住的话。' },
-  { cat: '开源', art: 'b', icon: 'i-box', tag: '一个小模型跑进了浏览器', note: '25 秒 · 横屏 · 蓝图动效', say: '做一支 25 秒横屏科技短片,主题「一个小模型跑进了浏览器」:用一张会呼吸的流程图讲清模型如何塞进几百 MB、断网也能回答、代价是什么,数字要具体,结尾出现「算力回到你手里」。' },
-  { cat: '科技', art: 'd', icon: 'i-gear', tag: '机器人第一次进厂上班', note: '30 秒 · 横屏 · 纪实感', say: '做一支 30 秒横屏科技短片,讲「机器人第一次进厂上班」:先给一个它笨拙抓错零件的镜头,再切到它学会之后的速度对比,用两三句话说明它离真正替代工人还差什么,结尾不喊口号。' },
-  { cat: '案例', art: 'e', icon: 'i-play', tag: '一条爆火 AI 短片的幕后拆解', note: '40 秒 · 竖屏 · 分镜拆解', say: '做一支 40 秒竖屏拆解短片,主题「一条爆火 AI 短片的幕后拆解」:按开场钩子、画面密度、节奏切点、结尾记忆点四层逐帧放大,每层只讲一个可复用的做法,最后总结成三张卡片。' },
-  { cat: '设计', art: 'f', icon: 'i-pen', tag: '为什么 AI 做的动态字总像广告', note: '20 秒 · 竖屏 · 动态字', say: '做一支 20 秒竖屏动态字短片,讲「为什么 AI 做的动态字总像广告」:同一句话分别用匀速、打字机、弹簧三种节奏演一遍,让观众自己看出差别,结尾落一句「节奏不是装饰,是语气」。' },
-  { cat: '数据', art: 'g', icon: 'i-chart', tag: '算力账单这一年涨了多少', note: '25 秒 · 竖屏 · 数字动画', say: '做一支 25 秒竖屏数据短片,主题「算力账单这一年涨了多少」:三条横向账单条依次长出来对比训练、推理和存储的成本变化,数字滚动到位,配一行短字幕,结尾落「贵的不是模型,是反复重来」。' },
-  { cat: '故事', art: 'h', icon: 'i-film', tag: '一块芯片从沙子到手机', note: '45 秒 · 横屏 · 手绘', say: '做一支 45 秒横屏手绘短片,讲「一块芯片从沙子到手机」:分四段讲提纯、光刻、封装、装进手机,每段只给一个关键数字和一句旁白,结尾落一句「它从地里来,最后装进了你的口袋」。' },
-  { cat: '品牌', art: 'c', icon: 'i-clap', tag: '给一家 AI 工作室做片头', note: '8 秒 · 横屏 · 光效扫字', say: '做一支 8 秒横屏片头,给一家叫「拾光」的 AI 工作室:黑底,名字被一道光扫过带出来,配一个短促音效,最后干净收黑,不要多余说明文字。' },
-  { cat: '音乐', art: 'h', icon: 'i-note', tag: '让代码跟着节拍跳舞', note: '15 秒 · 竖屏 · 节奏可视化', say: '做一支 15 秒竖屏节奏可视化,没有旁白:一圈代码字符随节拍起伏,重拍时闪一下,背景是深色渐变,最后收黑,出现「节奏也是语法」。' },
-  { cat: '活动', art: 'g', icon: 'i-expand', tag: '一年一度的模型发布会', note: '10 秒 · 横屏 · 霓虹', say: '做一支 10 秒横屏发布会倒计时:黑底霓虹,数字从 10 跳到 1,每秒一下,背景有轻微电流和光晕,最后一秒出现「新模型,新起点」和一个日期。' },
-  { cat: '知识', art: 'b', icon: 'i-book', tag: '三分钟看懂什么是 Agent', note: '45 秒 · 横屏 · 知识卡片', say: '做一支 45 秒横屏知识短片,讲清「什么是 Agent」:用一张会动的结构图拆开目标、工具、记忆、循环四件事,每件事配一个生活化的小例子,结尾用一句话收住。' },
-  { cat: '科技', art: 'a', icon: 'i-cam', tag: '手机里的端侧 AI 来了', note: '20 秒 · 竖屏 · 快节奏', say: '做一支 20 秒竖屏科技短片,讲「手机里的端侧 AI 来了」:先把一个断网可用的场景演出来,再用三张卡片对比云端和端侧的速度、隐私与能力边界,结尾落一句「最快的 AI,就在你手里」。' },
+  { cat: 'AI', art: 'a', icon: 'i-cpu', tag: 'An AI agent starts driving your computer', note: '30s · vertical · dark tech', say: 'Make a 30-second vertical tech short about one thing: an AI agent starts operating your computer. Open with a counter-intuitive moment — the mouse moves by itself and finishes the job — then explain in three steps how it sees the screen, decides the next move, and when it will fail. End on a line people remember.' },
+  { cat: 'Open Source', art: 'b', icon: 'i-box', tag: 'A small model has moved into your browser', note: '25s · landscape · blueprint motion', say: 'Make a 25-second landscape tech short: a small model has moved into the browser. Use a breathing flow diagram to explain how the model fits into a few hundred MB, how it answers offline, and what the trade-offs are. Use concrete numbers; end with the line “the compute is back in your hands.”' },
+  { cat: 'Tech', art: 'd', icon: 'i-gear', tag: 'A robot\'s first day at the factory', note: '30s · landscape · documentary feel', say: 'Make a 30-second landscape tech short about a robot\'s first day at the factory: start with it clumsily grabbing the wrong part, then cut to a speed comparison once it has learned. Explain in two or three sentences what still keeps it from truly replacing a worker. No slogans at the end.' },
+  { cat: 'Case Study', art: 'e', icon: 'i-play', tag: 'Anatomy of a viral AI short', note: '40s · vertical · shot-by-shot', say: 'Make a 40-second vertical breakdown short: the anatomy of a viral AI short. Walk the opening hook, visual density, cut rhythm and the memorable ending one layer at a time, each with exactly one reusable takeaway, then close with three cards summarizing them.' },
+  { cat: 'Design', art: 'f', icon: 'i-pen', tag: 'Why AI kinetic type always looks like an ad', note: '20s · vertical · kinetic type', say: 'Make a 20-second vertical kinetic-type short about why AI kinetic type always feels like an ad: run the same sentence in three tempos — even, typewriter, spring — and let the audience see the difference themselves. End with “rhythm is not decoration; it is tone of voice.”' },
+  { cat: 'Data', art: 'g', icon: 'i-chart', tag: 'How much the compute bill grew this year', note: '25s · vertical · number motion', say: 'Make a 25-second vertical data short: how much the compute bill grew this year. Three horizontal bars grow one after another, comparing training, inference and storage costs, numbers rolling into place with one short caption each. End with “the expensive part is not the model; it is starting over.”' },
+  { cat: 'Story', art: 'h', icon: 'i-film', tag: 'A chip, from sand to phone', note: '45s · landscape · hand-drawn', say: 'Make a 45-second landscape hand-drawn short about a chip\'s journey from sand to phone: four chapters — purification, lithography, packaging, into the phone — each with one key number and one line of narration. End with “it came out of the ground and ended up in your pocket.”' },
+  { cat: 'Brand', art: 'c', icon: 'i-clap', tag: 'A title sting for an AI studio', note: '8s · landscape · light sweep', say: 'Make an 8-second landscape title sting for an AI studio called “Gleamlight”: black background, the name revealed by a sweep of light, one short whoosh, then a clean cut to black. No extra explanatory text.' },
+  { cat: 'Music', art: 'h', icon: 'i-note', tag: 'Code dancing to the beat', note: '15s · vertical · rhythm viz', say: 'Make a 15-second vertical rhythm visualization with no narration: a ring of code characters rises and falls with the beat, flashing on the downbeat, dark gradient behind. Cut to black at the end and show the line “rhythm is also syntax.”' },
+  { cat: 'Event', art: 'g', icon: 'i-expand', tag: 'The annual model launch', note: '10s · landscape · neon', say: 'Make a 10-second landscape launch countdown: black background with neon, the numbers 10 down to 1, one per second, faint electric hum and glow behind, and in the last second show “new model, new start” plus a date.' },
+  { cat: 'Knowledge', art: 'b', icon: 'i-book', tag: 'What is an agent, in 45 seconds', note: '45s · landscape · knowledge cards', say: 'Make a 45-second landscape knowledge short explaining what an agent is: an animated structure diagram opens it into four parts — goal, tools, memory, loop — each with one everyday example, wrapped up in a single closing line.' },
+  { cat: 'Tech', art: 'a', icon: 'i-cam', tag: 'On-device AI is here', note: '20s · vertical · fast cut', say: 'Make a 20-second vertical tech short about on-device AI arriving in phones: first play out a moment that works offline, then use three cards to compare cloud versus on-device on speed, privacy and what it can\'t do. End with “the fastest AI is already in your hand.”' },
 ]
 
 const CASE_BATCH = 4
@@ -3794,7 +3794,7 @@ function startCases() {
 
 function starterHtml() {
   if (!S.library?.llm) {
-    return `<div class="start-note"><span class="start-note-icon">${ic('i-gear')}</span><div><b>还没有配置模型</b><p>现在只能浏览。在左下角「设置」里填好模型,就能让 agent 开始做片。</p></div><button class="btn" data-settings>去设置</button></div>`
+    return `<div class="start-note"><span class="start-note-icon">${ic('i-gear')}</span><div><b>No model configured yet</b><p>You can only browse right now. Fill in a model under “Settings” at the bottom left and the agent can start making films.</p></div><button class="btn" data-settings>Open settings</button></div>`
   }
   const cards = startCases().map(({ item, index }) => {
     const plain = item.tag.replace(/[^\u4e00-\u9fffA-Za-z0-9]/g, '')
@@ -3814,11 +3814,11 @@ function starterHtml() {
   }).join('')
   const siblings = S.state?.siblings ?? []
   const variants = siblings.length
-    ? `<div class="start-block start-variants"><div class="start-label start-variants-label"><span>沿用已有片子</span><small class="start-label-note">剪辑单、页面与素材带过来,只改要变的部分</small></div><div class="variant-row">${siblings
-        .map((film) => `<button class="variant-chip" data-variant="${esc(film.name)}" title="做《${esc(film.title)}》的变体">${ic('i-film', 'ic ic-sm')}<span>${esc(film.title)}</span><em>变体</em>${ic('i-right', 'ic ic-xs')}</button>`)
+    ? `<div class="start-block start-variants"><div class="start-label start-variants-label"><span>Build on an existing film</span><small class="start-label-note">The cut, pages and assets carry over; only what needs to change gets changed</small></div><div class="variant-row">${siblings
+        .map((film) => `<button class="variant-chip" data-variant="${esc(film.name)}" title="Make a variant of “${esc(film.title)}”">${ic('i-film', 'ic ic-sm')}<span>${esc(film.title)}</span><em>variant</em>${ic('i-right', 'ic ic-xs')}</button>`)
         .join('')}</div></div>`
     : ''
-  return `<div class="start-block"><div class="start-label"><span>灵感</span><span class="start-tools"><button class="linkbtn" data-shuffle>换一批 ${ic('i-refresh', 'ic ic-sm')}</button><button class="linkbtn" data-home>全部灵感 ${ic('i-right', 'ic ic-sm')}</button></span></div><div class="start-grid">${cards}</div></div>${variants}`
+  return `<div class="start-block"><div class="start-label"><span>Ideas</span><span class="start-tools"><button class="linkbtn" data-shuffle>Shuffle ${ic('i-refresh', 'ic ic-sm')}</button><button class="linkbtn" data-home>All ideas ${ic('i-right', 'ic ic-sm')}</button></span></div><div class="start-grid">${cards}</div></div>${variants}`
 }
 
 // ───────── 制作中:实时进度面板 ─────────
@@ -3846,15 +3846,15 @@ function makePlan() {
   // 镜头页与旁白都齐了才算镜头做完;没有旁白的片子由"排上时间线"来确认镜头已齐
   const built = p.cut || (p.shotPages > 0 && narration && p.voices >= p.shotPages)
   const steps = [
-    { key: 'plan', label: '定方案', done: p.treatment, partial: false },
+    { key: 'plan', label: 'Plan', done: p.treatment, partial: false },
   ]
-  if (p.mode === 'script') steps.push({ key: 'script', label: '确认文案', done: p.script, partial: p.scriptDoc })
-  steps.push({ key: 'look', label: '确认分镜', done: p.look, partial: p.stills > 0 })
-  if (long) steps.push({ key: 'sample', label: '看样片', done: p.sample, partial: p.sampleMade })
+  if (p.mode === 'script') steps.push({ key: 'script', label: 'Confirm script', done: p.script, partial: p.scriptDoc })
+  steps.push({ key: 'look', label: 'Confirm shots', done: p.look, partial: p.stills > 0 })
+  if (long) steps.push({ key: 'sample', label: 'Review sample', done: p.sample, partial: p.sampleMade })
   steps.push(
-    { key: 'build', label: '做镜头', done: built, partial: p.shotPages > 0 || p.voices > 0 },
-    { key: 'cut', label: '排剪辑', done: p.cut, partial: p.pages > 0 },
-    { key: 'render', label: '出成片', done: p.out, partial: false },
+    { key: 'build', label: 'Build shots', done: built, partial: p.shotPages > 0 || p.voices > 0 },
+    { key: 'cut', label: 'Assemble', done: p.cut, partial: p.pages > 0 },
+    { key: 'render', label: 'Render film', done: p.out, partial: false },
   )
   const current = steps.findIndex((step) => !step.done)
   const allDone = current < 0
@@ -3865,7 +3865,7 @@ function makePlan() {
     states: steps.map((step, index) => (step.done ? 'done' : index === current ? 'active' : 'todo')),
     allDone,
     active: allDone ? null : steps[current],
-    stage: allDone ? '收尾' : steps[current].label,
+    stage: allDone ? 'Wrapping up' : steps[current].label,
     pct: Math.round((units / steps.length) * 100),
     key: '',
     hint: '',
@@ -3879,33 +3879,33 @@ function makePlan() {
 function makeHint(plan) {
   const p = plan.facts
   if (plan.allDone) {
-    const missing = [!p.poster && '海报', !p.subtitles && '字幕', !p.credits && '致谢'].filter(Boolean)
-    return missing.length ? `成片已出 · 正在补${missing.join('、')}` : '成片已出 · 这一轮在改它'
+    const missing = [!p.poster && 'the poster', !p.subtitles && 'subtitles', !p.credits && 'credits'].filter(Boolean)
+    return missing.length ? `Film rendered · adding ${missing.join(', ')}` : 'Film rendered · this round is refining it'
   }
   switch (plan.active?.key) {
     case 'plan':
-      return '先写清风格、叙事与方案'
+      return 'Writing the style, story and treatment first'
     case 'script':
-      return p.scriptDoc ? '逐拍写文案,改完请用户确认' : '把逐拍文案写出来并请用户确认'
+      return p.scriptDoc ? 'Writing the beat-by-beat script, then asking you to confirm' : 'Drafting the beat-by-beat script for you to confirm'
     case 'look':
-      if (p.stills) return `已出 ${p.stills} 张关键帧,正在对分镜`
+      if (p.stills) return `${p.stills} keyframes rendered, matching the shot list`
       // 一张关键帧都没出:按最近真正做过的事说,不写死"正在渲关键帧"——它可能正在查资料或做音效
       return noStillsHint()
     case 'sample':
-      return p.sampleMade ? '样片已出,确认后再做整片' : '长片先出 10–15 秒样片'
+      return p.sampleMade ? 'Sample rendered; confirm before the full film' : 'Long films start with a 10–15s sample'
     case 'build': {
       const parts = []
-      if (p.shotPages) parts.push(`${p.shotPages} 个镜头页`)
-      if (p.voices) parts.push(`${p.voices} 段旁白`)
-      if (p.sound) parts.push(`${p.sound} 段音乐音效`)
-      return parts.length ? `逐镜在做:${parts.join(' · ')}` : '开始逐镜做画面与旁白'
+      if (p.shotPages) parts.push(`${p.shotPages} shot pages`)
+      if (p.voices) parts.push(`${p.voices} narration clips`)
+      if (p.sound) parts.push(`${p.sound} music / sfx clips`)
+      return parts.length ? `Building shot by shot: ${parts.join(' · ')}` : 'Starting the shots and narration'
     }
     case 'cut':
-      return p.pages ? `时间线上已排 ${p.pages} 个镜头` : '把做好的镜头排上时间线'
+      return p.pages ? `${p.pages} shots placed on the timeline` : 'Placing the finished shots on the timeline'
     case 'render':
-      return '整片渲染与自查,出了就交付'
+      return 'Rendering and self-checking the full film; delivered when done'
   }
-  return '正在继续…'
+  return 'Continuing…'
 }
 
 /** 这些是实现细节(读文件、查指南、分段、自查、批准工具),不进入对话和制作日志 */
@@ -3936,15 +3936,16 @@ function makeTools() {
  */
 function noStillsHint() {
   const recent = allTools().slice(-12)
-  if (!recent.length) return '先写清风格、叙事与镜头表'
+  if (!recent.length) return 'Writing the style, story and shot list first'
   const files = recent.filter((tool) => tool.name === 'read_file').map((tool) => tool.args?.file).filter(Boolean)
   const top = files.reduce((best, file) => {
     const count = files.filter((item) => item === file).length
     return count > best.count ? { file, count } : best
   }, { file: '', count: 0 })
-  if (top.count >= 2) return `还没出关键帧 · 反复读 ${top.file}(${top.count} 次)`
+  if (top.count >= 2) return `No keyframes yet · reading ${top.file} over and over (${top.count}×)`
   const last = recent[recent.length - 1]
-  return `还没出关键帧 · 刚${TOOL_VERBS[last.name] ?? '查资料'}`
+  const verb = TOOL_VERBS[last.name] ?? 'gathering material'
+  return `No keyframes yet · ${verb}`
 }
 
 /**
@@ -3958,9 +3959,9 @@ function toolProgressText(running) {
   const rendered = running.done - (running.reused ?? 0)
   if (rendered <= 0) return count
   const left = ((Date.now() - running.at) / rendered) * (running.total - running.done)
-  if (left < 60_000) return `${count} · 快好了`
+  if (left < 60_000) return `${count} · almost there`
   const minutes = Math.round(left / 60_000)
-  return `${count} · 约剩 ${minutes >= 60 ? `${Math.floor(minutes / 60)} 小时 ${minutes % 60} 分` : `${minutes} 分钟`}`
+  return `${count} · ~${minutes >= 60 ? `${Math.floor(minutes / 60)}h ${minutes % 60}m` : `${minutes} min`} left`
 }
 
 /** 进度面板最上面那行:在途的一步优先(说清正在做什么),没有在途的才退回按实物算的阶段提示 */
@@ -4511,20 +4512,20 @@ function renderCropMarks() {
 /** 选当前帧:点画面上的某一帧,或按 F。画面先停下,选的就是眼前这一帧 */
 /** 把某一刻标成返修位置:刻度上点哪就是哪一刻,画面上的"这一帧"传当前播放头 */
 function addFrameAt(time) {
-  if (makingNow()) return toast('这一轮还在做,等它停下再标记返修')
+  if (makingNow()) return toast('A round is still working; wait for it to stop before marking rework spots')
   if (!allClips().length) return toast('还没有可定位的画面')
   pauseForCrop()
   const t = round1(time)
   const shot = shotAt(t)
   const frame = { kind: 'frame', t, shot: shot?.shot || shot?.id, clipId: shot?.id }
-  if (S.targets.some((entry) => targetKey(entry) === targetKey(frame))) return toast('这一帧已经在返修位置里了')
+  if (S.targets.some((entry) => targetKey(entry) === targetKey(frame))) return toast('That frame is already in the rework references')
   addTarget(frame)
   seek(t)
 }
 
 /** 画面上的"就要这一帧":位置取当前播放头 */
 function addFrameTarget() {
-  if (makingNow()) return toast('这一轮还在做,等它停下再标记返修')
+  if (makingNow()) return toast('A round is still working; wait for it to stop before marking rework spots')
   if (!(clock.total > 0) || !allClips().length) return toast('还没有可定位的画面')
   if (!S.markMode) setMarkMode(true)
   addFrameAt(clock.t)
@@ -4596,7 +4597,7 @@ function updateScreen() {
     $('timeline').hidden = true
     $('overlay').hidden = true
     renderDocFloat()
-    $('stageLoadingText').textContent = '正在打开片子…'
+    $('stageLoadingText').textContent = 'Opening the film…'
     $('stageLoading').hidden = false
     return
   }
@@ -4945,7 +4946,7 @@ function clipNode(item, total, canvasPx = 0) {
   if (item.kind === 'cue') {
     // 太窄的字幕条放不下字,只留一条颜色和提示,免得出现被切碎的单字
     if (length / total >= 0.035) node.textContent = item.text
-    node.title = `${item.text}\n${S.markMode ? '点一下把这个时间段加入返修' : '点一下定位;按 M 进入返修态后可加入返修'}`
+    node.title = `${item.text}\n${S.markMode ? 'Click to add this span to the rework references' : 'Click to locate; press M to enter fix mode first'}`
   } else {
     const issues = issuesOf(item.id)
     if (issues.length) node.classList.add('err')
@@ -5375,14 +5376,14 @@ function renderMarkButton() {
   button.classList.toggle('on', S.markMode)
   button.classList.toggle('has', count > 0)
   button.setAttribute('aria-pressed', String(S.markMode))
-  $('markModeText').textContent = S.markMode ? '退出返修' : '标记返修'
+  $('markModeText').textContent = S.markMode ? 'Exit fix mode' : 'Mark for rework'
   // 已经在返修态里时仍然能点(那是退出);没开时制作中直接禁用
   button.disabled = making && !S.markMode
   button.title = making && !S.markMode
-    ? '这一轮还在做,等它停下再标记返修'
+    ? 'A round is still working; wait for it to stop before marking rework spots'
     : S.markMode
-      ? '退出返修态,回到只看与播放(快捷键 M 或 Esc)'
-      : `进入返修态:拖选时间段、点镜头、点画面选帧或拖框(快捷键 M)${count ? `;已选 ${count} 处` : ''}`
+      ? 'Leave fix mode and go back to watching and playing (shortcut M or Esc)'
+      : `Enter fix mode: drag a range, click a shot, pick a frame or drag a box (shortcut M)${count ? `; ${count} picked` : ''}`
   const badge = $('markCount')
   if (badge) {
     badge.hidden = count === 0
@@ -5396,7 +5397,7 @@ function renderMarkButton() {
 
 function setMarkMode(on) {
   // 制作中不让进:返修位置是"对这一版剪辑单的意见",片子正在被改,标了也会很快过期
-  if (on && makingNow()) return toast('这一轮还在做,等它停下再标记返修')
+  if (on && makingNow()) return toast('A round is still working; wait for it to stop before marking rework spots')
   S.markMode = Boolean(on)
   app.classList.toggle('marking', S.markMode)
   if (!S.markMode) {
@@ -6446,8 +6447,8 @@ function applyTheme(theme) {
   document.documentElement.dataset.theme = theme
   localStorage.setItem(THEME_KEY, theme)
   $('themeBtn').innerHTML = ic(dark ? 'i-sun' : 'i-moon')
-  $('sbTheme').innerHTML = `${ic(dark ? 'i-sun' : 'i-moon', 'ic')}<span>${dark ? '浅色' : '深色'}</span>`
-  $('sbTheme').title = `切换到${dark ? '浅色' : '深色'}`
+  $('sbTheme').innerHTML = `${ic(dark ? 'i-sun' : 'i-moon', 'ic')}<span>${dark ? 'Light' : 'Dark'}</span>`
+  $('sbTheme').title = `Switch to ${dark ? 'light' : 'dark'}`
 }
 applyTheme(localStorage.getItem(THEME_KEY) === 'light' ? 'light' : 'dark')
 const toggleTheme = () => applyTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark')
@@ -6571,63 +6572,63 @@ function toolLabel(name, args) {
   const code = (value) => `<code>${esc(value)}</code>`
   switch (name) {
     case 'write_file':
-      return `写了 ${code(a.file)}`
+      return `wrote ${code(a.file)}`
     case 'edit_file':
-      return `改了 ${code(a.file)}${Array.isArray(a.edits) ? ` · ${a.edits.length} 处` : ''}`
+      return `edited ${code(a.file)}${Array.isArray(a.edits) ? ` · ${a.edits.length} spots` : ''}`
     case 'read_file':
-      return `读了 ${code(a.film ? `${a.film}/${a.file}` : a.file)}`
+      return `read ${code(a.film ? `${a.film}/${a.file}` : a.file)}`
     case 'delete_file':
-      return `删了 ${code(a.file)}`
+      return `deleted ${code(a.file)}`
     case 'put_film':
-      return '排了剪辑单'
+      return 'assembled the cut'
     case 'get_workspace':
-      return '看了片子现状'
+      return 'checked the film status'
     case 'list_references':
-      return `找参考${a.query ? `:${esc(a.query)}` : ''}`
+      return `searched references${a.query ? `: ${esc(a.query)}` : ''}`
     case 'read_reference':
-      return `读参考 ${code(a.ref)}`
+      return `read reference ${code(a.ref)}`
     case 'render_stills':
-      return `出静帧 ${code(a.src)} · ${(a.ts ?? []).map((t) => String(t)).join('、')} 秒`
+      return `rendered stills ${code(a.src)} · ${(a.ts ?? []).map((t) => String(t)).join(', ')}s`
     case 'render_film':
-      return Array.isArray(a.range) ? `渲样片 ${a.range.join('–')} 秒` : '渲染成片'
+      return Array.isArray(a.range) ? `rendered a sample ${a.range.join('–')}s` : 'rendered the film'
     case 'review_film':
-      return '体检成片'
+      return 'inspected the film'
     case 'make_poster':
-      return '出海报'
+      return 'made the poster'
     case 'generate_voice':
-      return a.text ? `合成旁白「${esc(a.text.slice(0, 16))}${a.text.length > 16 ? '…' : ''}」` : '合成旁白'
+      return a.text ? `synthesized narration “${esc(a.text.slice(0, 16))}${a.text.length > 16 ? '…' : ''}”` : 'synthesized narration'
     case 'make_music':
-      return `配乐 ${esc(a.mood)}${a.seconds ? ` ${a.seconds} 秒` : ''}`
+      return `scored music (${esc(a.mood)})${a.seconds ? ` · ${a.seconds}s` : ''}`
     case 'make_sfx':
-      return `音效 ${esc(a.kind)}`
+      return `sound effect (${esc(a.kind)})`
     case 'get_media':
-      return a.kind === 'video' ? (a.query ? `找视频:${esc(a.query)}` : '找实拍视频') : a.query ? `找图:${esc(a.query)}` : '生成图片'
+      return a.kind === 'video' ? (a.query ? `looked for video: ${esc(a.query)}` : 'looked for stock video') : a.query ? `looked for images: ${esc(a.query)}` : 'generated an image'
     case 'ask_user':
-      return '向你提问'
+      return 'asked you a question'
     case 'request_approval':
-      return `请你批准${STAGE[a.stage] ? ` · ${STAGE[a.stage]}` : ''}`
+      return `asked for your approval${STAGE[a.stage] ? ` · ${STAGE[a.stage]}` : ''}`
     case 'log_decision':
-      return '记了一条决策'
+      return 'logged a decision'
     case 'create_film':
-      return '开了一部新片子'
+      return 'opened a new film'
     case 'update_film':
-      return a.title ? `定了片名 ${code(a.title)}` : '记下了这一部的需求'
+      return a.title ? `titled it ${code(a.title)}` : 'noted what this film needs'
     case 'update_workspace':
-      return '更新了工作区设定'
+      return 'updated the workspace settings'
     case 'update_plan':
-      return '更新了整体规划'
+      return 'updated the series plan'
     case 'mix_audio':
-      return '调好了旁白与配乐'
+      return 'balanced narration against music'
     case 'export_subtitles':
-      return '导出了字幕'
+      return 'exported subtitles'
     case 'list_voices':
-      return a.provider ? `看了 ${esc(a.provider)} 的音色` : '看了可用的音色'
+      return a.provider ? `checked voices from ${esc(a.provider)}` : 'checked available voices'
     case 'find_audio':
-      return a.query ? `找声音:${esc(a.query)}` : '找现成的音乐音效'
+      return a.query ? `looked for audio: ${esc(a.query)}` : 'looked for ready-made music and sfx'
     case 'use_audio':
-      return '用了现成的声音'
+      return 'used a ready-made sound'
     case 'voice_cues':
-      return '对齐了旁白的逐词时间'
+      return 'aligned narration to per-word timings'
     default:
       return esc(name)
   }
@@ -6674,8 +6675,8 @@ const agentHasContent = (item) => Boolean(item.text?.trim()) || visibleTools(ite
 /** 一份用量的一行字:输入 / 输出 / 缓存命中 / 共 / 用时;估得出费用就再带一句 */
 const usageText = (u) => {
   const n = (value) => Number(value ?? 0).toLocaleString()
-  const cost = typeof u.cost === 'number' ? ` · 约 ${u.currency ?? 'USD'} ${u.cost >= 1 ? u.cost.toFixed(2) : u.cost.toFixed(4)}` : ''
-  return `输入 ${n(u.promptTokens)} · 输出 ${n(u.completionTokens)} · 缓存命中 ${n(u.cachedTokens)} · 共 ${n(u.totalTokens)} · 用时 ${fmt(u.elapsedMs / 1000)}${cost}`
+  const cost = typeof u.cost === 'number' ? ` · ~${u.currency ?? 'USD'} ${u.cost >= 1 ? u.cost.toFixed(2) : u.cost.toFixed(4)}` : ''
+  return `in ${n(u.promptTokens)} · out ${n(u.completionTokens)} · cache ${n(u.cachedTokens)} · total ${n(u.totalTokens)} · ${fmt(u.elapsedMs / 1000)}${cost}`
 }
 
 /** 每轮用量相加:对话小字的悬停说明与概览页的累计都用它;有一轮没价格就不给累计费用 */
@@ -6703,8 +6704,8 @@ const usageSum = (rounds) => {
 /** 这一轮花掉的 token 与耗时:接在这一轮最后一条消息下面的一行小字;悬停看请求次数与累计 */
 function usageLineHtml(u) {
   const rounds = scopeState()?.roundUsage ?? []
-  const title = [`本轮 ${Number(u.requests ?? 0).toLocaleString()} 次请求:${usageText(u)}`, rounds.length ? `累计 ${rounds.length} 轮:${usageText(usageSum(rounds))}` : ''].filter(Boolean).join('\n')
-  return `<div class="m-usage" title="${esc(title)}">本轮 ${usageText(u)}</div>`
+  const title = [`This round: ${Number(u.requests ?? 0).toLocaleString()} requests — ${usageText(u)}`, rounds.length ? `All ${rounds.length} rounds: ${usageText(usageSum(rounds))}` : ''].filter(Boolean).join('\n')
+  return `<div class="m-usage" title="${esc(title)}">This round: ${usageText(u)}</div>`
 }
 
 /** 连续的 agent 消息并成一组;空消息直接丢掉,免得留下没有内容的光头 */
@@ -6764,36 +6765,36 @@ function chatGroupHtml(group, groupIndex = 0) {
 
 /** 这一轮正在做什么:说人话,而不是一句「正在办…」 */
 const TOOL_VERBS = {
-  get_workspace: '读取工作区',
-  write_file: '写文件',
-  edit_file: '修改文件',
-  read_file: '读文件',
-  delete_file: '删除文件',
-  put_film: '整理剪辑单',
-  list_references: '查找参考',
-  read_reference: '翻阅参考',
-  render_stills: '生成静帧',
-  render_film: '渲染画面',
-  review_film: '体检成片',
-  make_poster: '生成海报',
-  generate_voice: '合成旁白',
-  make_music: '配乐',
-  make_sfx: '制作音效',
-  get_media: '取素材',
-  ask_user: '整理要确认的问题',
-  request_approval: '整理要你确认的改动',
-  log_decision: '记录决策',
-  create_film: '新建片子',
-  update_film: '整理片名与需求',
-  update_workspace: '写回工作区',
-  update_plan: '写回整体规划',
-  mix_audio: '混音',
-  export_subtitles: '导出字幕',
+  get_workspace: 'reading the workspace',
+  write_file: 'writing a file',
+  edit_file: 'editing a file',
+  read_file: 'reading a file',
+  delete_file: 'deleting a file',
+  put_film: 'assembling the cut',
+  list_references: 'searching references',
+  read_reference: 'reading references',
+  render_stills: 'rendering stills',
+  render_film: 'rendering the film',
+  review_film: 'inspecting the film',
+  make_poster: 'making the poster',
+  generate_voice: 'synthesizing narration',
+  make_music: 'scoring music',
+  make_sfx: 'making sound effects',
+  get_media: 'fetching media',
+  ask_user: 'preparing a question for you',
+  request_approval: 'preparing changes for you to confirm',
+  log_decision: 'logging a decision',
+  create_film: 'creating a film',
+  update_film: 'updating the film brief',
+  update_workspace: 'updating the workspace',
+  update_plan: 'updating the series plan',
+  mix_audio: 'mixing audio',
+  export_subtitles: 'exporting subtitles',
 }
 
-/** 字符数给人看:过万就折成"1.2 万字" */
+/** 字符数给人看:过千就折成 "12.3k" */
 function charsText(chars) {
-  return chars >= 10_000 ? `${(chars / 10_000).toFixed(1)} 万字` : `${chars} 字`
+  return chars >= 10_000 ? `${(chars / 1000).toFixed(1)}k chars` : `${chars} chars`
 }
 
 /**
@@ -6810,18 +6811,18 @@ function streamStalled(running) {
 /** 在途的模型请求:在等响应、还是在写什么。一个字节都没来时别装作在写 */
 function modelLabel(running) {
   const stream = running.stream
-  if (!stream) return '正在想下一步'
-  const tail = stream.continuations > 0 ? `(续写第 ${stream.continuations} 次)` : ''
+  if (!stream) return 'Thinking about the next step'
+  const tail = stream.continuations > 0 ? ` (continuation ${stream.continuations})` : ''
   // 卡住了只说一句状态,秒数留在右侧那一个地方,免得同一行出现两个互相打架的数字
-  const idle = streamStalled(running) ? ' · 没有新内容' : ''
-  if (!stream.bytes) return `等待模型响应${tail}`
+  const idle = streamStalled(running) ? ' · no new content' : ''
+  if (!stream.bytes) return `Waiting for the model${tail}`
   if (stream.tool) {
     const verb = TOOL_VERBS[stream.tool.name] ?? stream.tool.name
-    return `正在${verb}${stream.tool.target ? ` ${stream.tool.target}` : ''} · ${charsText(stream.chars)}${tail}${idle}`
+    return `${verb[0].toUpperCase()}${verb.slice(1)}${stream.tool.target ? ` ${stream.tool.target}` : ''} · ${charsText(stream.chars)}${tail}${idle}`
   }
   // 有字节却还没出正文:推理模型在思考(思考走单独的字段,不进正文)
-  if (!stream.chars && stream.thinkingChars > 0) return `模型在思考 · 已想 ${charsText(stream.thinkingChars)}${tail}${idle}`
-  return `模型正在输出 · ${charsText(stream.chars)}${tail}${idle}`
+  if (!stream.chars && stream.thinkingChars > 0) return `Model is thinking · ${charsText(stream.thinkingChars)} so far${tail}${idle}`
+  return `Model is writing · ${charsText(stream.chars)}${tail}${idle}`
 }
 
 /** 这一步的预期:平时多久、现在是不是慢得离谱;没有历史就不说 */
@@ -6830,24 +6831,28 @@ function typingHint() {
   if (running?.kind !== 'model' || !running.typicalMs) return ''
   const usual = Math.max(1, Math.round(running.typicalMs / 1000))
   if (Date.now() - running.at > Math.max(running.typicalMs * 3, 60_000)) {
-    return `比平时慢得多(通常 ${usual} 秒) · 可换 medium 提速`
+    return `Much slower than usual (normally ${usual}s) · switch to medium to speed up`
   }
-  return `通常 ${usual} 秒左右`
+  return `Usually ~${usual}s`
 }
 
 function typingLabel() {
-  if (S.offline) return '连接中断,正在重连'
+  if (S.offline) return 'Connection lost, reconnecting'
   // 在途的一步优先:工具开工、模型在途都说清楚,不拿上一件做完的事冒充"正在做"
   const running = S.inflight
-  if (running?.kind === 'tool') return `正在${TOOL_VERBS[running.name] ?? '继续下一步'}${toolProgressText(running)}`
+  if (running?.kind === 'tool') {
+    const verb = TOOL_VERBS[running.name] ?? 'moving on'
+    return `${verb[0].toUpperCase()}${verb.slice(1)}${toolProgressText(running)}`
+  }
   if (running?.kind === 'model') return modelLabel(running)
   const last = S.live[S.live.length - 1]
   if (last?.kind === 'agent' && last.tools?.length) {
     const tool = [...last.tools].reverse().find((item) => item.ok !== false) ?? last.tools[last.tools.length - 1]
-    return `正在${TOOL_VERBS[tool.name] ?? '继续下一步'}`
+    const verb = TOOL_VERBS[tool.name] ?? 'moving on'
+    return `${verb[0].toUpperCase()}${verb.slice(1)}`
   }
-  if (last?.kind === 'agent' && last.text) return '正在继续'
-  return '正在理解你的意思'
+  if (last?.kind === 'agent' && last.text) return 'Continuing'
+  return 'Making sense of what you said'
 }
 
 const typingHtml = () => `<div class="typing" role="status"><span class="typing-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="typing-label">${esc(typingLabel())}</span><span class="typing-meta"><span class="typing-hint" id="typingHint">${esc(typingHint())}</span><span class="typing-time mono" id="typingTime"></span></span></div>`
@@ -6855,15 +6860,15 @@ const typingHtml = () => `<div class="typing" role="status"><span class="typing-
 /** 空对话:先说清楚这里能做什么,不做成一条警示框 */
 function chatEmptyHtml(st) {
   if (st?.llm === false || S.library?.llm === false) {
-    return '<div class="chat-empty"><p><b>还没有配置模型</b></p><p>这里暂时只能浏览已有内容。点左下角「设置」把模型配好,保存后立刻生效。</p></div>'
+    return '<div class="chat-empty"><p><b>No model configured yet</b></p><p>You can only browse what is already here. Set a model under “Settings” at the bottom left; it takes effect immediately after saving.</p></div>'
   }
   if (S.scope === 'styles') {
-    return '<div class="chat-empty"><p><b>做一套自己的风格</b></p><p>说一句你想要的感觉:色调、字体、节奏。agent 会画一张真实渲染的风格板,按你的话一版版改,定稿就进风格库,别的片子都能用。</p></div>'
+    return '<div class="chat-empty"><p><b>Build a style of your own</b></p><p>Say the feeling you want: palette, type, rhythm. The agent paints a real style board, revises it against your words, and the finished one goes into the style library for every film to use.</p></div>'
   }
   if (S.scope === 'workspace') {
-    return `<div class="chat-empty"><p><b>先把这个工作区聊清楚</b></p><p>做什么、给谁看、什么调性。要开片时直接说「做一支…」,agent 会带着规划过去。${S.wstate?.draft ? '这个工作区还没保存:第一句话发出去才真正建出来。' : ''}</p></div>`
+    return `<div class="chat-empty"><p><b>Talk this workspace through first</b></p><p>What it makes, for whom, in what tone. When you want a film, just say “make a film that…” and the agent brings the plan along.${S.wstate?.draft ? ' This workspace is not saved yet: the first message you send makes it real.' : ''}</p></div>`
   }
-  return '<div class="chat-empty"><p><b>告诉 agent 你想做什么</b></p><p>主题、给谁看、时长画幅;也可以点画面里的例子。</p></div>'
+  return '<div class="chat-empty"><p><b>Tell the agent what you want to make</b></p><p>Topic, audience, length and framing — or tap one of the examples on the stage.</p></div>'
 }
 
 /** 名字:列表里读得到就用显示名,读不到退回文件夹名 */
@@ -6889,12 +6894,12 @@ const askOptions = (pause) => [...new Set((pause.options ?? [])
 
 /** 确认卡的选项:批准卡是「批准 / 不批准」;提问卡是候选(可多选)+ 确认 + 自己写,没有候选时是确认 + 自己写 */
 function askActionsHtml(pause) {
-  if (pause.kind === 'approval') return `<button class="btn btn-dark q-opt q-strong" data-answer="批准" data-choice="approve">批准</button><button class="btn q-opt q-alt" data-answer="不批准,我要改" data-choice="reject">不批准,我要改</button>`
+  if (pause.kind === 'approval') return `<button class="btn btn-dark q-opt q-strong" data-answer="Approve" data-choice="approve">Approve</button><button class="btn q-opt q-alt" data-answer="Not approved — I want changes" data-choice="reject">Not approved — I want changes</button>`
   const options = askOptions(pause)
   // 开放问题(agent 没给候选)也要有个能按的按钮:确认它的理解,或者自己写
-  if (options.length === 0) return `<div class="q-foot"><button class="btn btn-dark q-strong" data-answer="确认">确认</button><button class="btn q-opt q-alt" data-type="">我有别的想法,自己写</button></div>`
+  if (options.length === 0) return `<div class="q-foot"><button class="btn btn-dark q-strong" data-answer="Confirmed">Confirm</button><button class="btn q-opt q-alt" data-type="">I have other ideas — let me type</button></div>`
   const picks = options.map((option) => `<button class="btn q-opt q-check${askPicked.has(option) ? ' on' : ''}" data-pick="${esc(option)}" aria-pressed="${askPicked.has(option)}">${esc(option)}</button>`).join('')
-  return `${picks}<div class="q-foot"><button class="btn btn-dark q-strong" data-confirm>确认${askPicked.size ? `(${askPicked.size})` : ''}</button><button class="btn q-opt q-alt" data-type="">我有别的想法,自己写</button></div>`
+  return `${picks}<div class="q-foot"><button class="btn btn-dark q-strong" data-confirm>Confirm${askPicked.size ? ` (${askPicked.size})` : ''}</button><button class="btn q-opt q-alt" data-type="">I have other ideas — let me type</button></div>`
 }
 
 /** 确认卡本体:浮在画面上那份与对话栏里那份共用同一份;浮层那份带收起按钮 */
@@ -6903,15 +6908,15 @@ function askCardHtml(pause, options = {}) {
   const approval = pause.kind === 'approval'
   const stills = recentStills()
   const collapse = options.overlay
-    ? '<button class="q-mini-btn" type="button" data-ask-toggle title="收起确认框,先看画面" aria-label="收起确认框">收起</button>'
+    ? '<button class="q-mini-btn" type="button" data-ask-toggle title="Collapse the confirm card and watch the film" aria-label="Collapse the confirm card">Collapse</button>'
     : ''
-  return `<div class="card-q qcard"><div class="q-head"><span class="q-tag">${ic('i-wand')}等你确认 · ${approval ? (STAGE[pause.stage] ?? '确认') : '回答'}</span>${collapse}</div><div class="subtle">${mdLite(pause.question)}</div>${stills.length ? thumbsHtml(stills) : ''}<div class="q-actions">${askActionsHtml(pause)}</div></div>`
+  return `<div class="card-q qcard"><div class="q-head"><span class="q-tag">${ic('i-wand')}Your call · ${approval ? (STAGE[pause.stage] ?? 'approval') : 'answer'}</span>${collapse}</div><div class="subtle">${mdLite(pause.question)}</div>${stills.length ? thumbsHtml(stills) : ''}<div class="q-actions">${askActionsHtml(pause)}</div></div>`
 }
 
 // ───────── 方案/风格选择:主区是版本页,对话栏列候选 + 确认卡 ─────────
-const PLAN_NAMES = ['一', '二', '三']
-const planName = (index) => `方案${PLAN_NAMES[index] ?? index + 1}`
-const styleName = (index) => `风格${PLAN_NAMES[index] ?? index + 1}`
+const PLAN_NAMES = ['A', 'B', 'C']
+const planName = (index) => `Option ${PLAN_NAMES[index] ?? index + 1}`
+const styleName = (index) => `Style ${PLAN_NAMES[index] ?? index + 1}`
 const planSeconds = (plan) => (plan?.shots ?? []).reduce((sum, shot) => sum + (Number(shot.seconds) || 0), 0)
 
 /** 对话栏里的候选:点一个,主区就换成那一版 */
@@ -6920,12 +6925,12 @@ function planCardsHtml(pause) {
   const count = styles.length || pause.plans?.length || 1
   S.planIndex = Math.min(S.planIndex, count - 1)
   if (styles.length) {
-    return `<div class="planlist">${styles.map((style, index) => `<button class="plancard${index === S.planIndex ? ' on' : ''}" data-plan="${index}"><span><b>${styleName(index)}</b>${style.recommended ? '<em>推荐</em>' : ''}</span><small>${esc(style.name)}${style.summary ? ` · ${esc(style.summary)}` : ''}</small></button>`).join('')}</div>`
+    return `<div class="planlist">${styles.map((style, index) => `<button class="plancard${index === S.planIndex ? ' on' : ''}" data-plan="${index}"><span><b>${styleName(index)}</b>${style.recommended ? '<em>Recommended</em>' : ''}</span><small>${esc(style.name)}${style.summary ? ` · ${esc(style.summary)}` : ''}</small></button>`).join('')}</div>`
   }
   const plans = pause.plans ?? []
   return `<div class="planlist">${plans.map((plan, index) => {
     const seconds = planSeconds(plan)
-    return `<button class="plancard${index === S.planIndex ? ' on' : ''}" data-plan="${index}"><span><b>${planName(index)}</b>${plan.recommended ? '<em>推荐</em>' : ''}</span><small>${esc(plan.title)} · ${plan.shots.length} 镜${seconds ? ` · ${Math.round(seconds)} 秒` : ''}</small></button>`
+    return `<button class="plancard${index === S.planIndex ? ' on' : ''}" data-plan="${index}"><span><b>${planName(index)}</b>${plan.recommended ? '<em>Recommended</em>' : ''}</span><small>${esc(plan.title)} · ${plan.shots.length} shots${seconds ? ` · ${Math.round(seconds)}s` : ''}</small></button>`
   }).join('')}</div>`
 }
 
@@ -6937,11 +6942,11 @@ function planAskHtml(pause) {
   if (styles.length) {
     const style = styles[S.planIndex]
     const label = style ? `${styleName(S.planIndex)} · ${style.name}` : ''
-    return `<div class="card-q qcard"><span class="q-tag">${ic('i-wand')}等你确认 · 选一个风格</span><div class="subtle">${mdLite(pause.question)}</div><div class="q-actions"><button class="btn btn-dark q-opt q-strong" data-answer="${esc(label)}" data-choice="${esc(style?.id ?? '')}">用这个风格</button><button class="btn q-opt q-alt" data-type="改这一版:">让 agent 改这一版</button></div></div>`
+    return `<div class="card-q qcard"><span class="q-tag">${ic('i-wand')}Your call · pick a style</span><div class="subtle">${mdLite(pause.question)}</div><div class="q-actions"><button class="btn btn-dark q-opt q-strong" data-answer="${esc(label)}" data-choice="${esc(style?.id ?? '')}">Use this style</button><button class="btn q-opt q-alt" data-type="Rework this one:">Have the agent rework this one</button></div></div>`
   }
   const plan = pause.plans?.[S.planIndex]
   const label = plan ? `${planName(S.planIndex)} · ${plan.title}` : ''
-  return `<div class="card-q qcard"><span class="q-tag">${ic('i-wand')}等你确认 · 选一个方案</span><div class="subtle">${mdLite(pause.question)}</div><div class="q-actions"><button class="btn btn-dark q-opt q-strong" data-answer="${esc(label)}" data-choice="${esc(plan?.id ?? '')}">用这个方案</button><button class="btn q-opt q-alt" data-type="改这一版:">让 agent 改这一版</button></div></div>`
+  return `<div class="card-q qcard"><span class="q-tag">${ic('i-wand')}Your call · pick an option</span><div class="subtle">${mdLite(pause.question)}</div><div class="q-actions"><button class="btn btn-dark q-opt q-strong" data-answer="${esc(label)}" data-choice="${esc(plan?.id ?? '')}">Use this option</button><button class="btn q-opt q-alt" data-type="Rework this one:">Have the agent rework this one</button></div></div>`
 }
 
 /** 颜色 → [r,g,b];认不出的颜色返回 null(模型给的色值不一定是合法 CSS);带透明度的那两位不看 */
@@ -7215,7 +7220,7 @@ function renderChat() {
   live.hidden = !(S.streaming || st?.pending)
   if (!live.hidden) {
     live.classList.toggle('wait', !S.streaming)
-    live.querySelector('span').textContent = S.streaming ? '执行中' : '待你确认'
+    live.querySelector('span').textContent = S.streaming ? 'Working' : 'Waiting on you'
   }
   const where = S.scope === 'workspace' ? '工作区' : S.scope === 'styles' ? '风格库' : '这部片子'
   $('chatSub').textContent = S.scope === 'styles' ? '风格库' : st?.title ? `${st.title} · ${where}` : S.scope === 'workspace' ? '工作区对话' : '你的导演搭子'
@@ -7990,7 +7995,7 @@ function handleEvent(event) {
   } else if (event.type === 'auto') {
     // 托管替用户答复:对话里明示,免得事后看不出这个决定不是自己做的
     const stage = event.pause?.stage
-    const label = event.pause?.kind === 'approval' ? `自动批准 · ${STAGE[stage] ?? stage ?? '确认'}` : event.pause?.kind === 'options' ? `自动选${event.pause.subject === 'style' ? '风格' : '方案'}` : '自动答复'
+    const label = event.pause?.kind === 'approval' ? `Auto-approved · ${STAGE[stage] ?? stage ?? 'approval'}` : event.pause?.kind === 'options' ? `Auto-picked a ${event.pause.subject === 'style' ? 'style' : 'plan'}` : 'Auto-answered'
     S.live.push({ kind: 'auto', text: event.text, label })
   } else if (event.type === 'film') S.pendingFilm = event.film
   else if (event.type === 'title') applyTitle(event)

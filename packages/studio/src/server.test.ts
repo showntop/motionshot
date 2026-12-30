@@ -131,7 +131,7 @@ describe('工作台:两级库', () => {
 
   it('建工作区默认不带片子;要片子就显式加;页面、列表、状态都从磁盘读', async () => {
     const page = await fetch(base).then((res) => res.text())
-    expect(page).toContain('Motionshot 工作台')
+    expect(page).toContain('Motionshot Studio')
     // 默认只建工作区:先聊清楚共同约束,再加片子
     expect(await post('/api/workspaces', { title: 'Demo', description: '一份描述' })).toEqual({ name: 'demo' })
     expect(await post('/api/workspaces', { title: 'DEMO' })).toEqual({ error: '已经有这个名字的工作区:demo' })
