@@ -1,6 +1,6 @@
 {
   "name": "motionshot",
-  "version": "0.2.0",
+  "version": "0.1.0",
   "description": "Motionshot: open-source AI agent for motion video. One sentence becomes a motion graphics film. Each shot is code, the edit is a file, and your edits stay.",
   "license": "Apache-2.0",
   "type": "module",
@@ -13,7 +13,8 @@
   "files": [
     "bin",
     "src",
-    "!src/**/*.test.ts"
+    "!src/**/*.test.ts",
+    "NOTICE.md"
   ],
   "repository": {
     "type": "git",

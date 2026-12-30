@@ -1,6 +1,6 @@
 {
   "name": "@motionshot/studio",
-  "version": "0.2.0",
+  "version": "0.1.0",
   "license": "Apache-2.0",
   "type": "module",
   "exports": {
@@ -9,7 +9,8 @@
   "files": [
     "src",
     "!src/**/*.test.ts",
-    "web"
+    "web",
+    "NOTICE.md"
   ],
   "repository": {
     "type": "git",
@@ -28,5 +29,12 @@
     "@motionshot/review": "workspace:*",
     "@motionshot/guides": "workspace:*",
     "@motionshot/store": "workspace:*"
-  }
+  },
+  "engines": {
+    "node": ">=22.18"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "description": "Motionshot Studio: the local web workspace where you chat with the agent and watch the film grow."
 }

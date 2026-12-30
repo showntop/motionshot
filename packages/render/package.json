@@ -1,6 +1,6 @@
 {
   "name": "@motionshot/render",
-  "version": "0.2.0",
+  "version": "0.1.0",
   "license": "Apache-2.0",
   "type": "module",
   "exports": {
@@ -9,7 +9,8 @@
   "files": [
     "src",
     "!src/**/*.test.ts",
-    "audio-library"
+    "audio-library",
+    "NOTICE.md"
   ],
   "repository": {
     "type": "git",
@@ -24,5 +25,12 @@
     "@motionshot/protocol": "workspace:*",
     "openfilm": "0.6.1",
     "@motionshot/review": "workspace:*"
-  }
+  },
+  "engines": {
+    "node": ">=22.18"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "description": "Renderer for Motionshot: turns a film document into a finished video with voice, music and sound."
 }

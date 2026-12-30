@@ -1,6 +1,6 @@
 {
   "name": "@motionshot/agent",
-  "version": "0.2.0",
+  "version": "0.1.0",
   "license": "Apache-2.0",
   "type": "module",
   "exports": {
@@ -8,7 +8,8 @@
   },
   "files": [
     "src",
-    "!src/**/*.test.ts"
+    "!src/**/*.test.ts",
+    "NOTICE.md"
   ],
   "repository": {
     "type": "git",
@@ -31,5 +32,12 @@
     "lottie-web": "^5.13.0",
     "p5": "^2.4.0",
     "three": "^0.187.0"
-  }
+  },
+  "engines": {
+    "node": ">=22.18"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "description": "Motion-video agent for Motionshot: plans the film, writes each shot as code, renders and reviews."
 }

@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { DEFAULT_REVIEW_LIMITS, SHEET_MAX_EDGE, TRUE_PEAK_CEILING, consistencySheet, contactSheet, ffmpegPath, LOUD_TARGET, measureLoudness, normalizeLoudness, parseDetectLog, parseLoudness, probe, resolveLimits, review, sheetLayout, spanSamples } from './index.js'
+import { DEFAULT_REVIEW_LIMITS, SHEET_MAX_EDGE, TRUE_PEAK_CEILING, consistencySheet, contactSheet, ffmpegPath, LOUD_TARGET, measureLoudness, normalizeLoudness, parseDetectLog, parseLoudness, parseLoudnormMeasure, probe, resolveLimits, review, sheetLayout, spanSamples } from './index.js'
 
 const LOUD_LOG = `[Parsed_ebur128_0 @ 0x7f] t: 0.100   TARGET:-23 LUFS    M: -70.0 S: -70.1     I: -70.0 LUFS
 [Parsed_ebur128_0 @ 0x7f] t: 2.000   TARGET:-23 LUFS    M: -30.1 S: -28.9     I: -31.5 LUFS
@@ -22,6 +22,20 @@ describe('响度解析', () => {
   it('没有汇总时取最后一个读数;没有音轨数据时为 null', () => {
     expect(parseLoudness(LOUD_LOG.split('\n').slice(0, 2).join('\n'))).toEqual({ integrated: -31.5, truePeak: null })
     expect(parseLoudness('x')).toEqual({ integrated: null, truePeak: null })
+  })
+  it('loudnorm 第一遍的 JSON 汇总:整片参数;量不出或量成 -inf 时为 null', () => {
+    const json = `[Parsed_loudnorm_0 @ 0x7f] {
+	"input_i" : "-21.34",
+	"input_tp" : "-0.21",
+	"input_lra" : "0.02",
+	"input_thresh" : "-31.66",
+	"output_i" : "-14.00",
+	"target_offset" : "0.03"
+}
+[Parsed_loudnorm_0 @ 0x7f] `
+    expect(parseLoudnormMeasure(json)).toEqual({ integrated: -21.34, truePeak: -0.21, lra: 0.02, threshold: -31.66 })
+    expect(parseLoudnormMeasure('x')).toBeNull()
+    expect(parseLoudnormMeasure('{"input_i" : "-inf", "input_tp" : "-inf", "input_lra" : "0.00", "input_thresh" : "-70.00"}')).toBeNull()
   })
 })
 
@@ -109,25 +123,53 @@ describe('响度归一(ffmpeg)', () => {
     expect(after.truePeak).toBeLessThanOrEqual(TRUE_PEAK_CEILING)
   })
 
-  it('峰值余量差超过限幅能补的范围时只线性提一点,并提示旁白与配乐各自的改法', async () => {
+  it('峰值余量差超过限幅能补的范围时,用动态响度归一把整体提到目标(m600 的情形)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'motionshot-loud-dynamic-'))
+    dirs.push(dir)
+    const file = join(dir, 'main.mp4')
+    // m600 首跑的实测形状:整体 -21.1 LUFS、真峰值顶住上限(峰均差 20 dB),线性增益没有余量,
+    // 7 dB 的差距超过限幅能补的 6 dB——原先只回一句 capped,成片差 7 dB 交付,等于归一没生效
+    const made = spawnSync(ffmpegPath(), [
+      '-v', 'error', '-y',
+      '-f', 'lavfi', '-i', 'color=c=black:s=64x36:d=60',
+      '-f', 'lavfi', '-i', "aevalsrc='0.13*sin(2*PI*440*t)+if(lt(mod(t+3,10),0.004),0.85*sin(2*PI*3000*t),0)':d=60:s=48000",
+      '-t', '60', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', file,
+    ])
+    expect(made.status, made.stderr?.toString()).toBe(0)
+    const before = await measureLoudness(file)
+    expect(before.integrated).toBeLessThan(-20)
+    // 峰均差超过 19 dB:差距超过限幅能补的 6 dB,才轮得到动态归一
+    expect(before.truePeak! - before.integrated!).toBeGreaterThan(19)
+    const fix = await normalizeLoudness(file)
+    expect(fix.applied).toBe(true)
+    expect(fix.dynamic).toBe(true)
+    expect(fix.capped).toBeUndefined()
+    // 到了目标(容差 1 LU),真峰值也守住了上限
+    expect(fix.after).toBeGreaterThanOrEqual(LOUD_TARGET - 1)
+    expect(fix.truePeakAfter).toBeLessThanOrEqual(TRUE_PEAK_CEILING)
+    const after = await measureLoudness(file)
+    expect(after.integrated).toBeGreaterThanOrEqual(LOUD_TARGET - 1)
+    expect(after.truePeak).toBeLessThanOrEqual(TRUE_PEAK_CEILING)
+  }, 120_000)
+
+  it('动态归一也走不通时退回只加线性增益,并把差多少说清楚', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'motionshot-loud-capped-'))
     dirs.push(dir)
     const file = join(dir, 'main.mp4')
-    // 极轻的底噪加一下很响的瞬态:整体响度很低,峰值却已经顶到上限(峰均差远超限幅能补的 6 dB)
+    // 极轻的底噪加一下很响的瞬态,且只给 2 秒:loudnorm 至少要 3 秒音频,量不出整片参数,
+    // 动态归一做不了——峰均差超过限幅能补的 6 dB,又没有第二条路,只能线性提一点并提示改法
     const made = spawnSync(ffmpegPath(), [
       '-v', 'error', '-y',
-      '-f', 'lavfi', '-i', 'color=c=black:s=64x36:d=4',
-      '-f', 'lavfi', '-i', "aevalsrc='0.004*sin(2*PI*440*t)+if(lt(t,0.002),0.92*sin(2*PI*1000*t),0)':d=4:s=48000",
-      '-t', '4', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', file,
+      '-f', 'lavfi', '-i', 'color=c=black:s=64x36:d=2',
+      '-f', 'lavfi', '-i', "aevalsrc='0.004*sin(2*PI*440*t)+if(lt(t,0.002),0.92*sin(2*PI*1000*t),0)':d=2:s=48000",
+      '-t', '2', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', file,
     ])
     expect(made.status, made.stderr?.toString()).toBe(0)
     const before = await measureLoudness(file)
     expect(before.truePeak).toBeGreaterThan(-3)
-    // 峰均差超过 19 dB 才会超出限幅能补的 6 dB
-    expect(before.truePeak! - before.integrated!).toBeGreaterThan(19)
     const fix = await normalizeLoudness(file)
     expect(fix.applied).toBe(true)
-    expect(fix.limited).toBeUndefined()
+    expect(fix.dynamic).toBeUndefined()
     expect(fix.capped).toBe(true)
     expect(fix.reason).toContain('旁白')
     expect(fix.reason).toContain('配乐或音效')

@@ -1,9 +1,9 @@
 <!doctype html>
-<html lang="zh-CN" data-theme="dark">
+<html lang="en" data-theme="dark">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Motionshot 工作台</title>
+<title>Motionshot Studio</title>
 <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
@@ -62,22 +62,22 @@
   <!-- 左侧栏:去哪儿(首页 / 工作区 / 片子)在上,工具(素材 / 指南 / 设置)在下 -->
   <aside class="sidebar" id="sidebar">
     <div class="brand">
-      <button class="brand-home" id="brandHome" data-tip="回到首页" aria-label="回到首页"><span class="logo"><svg aria-hidden="true"><use href="#i-mark"/></svg></span><b>Motionshot</b></button>
-      <button class="sb-toggle" id="sbToggle" data-tip="收起侧栏" aria-label="收起侧栏" aria-expanded="true"><svg class="ic"><use href="#i-panel"/></svg></button>
+      <button class="brand-home" id="brandHome" data-tip="Home" aria-label="Home"><span class="logo"><svg aria-hidden="true"><use href="#i-mark"/></svg></span><b>Motionshot</b></button>
+      <button class="sb-toggle" id="sbToggle" data-tip="Collapse sidebar" aria-label="Collapse sidebar" aria-expanded="true"><svg class="ic"><use href="#i-panel"/></svg></button>
     </div>
-    <button class="sb-home" id="navHome" data-tip="首页" aria-label="首页"><svg class="ic"><use href="#i-home"/></svg><span>首页</span></button>
+    <button class="sb-home" id="navHome" data-tip="Home" aria-label="Home"><svg class="ic"><use href="#i-home"/></svg><span>Home</span></button>
     <div class="sb-body">
-      <div class="sb-label"><span>工作区</span><div class="sb-acts"><button id="importFilm" title="导入影片:从本机目录导入一部片子" aria-label="导入影片"><svg class="ic ic-sm"><use href="#i-import"/></svg></button><button id="newWorkspace" title="新建工作区" aria-label="新建工作区"><svg class="ic ic-sm"><use href="#i-plus"/></svg></button></div></div>
-      <nav class="wslist" id="wslist" aria-label="工作区"></nav>
+      <div class="sb-label"><span>Workspaces</span><div class="sb-acts"><button id="importFilm" title="Import a film from a local folder" aria-label="Import a film"><svg class="ic ic-sm"><use href="#i-import"/></svg></button><button id="newWorkspace" title="New workspace" aria-label="New workspace"><svg class="ic ic-sm"><use href="#i-plus"/></svg></button></div></div>
+      <nav class="wslist" id="wslist" aria-label="Workspaces"></nav>
     </div>
     <nav class="sb-nav">
-      <button class="snav" id="navStyles" data-tip="风格库" aria-label="风格库"><svg class="ic"><use href="#i-palette"/></svg><span>风格库</span></button>
-      <button class="snav" id="navAssets" data-tip="素材" aria-label="素材"><svg class="ic"><use href="#i-box"/></svg><span>素材</span></button>
-      <button class="snav" id="navGuides" data-tip="指南" aria-label="指南"><svg class="ic"><use href="#i-book"/></svg><span>指南</span></button>
-      <button class="snav" id="navSettings" data-tip="设置" aria-label="设置"><svg class="ic"><use href="#i-gear"/></svg><span>设置</span></button>
-      <button class="snav" id="sbTheme" data-tip="切换深色 / 浅色" aria-label="切换深色或浅色" title="切换到浅色"><svg class="ic"><use href="#i-sun"/></svg><span>浅色</span></button>
+      <button class="snav" id="navStyles" data-tip="Styles" aria-label="Styles"><svg class="ic"><use href="#i-palette"/></svg><span>Styles</span></button>
+      <button class="snav" id="navAssets" data-tip="Assets" aria-label="Assets"><svg class="ic"><use href="#i-box"/></svg><span>Assets</span></button>
+      <button class="snav" id="navGuides" data-tip="Guides" aria-label="Guides"><svg class="ic"><use href="#i-book"/></svg><span>Guides</span></button>
+      <button class="snav" id="navSettings" data-tip="Settings" aria-label="Settings"><svg class="ic"><use href="#i-gear"/></svg><span>Settings</span></button>
+      <button class="snav" id="sbTheme" data-tip="Toggle dark / light" aria-label="Toggle dark or light" title="Switch to light"><svg class="ic"><use href="#i-sun"/></svg><span>Light</span></button>
     </nav>
-    <div class="sb-user"><span class="avatar">我</span><span class="muted" id="userLine">…</span></div>
+    <div class="sb-user"><span class="avatar">Me</span><span class="muted" id="userLine">…</span></div>
   </aside>
 
   <!-- 顶栏:只做定位(工作区 › 片子)与状态;视图切换和这一行并排 -->
@@ -88,26 +88,26 @@
       <b id="wsFilmTitle" hidden></b>
       <small id="wsBrief"></small>
     </div>
-    <button class="tbtn" id="filmMenu" title="这部片子的更多操作:改片名 / 删除" aria-label="这部片子的更多操作" hidden><svg class="ic"><use href="#i-more"/></svg></button>
-    <div class="viewseg" id="viewSeg" hidden role="tablist" aria-label="画面视图">
-      <button id="viewScript" role="tab" title="改文案/分镜表:逐拍编辑、划词批注或快改">文案</button>
-      <button id="viewReview" role="tab" title="逐镜看关键帧、核对分镜并确认" hidden>关键帧</button>
-      <button id="viewPreview" role="tab" title="按剪辑单实时画出来看,不含转场细节;声音近似同步。以成片为准。">实时预览</button>
-      <button id="viewFilm" role="tab">成片</button>
-      <button id="viewOverview" role="tab" title="这一部的方案、镜头表与规划参考">概览</button>
+    <button class="tbtn" id="filmMenu" title="More actions for this film: rename / delete" aria-label="More actions for this film" hidden><svg class="ic"><use href="#i-more"/></svg></button>
+    <div class="viewseg" id="viewSeg" hidden role="tablist" aria-label="Views">
+      <button id="viewScript" role="tab" title="Script / shot list: edit beat by beat, annotate or quick-edit">Script</button>
+      <button id="viewReview" role="tab" title="Review keyframes shot by shot and confirm" hidden>Keyframes</button>
+      <button id="viewPreview" role="tab" title="Drawn live from the cut; transitions approximate, sound roughly synced. The rendered film is the source of truth.">Preview</button>
+      <button id="viewFilm" role="tab">Film</button>
+      <button id="viewOverview" role="tab" title="This film's plan, shot list and series-plan reference">Overview</button>
     </div>
     <span id="draftPill"></span>
     <div class="top-right">
-      <span class="savepill" id="savePill" title="最近一次把文件写到磁盘的时间"><i></i><span>…</span></span>
-      <button class="tbtn" id="themeBtn" title="切换深色 / 浅色" aria-label="切换深色或浅色"><svg class="ic"><use href="#i-sun"/></svg></button>
-      <button class="tbtn" id="chatToggle" title="收起 / 展开对话栏" aria-label="收起或展开对话栏"><svg class="ic"><use href="#i-panel"/></svg></button>
+      <span class="savepill" id="savePill" title="When files were last written to disk"><i></i><span>…</span></span>
+      <button class="tbtn" id="themeBtn" title="Toggle dark / light" aria-label="Toggle dark or light"><svg class="ic"><use href="#i-sun"/></svg></button>
+      <button class="tbtn" id="chatToggle" title="Collapse / expand the chat panel" aria-label="Collapse or expand the chat panel"><svg class="ic"><use href="#i-panel"/></svg></button>
     </div>
   </header>
 
   <!-- 主区:片子页就是视频页(舞台 + 时间线);工作区页是同一块区域的另一种内容 -->
   <main class="center">
     <!-- 切换片子/工作区时立刻出现:先让界面切过去,内容到了再换掉 -->
-    <div class="stage-loading" id="stageLoading" hidden><span class="spinner" aria-hidden="true"></span><span id="stageLoadingText">正在打开…</span></div>
+    <div class="stage-loading" id="stageLoading" hidden><span class="spinner" aria-hidden="true"></span><span id="stageLoadingText">Opening…</span></div>
     <section class="stage" id="stage">
       <div class="screen" id="screen" hidden></div>
       <div class="overview" id="overview" hidden></div>
@@ -117,9 +117,9 @@
       <section class="start" id="start" hidden>
         <div class="start-wrap">
           <header class="start-head">
-            <span class="start-kicker">新片子</span>
-            <h1>从一个例子开始</h1>
-            <p>挑一张喜欢的开场,把说法填进右边的输入框再改;也可以直接对它说你想做什么。</p>
+            <span class="start-kicker">New film</span>
+            <h1>Start from an example</h1>
+            <p>Pick an opening you like and put your own words in the box — or just tell it what you want.</p>
           </header>
           <div class="start-body" id="startBody"></div>
         </div>
@@ -132,28 +132,28 @@
 
     <section class="timeline" id="timeline" hidden>
       <div class="tl-head">
-        <div class="seg" id="tlMode"><button class="on" data-mode="full">多轨道</button><button data-mode="compact">简略</button></div>
+        <div class="seg" id="tlMode"><button class="on" data-mode="full">Tracks</button><button data-mode="compact">Compact</button></div>
         <div class="tl-nav">
-          <button class="foot-btn icon-btn" id="prevShot" title="上一镜"><svg class="ic ic-sm"><use href="#i-left"/></svg></button>
-          <button class="foot-btn icon-btn" id="nextShot" title="下一镜"><svg class="ic ic-sm"><use href="#i-right"/></svg></button>
+          <button class="foot-btn icon-btn" id="prevShot" title="Previous shot"><svg class="ic ic-sm"><use href="#i-left"/></svg></button>
+          <button class="foot-btn icon-btn" id="nextShot" title="Next shot"><svg class="ic ic-sm"><use href="#i-right"/></svg></button>
         </div>
-        <label class="tl-zoom" title="缩放时间线"><span>缩放</span><input type="range" id="zoom" min="100" max="400" value="100" aria-label="缩放时间线"><b id="zoomVal">100%</b></label>
+        <label class="tl-zoom" title="Zoom the timeline"><span>Zoom</span><input type="range" id="zoom" min="100" max="400" value="100" aria-label="Zoom the timeline"><b id="zoomVal">100%</b></label>
         <!-- 右侧一组:说明 / 返修说明 / 开关。返修说明和开关同一行,开关时不改工具栏高度,播放器不会跳 -->
         <div class="tl-right">
-          <span class="selinfo" id="selinfo">按 <kbd>M</kbd> 进入返修:拖选时间段 · 点镜头 · 点刻度选帧</span>
+          <span class="selinfo" id="selinfo">Press <kbd>M</kbd> for fix mode: drag a range · click a shot · click the ruler to pick a frame</span>
           <div class="mark-guide" id="markGuide" role="status" aria-live="polite" hidden>
             <span class="mg-hints">
-              <b class="mg-title">返修态</b>
-              <span class="mg-step" title="在时间线上拖选一段时间段"><svg class="ic ic-sm"><use href="#i-range"/></svg>拖选时间段</span>
-              <span class="mg-step" title="点镜头、字幕或声音,把整条加进来"><svg class="ic ic-sm"><use href="#i-film"/></svg>点镜头</span>
-              <span class="mg-step" title="点时间刻度上的任意位置,就要那一刻那一帧;画面上的点击也选当前帧"><svg class="ic ic-sm"><use href="#i-frame"/></svg>点刻度选帧</span>
+              <b class="mg-title">Fix mode</b>
+              <span class="mg-step" title="Drag a time range on the timeline"><svg class="ic ic-sm"><use href="#i-range"/></svg>Drag a range</span>
+              <span class="mg-step" title="Click a shot, caption or sound to include the whole clip"><svg class="ic ic-sm"><use href="#i-film"/></svg>Click a shot</span>
+              <span class="mg-step" title="Click anywhere on the ruler to take that exact frame; clicking the picture picks the current frame too"><svg class="ic ic-sm"><use href="#i-frame"/></svg>Pick a frame</span>
             </span>
           </div>
-          <button class="mg-help" id="markHelp" type="button" title="返修怎么用" aria-label="返修怎么用" aria-expanded="false" aria-controls="markTip" hidden><svg class="ic"><use href="#i-help"/></svg></button>
-          <button class="markbtn" id="markMode" type="button" aria-pressed="false" title="进入返修态后才能把选中的时间段、镜头、画面框和当前帧加入返修位置(快捷键 M)"><svg class="ic ic-sm"><use href="#i-pen"/></svg><span id="markModeText">标记返修</span><span class="markbtn-count" id="markCount" hidden></span><kbd>M</kbd></button>
+          <button class="mg-help" id="markHelp" type="button" title="How fix mode works" aria-label="How fix mode works" aria-expanded="false" aria-controls="markTip" hidden><svg class="ic"><use href="#i-help"/></svg></button>
+          <button class="markbtn" id="markMode" type="button" aria-pressed="false" title="Fix mode is what adds the selected range, shot, box or frame to the rework references (shortcut M)"><svg class="ic ic-sm"><use href="#i-pen"/></svg><span id="markModeText">Mark for rework</span><span class="markbtn-count" id="markCount" hidden></span><kbd>M</kbd></button>
         </div>
       </div>
-      <div class="tl-warn" id="tlWarn" hidden><span id="tlWarnText"></span><button class="btn btn-compact" id="tlFix" type="button">补全时长</button></div>
+      <div class="tl-warn" id="tlWarn" hidden><span id="tlWarnText"></span><button class="btn btn-compact" id="tlFix" type="button">Fill duration</button></div>
       <div class="tl-body" id="tlbody"></div>
     </section>
 
@@ -165,52 +165,52 @@
   <aside class="chat" id="chat">
     <div class="chat-head">
       <svg class="mascot" aria-hidden="true"><use href="#i-mark"/></svg>
-      <div class="chat-title"><b>协作助手</b><small id="chatSub">你的导演搭子</small></div>
+      <div class="chat-title"><b>Director</b><small id="chatSub">Your film copilot</small></div>
       <span class="live" id="live" hidden><i></i><span></span></span>
     </div>
     <div class="chips" id="chatActs" hidden>
-      <button class="ghost-act" id="chipUndo"><svg class="ic"><use href="#i-undo"/></svg>撤销上一轮</button>
-      <button class="ghost-act" id="rerender" title="按镜头重渲成片:没改到的镜头直接复用"><svg class="ic"><use href="#i-refresh"/></svg><span>重新渲染</span></button>
+      <button class="ghost-act" id="chipUndo"><svg class="ic"><use href="#i-undo"/></svg>Undo last round</button>
+      <button class="ghost-act" id="rerender" title="Re-render the film shot by shot: untouched shots are reused"><svg class="ic"><use href="#i-refresh"/></svg><span>Re-render</span></button>
     </div>
     <div class="msgs" id="msgs"></div>
     <div class="composer-wrap">
       <div class="refrow" id="refRow"></div>
       <div class="undo-ask" id="undoAsk" hidden></div>
       <div class="composer" id="composer">
-        <textarea id="draft" rows="1" placeholder="说说你想怎么改…" title="Enter 发送,Shift + Enter 换行" onkeydown="if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();send()}"></textarea>
+        <textarea id="draft" rows="1" placeholder="Say how you want it changed…" title="Enter to send, Shift + Enter for a newline" onkeydown="if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();send()}"></textarea>
         <div class="composer-bar">
           <div class="composer-tools">
-            <button class="tool-btn" id="refBtn" type="button" title="附上图片、视频或音频(一次最多 10 个,每个不超过 80MB)" aria-label="附上附件">
+            <button class="tool-btn" id="refBtn" type="button" title="Attach images, video or audio (up to 10 at once, max 80MB each)" aria-label="Attach files">
               <svg class="ic ic-sm"><use href="#i-plus"/></svg>
             </button>
             <input id="refInput" type="file" accept=".png,.jpg,.jpeg,.webp,.gif,.mp4,.webm,.mov,.mp3,.wav,.ogg" multiple hidden />
             <div class="modelpick" id="modelPick" hidden>
-              <button class="tool-btn" id="modelBtn" type="button" title="切换模型" aria-haspopup="listbox" aria-expanded="false">
-                <svg class="ic ic-sm"><use href="#i-cpu"/></svg><span class="model-name" id="modelName">模型</span><svg class="ic ic-xs"><use href="#i-down"/></svg>
+              <button class="tool-btn" id="modelBtn" type="button" title="Switch model" aria-haspopup="listbox" aria-expanded="false">
+                <svg class="ic ic-sm"><use href="#i-cpu"/></svg><span class="model-name" id="modelName">Model</span><svg class="ic ic-xs"><use href="#i-down"/></svg>
               </button>
               <div class="modelmenu" id="modelMenu" hidden>
-                <input class="model-filter" id="modelFilter" type="text" placeholder="搜索,或直接输入模型名…" autocomplete="off" spellcheck="false" aria-label="搜索模型" />
-                <div class="model-list" id="modelList" role="listbox" aria-label="可用模型"></div>
+                <input class="model-filter" id="modelFilter" type="text" placeholder="Search, or type a model name…" autocomplete="off" spellcheck="false" aria-label="Search models" />
+                <div class="model-list" id="modelList" role="listbox" aria-label="Available models"></div>
                 <div class="model-effort">
                   <div class="model-effort-head">
-                    <span class="model-effort-title">思考强度</span>
-                    <button class="model-effort-reset" id="effortReset" type="button" aria-pressed="false" title="点一下清空思考强度,跟随网关默认">跟随网关</button>
+                    <span class="model-effort-title">Reasoning effort</span>
+                    <button class="model-effort-reset" id="effortReset" type="button" aria-pressed="false" title="Clear the reasoning effort to follow the gateway default">Follow gateway</button>
                   </div>
-                  <input class="effort-slider" id="effortSlider" type="range" min="0" max="4" step="1" value="2" aria-label="思考强度" />
-                  <div class="effort-ticks" id="effortTicks" role="group" aria-label="思考强度档位"></div>
+                  <input class="effort-slider" id="effortSlider" type="range" min="0" max="4" step="1" value="2" aria-label="Reasoning effort" />
+                  <div class="effort-ticks" id="effortTicks" role="group" aria-label="Reasoning effort levels"></div>
                 </div>
                 <p class="model-note" id="modelNote" hidden></p>
               </div>
             </div>
-            <label class="tool-toggle" title="托管:提问自动回「按你的判断来」,候选方案自动挑推荐的那一版,门禁自动批准。每轮可切;自动批准会记进决策日志,随时可以撤销这一轮。">
+            <label class="tool-toggle" title="Autopilot: questions get an automatic “your call”, candidate plans pick the recommended one, gates approve themselves. Toggle per round; auto-approvals are logged and the round can be undone any time.">
               <input type="checkbox" id="autopilot" />
               <span class="switch" aria-hidden="true"></span>
-              <span>托管</span>
+              <span>Autopilot</span>
             </label>
           </div>
           <div class="composer-actions">
-            <button class="send" id="send" title="发送(Enter)" aria-label="发送"><span>发送</span><svg class="ic"><use href="#i-up"/></svg></button>
-            <button class="send stop" id="stop" title="停下这一轮:做完的改动留在片子里,撤销这一轮可以收回去" aria-label="停下这一轮" hidden><span>停下</span><svg class="ic"><use href="#i-stop"/></svg></button>
+            <button class="send" id="send" title="Send (Enter)" aria-label="Send"><span>Send</span><svg class="ic"><use href="#i-up"/></svg></button>
+            <button class="send stop" id="stop" title="Stop this round: finished changes stay in the film; undo takes them back" aria-label="Stop this round" hidden><span>Stop</span><svg class="ic"><use href="#i-stop"/></svg></button>
           </div>
         </div>
       </div>
@@ -222,56 +222,56 @@
     <div class="home-wrap">
       <div class="hero">
         <header class="home-lead">
-          <h1 id="homeTitle">今天想做一支什么片子?</h1>
-          <p id="homeSub">说一句就行:主题、给谁看、多长时间。agent 会开好片子带你进去。</p>
+          <h1 id="homeTitle">What film do you want today?</h1>
+          <p id="homeSub">One sentence is enough: topic, audience, length. The agent opens the film and takes you in.</p>
         </header>
         <div class="ask">
           <div class="ask-tabs" id="homeTabs" role="tablist">
-            <button class="on" data-ask="film" role="tab">做一支片子</button>
-            <button data-ask="project" role="tab">建一个项目</button>
+            <button class="on" data-ask="film" role="tab">Make a film</button>
+            <button data-ask="project" role="tab">Start a project</button>
           </div>
           <div class="ask-box">
             <div class="ask-files" id="homeFiles" hidden></div>
-            <textarea id="homeAsk" rows="3" placeholder="说说你要的片子…" aria-label="想做什么"></textarea>
+            <textarea id="homeAsk" rows="3" placeholder="Describe the film you want…" aria-label="What you want to make"></textarea>
             <div class="ask-bar">
               <div class="ask-tools">
-                <button class="tool-btn" id="homeRefBtn" type="button" title="附上图片、视频或音频(一次最多 10 个,每个不超过 80MB)" aria-label="附上附件">
-                  <svg class="ic ic-sm"><use href="#i-plus"/></svg><span>附件</span>
+                <button class="tool-btn" id="homeRefBtn" type="button" title="Attach images, video or audio (up to 10 at once, max 80MB each)" aria-label="Attach files">
+                  <svg class="ic ic-sm"><use href="#i-plus"/></svg><span>Attach</span>
                 </button>
                 <input id="homeRefInput" type="file" accept=".png,.jpg,.jpeg,.webp,.gif,.mp4,.webm,.mov,.mp3,.wav,.ogg" multiple hidden />
-                <button class="tool-btn" id="homeModelBtn" type="button" title="切换模型" aria-haspopup="listbox" aria-expanded="false" hidden>
-                  <svg class="ic ic-sm"><use href="#i-cpu"/></svg><span class="model-name" id="homeModelName">模型</span><svg class="ic ic-xs"><use href="#i-down"/></svg>
+                <button class="tool-btn" id="homeModelBtn" type="button" title="Switch model" aria-haspopup="listbox" aria-expanded="false" hidden>
+                  <svg class="ic ic-sm"><use href="#i-cpu"/></svg><span class="model-name" id="homeModelName">Model</span><svg class="ic ic-xs"><use href="#i-down"/></svg>
                 </button>
-                <label class="tool-toggle" title="托管:提问自动回「按你的判断来」,候选方案自动挑推荐的那一版,门禁自动批准。每轮可切;自动批准会记进决策日志,随时可以撤销这一轮。">
+                <label class="tool-toggle" title="Autopilot: questions get an automatic “your call”, candidate plans pick the recommended one, gates approve themselves. Toggle per round; auto-approvals are logged and the round can be undone any time.">
                   <input type="checkbox" id="homeAutopilot" />
                   <span class="switch" aria-hidden="true"></span>
-                  <span>托管</span>
+                  <span>Autopilot</span>
                 </label>
               </div>
-              <button class="ask-go" id="homeSend" title="发送(Enter)" aria-label="发送"><span>发送</span><svg class="ic"><use href="#i-up"/></svg></button>
+              <button class="ask-go" id="homeSend" title="Send (Enter)" aria-label="Send"><span>Send</span><svg class="ic"><use href="#i-up"/></svg></button>
             </div>
           </div>
         </div>
         <div class="hot-block" id="homeHot" hidden>
-          <div class="reel-head"><p class="reel-title">热点</p><span id="homeHotCount"></span></div>
+          <div class="reel-head"><p class="reel-title">Trending</p><span id="homeHotCount"></span></div>
           <div class="hot-row" id="homeHotRow"></div>
         </div>
         <div class="reel-block" id="homeReel" hidden></div>
         <div class="project-block" id="homeProject" hidden></div>
         <div class="idea-block" id="ideaBlock">
-          <div class="reel-head idea-head" id="homeIdeaHead" hidden><p class="reel-title">从一句热点开始</p></div>
+          <div class="reel-head idea-head" id="homeIdeaHead" hidden><p class="reel-title">Start from a trending topic</p></div>
           <div class="idearow" id="homeIdeas"></div>
-          <button class="linkbtn" id="homeMore">全部灵感 ›</button>
+          <button class="linkbtn" id="homeMore">All ideas ›</button>
         </div>
         <div class="reel-view" id="reelView" hidden>
-          <button class="reel-view-back" id="reelClose" type="button" aria-label="关闭">关闭</button>
+          <button class="reel-view-back" id="reelClose" type="button" aria-label="Close">Close</button>
           <div class="reel-view-frame">
             <video id="reelVideo" controls playsinline></video>
             <div class="reel-view-copy">
               <h2 id="reelTitle"></h2>
               <p id="reelDesc"></p>
               <div class="reel-tags" id="reelTags"></div>
-              <button class="btn btn-accent" id="reelUse" type="button">用这段说明开始</button>
+              <button class="btn btn-accent" id="reelUse" type="button">Start from this brief</button>
             </div>
           </div>
         </div>
@@ -304,15 +304,15 @@
 <div class="lightbox" id="lightbox"><img id="lightboxImg" alt=""></div>
 <div class="target-tip" id="targetTip" hidden></div>
 <!-- 返修怎么用:挂在 body 上按问号定位,任何高度的卡片都不会把它切掉 -->
-<div class="mark-tip" id="markTip" role="dialog" aria-label="返修怎么用" hidden>
-  <div class="mt-head"><b>返修怎么用</b><button class="mt-x" id="markTipClose" type="button" aria-label="关掉说明"><svg class="ic ic-sm"><use href="#i-x"/></svg></button></div>
+<div class="mark-tip" id="markTip" role="dialog" aria-label="How fix mode works" hidden>
+  <div class="mt-head"><b>How fix mode works</b><button class="mt-x" id="markTipClose" type="button" aria-label="Close the guide"><svg class="ic ic-sm"><use href="#i-x"/></svg></button></div>
   <ul class="mt-list">
-    <li><svg class="ic ic-sm"><use href="#i-range"/></svg><b>在时间线上拖一段</b><small>只改这一段</small></li>
-    <li><svg class="ic ic-sm"><use href="#i-frame"/></svg><b>点时间刻度上的任意位置</b><small>就要这一帧</small><kbd>F</kbd></li>
-    <li><svg class="ic ic-sm"><use href="#i-film"/></svg><b>点镜头、字幕或声音</b><small>整条一起改</small></li>
-    <li><svg class="ic ic-sm"><use href="#i-crop"/></svg><b>点或拖画面</b><small>选当前帧 / 只改框里那块</small></li>
+    <li><svg class="ic ic-sm"><use href="#i-range"/></svg><b>Drag a range on the timeline</b><small>change only that span</small></li>
+    <li><svg class="ic ic-sm"><use href="#i-frame"/></svg><b>Click anywhere on the ruler</b><small>take exactly that frame</small><kbd>F</kbd></li>
+    <li><svg class="ic ic-sm"><use href="#i-film"/></svg><b>Click a shot, caption or sound</b><small>change the whole clip</small></li>
+    <li><svg class="ic ic-sm"><use href="#i-crop"/></svg><b>Click or drag on the picture</b><small>pick the current frame / change just that box</small></li>
   </ul>
-  <p class="mt-foot">选好的位置列在对话栏,写一句要改成什么。</p>
+  <p class="mt-foot">Everything you picked is listed in the chat; write one line about what to change.</p>
 </div>
 <div class="modal" id="modal"><div class="dialog" id="dialog"></div></div>
 <div class="toast" id="toast"></div>

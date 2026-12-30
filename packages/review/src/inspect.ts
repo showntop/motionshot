@@ -311,6 +311,8 @@ export interface LoudnessFix {
   capped?: boolean
   /** 峰值余量不够,靠限幅器把峰值压在上限里才提到目标 */
   limited?: boolean
+  /** 峰值余量不够、限幅也补不齐,靠动态响度归一(增益随内容走)才提到目标 */
+  dynamic?: boolean
 }
 
 /** 从 ebur128 的日志里取整体响度与真峰值:有结尾汇总取汇总,否则取最后一个读数 */
@@ -367,12 +369,50 @@ export const LOUDNESS_MIN_SECONDS = 0.4
  */
 const MAX_LIMIT_DB = 6
 
+/** 从 loudnorm 第一遍的 JSON 汇总里取整片参数;量不出来返回 null(动态归一就不做了) */
+export function parseLoudnormMeasure(log: string): { integrated: number; truePeak: number; lra: number; threshold: number } | null {
+  const hit = /\{[^{}]*"input_i"[^{}]*\}/.exec(log)
+  if (!hit) return null
+  try {
+    const parsed = JSON.parse(hit[0]) as Record<string, string>
+    const integrated = Number(parsed.input_i)
+    const truePeak = Number(parsed.input_tp)
+    const lra = Number(parsed.input_lra)
+    const threshold = Number(parsed.input_thresh)
+    if (![integrated, truePeak, lra, threshold].every((value) => Number.isFinite(value))) return null
+    return { integrated, truePeak, lra, threshold }
+  } catch {
+    return null
+  }
+}
+
+/**
+ * 两遍 loudnorm 的动态响度归一:第一遍量整片参数,第二遍照着做(增益随内容走)。
+ * 线性增益与限幅都够不着目标时才轮到它:m600 首跑那类「整体偏低、峰值顶满」的混音
+ * (实测 -21.1 LUFS、真峰值顶上限,峰均差 20 dB)只有这条路能到目标——安静的段落提得多、
+ * 顶格的瞬态压得住,不是整片加同一个增益。
+ * loudnorm 只保证编码前的真峰值:AAC 编码后还会再涨,所以 TP 逐档留余量重做,量到守住上限为止;
+ * 三档都守不住、或 loudnorm 量不出参数,就返回 null,由调用方退回线性增益。
+ */
+async function dynamicNormalize(file: string, apply: (filter: string) => Promise<Loudness | null>): Promise<Loudness | null> {
+  const measured = await run(ffmpegPath(), ['-nostats', '-vn', '-i', file, '-af', 'loudnorm=print_format=json', '-f', 'null', '-'])
+  const input = measured.code === 0 ? parseLoudnormMeasure(`${measured.out}\n${measured.err}`) : null
+  if (!input) return null
+  for (const margin of [2, 3, 4]) {
+    const filter = `loudnorm=I=${LOUD_TARGET}:TP=${TRUE_PEAK_CEILING - margin}:LRA=${Math.max(1, Math.min(11, Math.round(input.lra * 10) / 10))}:measured_I=${input.integrated}:measured_TP=${input.truePeak}:measured_LRA=${input.lra}:measured_thresh=${input.threshold}:linear=false,aresample=48000`
+    const after = await apply(filter)
+    if (after && after.integrated !== null && after.integrated >= LOUD_TARGET - 1 && (after.truePeak === null || after.truePeak <= TRUE_PEAK_CEILING)) return after
+  }
+  return null
+}
+
 /**
  * 把成片的整体响度调到目标。
- * 峰值余量够时只加线性增益(不压限、不改变动态);余量不够时用限幅器把峰值压在上限里,
- * 整体响度照样提到目标——只提一半再让模型去解释「响度不达标」,是归一没做完,不是片子的取舍。
- * 限幅压的是采样峰值,编码后真峰值还会再涨:压完必须再量一次真峰值,没守住就继续压低限幅,
- * 压到头还守不住就退回不超上限的线性增益——宁可响度不到目标,也不留一个顶穿上限的成片。
+ * 峰值余量够时只加线性增益(不压限、不改变动态);余量不够时先用限幅器把峰值压在上限里;
+ * 差距超过限幅能补的范围时退一步用动态响度归一,照样把整体响度提到目标——
+ * m600 首跑实测 -21.1 LUFS:峰均差 20 dB,线性增益没有余量、限幅补不齐,
+ * 只回一句「压到上限」等于归一没生效,成片差着 7 dB 交付。
+ * 这三条路都走不通(动态归一也失败),才退回不超上限的线性增益——宁可响度不到目标,也不留一个顶穿上限的成片。
  * 本来就在目标上的原样不动。
  */
 export async function normalizeLoudness(file: string): Promise<LoudnessFix> {
@@ -412,22 +452,33 @@ export async function normalizeLoudness(file: string): Promise<LoudnessFix> {
       }
     }
   }
-  // 限幅压到 4 dB 余量还没守住上限:退回只加不超上限的线性增益,宁可响度不到目标也不让真峰值顶穿
-  if (!after || (limited && !held)) {
+  // 线性增益到不了目标、限幅也没守住上限:动态响度归一,增益随内容走。
+  // 线性本来够用的不进这条路:那是一遍干净的增益,不做动态处理。
+  let dynamic = false
+  if ((limited && !held) || (!limited && wanted > gain + 0.1)) {
+    const moved = await dynamicNormalize(file, apply)
+    if (moved) {
+      after = moved
+      dynamic = true
+    }
+  }
+  // 动态归一也走不通:退回只加不超上限的线性增益,宁可响度不到目标也不让真峰值顶穿
+  if (!after || (!held && !dynamic)) {
     after = await apply(`volume=${gain.toFixed(2)}dB`)
     if (!after) return untouched('响度归一失败:增益那一遍没跑成', before.integrated)
   }
   renameSync(temp, file)
   const limitedHeld = limited && held
   // 峰值余量不够、只提到一半:把差多少说清楚,并给一条能接着做的路——不然模型只会把"响度不达标"写进交付说明
-  const capped = !limitedHeld && gain < wanted - 0.1
+  const capped = !limitedHeld && !dynamic && gain < wanted - 0.1
   return {
     applied: true,
-    gainDb: Math.round((limitedHeld ? wanted : gain) * 100) / 100,
+    gainDb: Math.round((limitedHeld || dynamic ? (after.integrated ?? before.integrated) - before.integrated : gain) * 100) / 100,
     before: before.integrated,
     after: after.integrated,
     truePeakAfter: after.truePeak,
     ...(limitedHeld ? { limited: true } : {}),
+    ...(dynamic ? { dynamic: true } : {}),
     ...(capped
       ? {
           capped: true,

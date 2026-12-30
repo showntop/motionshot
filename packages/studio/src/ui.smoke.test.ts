@@ -89,7 +89,7 @@ describe.skipIf(!enabled)('工作台 UI 冒烟', () => {
     await page.goto(studio.url, { waitUntil: 'domcontentloaded' })
     await library
     await page.waitForSelector('#homeTitle', { state: 'visible' })
-    expect(await page.textContent('#homeTitle')).toContain('今天想做一支什么片子')
+    expect(await page.textContent('#homeTitle')).toContain('What film do you want today')
 
     // 首页直接说一句话:前端会建工作区、开片子、把这句话发给 agent
     await page.fill('#homeAsk', '做一支关于猫的短片')
@@ -101,7 +101,7 @@ describe.skipIf(!enabled)('工作台 UI 冒烟', () => {
     await page.waitForSelector('#wsFilmTitle:has-text("关于猫")', { timeout: 10_000 })
     // 这一轮的用量接在对话里那一轮的最后:收尾前发出用量,界面跟着对话显示(脚本模型不回 usage,所以都是 0)
     await page.waitForSelector('#msgs .m-usage', { state: 'visible', timeout: 10_000 })
-    expect(await page.textContent('#msgs .m-usage')).toContain('本轮 输入 0')
+    expect(await page.textContent('#msgs .m-usage')).toContain('This round: in 0')
 
     // 刷新:选择与对话都从磁盘/本地选择恢复,不重新开片
     await page.reload({ waitUntil: 'domcontentloaded' })
@@ -110,7 +110,7 @@ describe.skipIf(!enabled)('工作台 UI 冒烟', () => {
     expect(await page.textContent('#wsFilmTitle')).toContain('关于猫')
     // 用量跟着状态接口回来,刷新后还在
     await page.waitForSelector('#msgs .m-usage', { state: 'visible', timeout: 10_000 })
-    expect(await page.textContent('#msgs .m-usage')).toContain('本轮 输入 0')
+    expect(await page.textContent('#msgs .m-usage')).toContain('This round: in 0')
 
     // 撤销这一轮:确认条出现在输入框上方,确认后对话回到开工前
     await page.waitForSelector('#chipUndo', { state: 'visible' })
@@ -180,14 +180,14 @@ describe.skipIf(!enabled)('工作台 UI 冒烟', () => {
     await page.goto(studio.url, { waitUntil: 'domcontentloaded' })
     await page.waitForSelector('#scriptView:not([hidden]) .sc-beat', { timeout: 20_000 })
     // 默认落在文案页,顶栏高亮也在文案页签
-    expect(await page.textContent('#scriptView .sc-top')).toContain('未确认')
+    expect(await page.textContent('#scriptView .sc-top')).toContain('Not confirmed')
     expect(await page.getAttribute('#viewScript', 'class')).toContain('on')
     expect(await page.getAttribute('#viewPreview', 'class') ?? '').not.toContain('on')
     // 状态说明收进页头:不再有横幅和多余的缺旁白标签;要配旁白的拍写在确认按钮提示里
     expect(await page.locator('#scriptView #scBanner').count()).toBe(0)
     expect(await page.locator('#scriptView .sc-top .sc-voice-note').count()).toBe(0)
-    expect(await page.textContent('#scriptView .sc-top [data-script-confirm]')).toContain('配旁白')
-    expect(await page.getAttribute('#scriptView .sc-top [data-script-confirm]', 'title')).toContain('01、02')
+    expect(await page.textContent('#scriptView .sc-top [data-script-confirm]')).toContain('Approve & voice')
+    expect(await page.getAttribute('#scriptView .sc-top [data-script-confirm]', 'title')).toContain('01, 02')
     await page.click('#scTop [data-preamble-toggle]')
     await page.waitForSelector('#scriptView #scPreamblePop:not([hidden])')
     expect(await page.textContent('#scriptView #scPreamblePop')).toContain('16 秒')
@@ -312,7 +312,7 @@ describe.skipIf(!enabled)('工作台 UI 冒烟', () => {
     await say02.press('End')
     await say02.type('再看怎么停。')
     await selectBeat('01')
-    await page.waitForSelector('#scriptView .sc-top .sc-pill.warn:has-text("改动了 1 拍")')
+    await page.waitForSelector('#scriptView .sc-top .sc-pill.warn:has-text("1 beat changed")')
     expect(await page.getAttribute('#scriptView .sc-top .sc-pill.warn', 'title')).toContain('02')
     await selectBeat('02')
     expect(await page.textContent('#scriptView .sc-stage-beat[data-beat="02"] [data-beat-state]')).toBe('已改')
@@ -325,7 +325,7 @@ describe.skipIf(!enabled)('工作台 UI 冒烟', () => {
     await page.fill('#scFloat [data-note-text]', '确认后再补一条批注')
     await page.click('#scFloat [data-sc-act="note-save"]')
     await page.waitForSelector('#scAnnots [data-note-chip="n2"]')
-    expect(await page.textContent('#scriptView .sc-top')).toContain('改动了 1 拍')
+    expect(await page.textContent('#scriptView .sc-top')).toContain('1 beat changed')
     // 新建片子:上一部的文案、视图与舞台立刻清掉,落到新片子的起手页
     await page.click('.wsfilm.add')
     await page.waitForSelector('#wsFilmTitle:has-text("新片子")', { timeout: 10_000 })
@@ -376,14 +376,14 @@ describe.skipIf(!enabled)('工作台 UI 冒烟', () => {
     // 画面驱动:顶栏只留「关键帧」页签,默认就落在这一页;分镜表从页头的「改分镜」进
     await page.waitForSelector('#lookView:not([hidden]) .lk-stage', { timeout: 20_000 })
     expect(await page.locator('#viewScript').isHidden()).toBe(true)
-    expect(await page.textContent('#lookView .lk-top')).toContain('待你确认')
+    expect(await page.textContent('#lookView .lk-top')).toContain('Waiting on you')
     expect(await page.locator('#lookView [data-look-script]').count()).toBe(1)
     await page.waitForSelector('#msgs .lk-ask .lk-ask-row')
     expect(await page.locator('#msgs .lk-ask .lk-ask-row').count()).toBe(2)
     // 确认卡里每镜带关键帧缩略图,能直接看效果;缺关键帧不会误报「已齐」
     expect(await page.locator('#msgs .lk-ask .lk-ask-thumb img').count()).toBe(2)
-    expect(await page.textContent('#msgs .lk-ask .lk-ask-meta')).toContain('关键帧已齐')
-    expect(await page.textContent('#viewReview')).toContain('关键帧')
+    expect(await page.textContent('#msgs .lk-ask .lk-ask-meta')).toContain('keyframes ready')
+    expect(await page.textContent('#viewReview')).toContain('Keyframes')
     // 有画面时确认卡浮在舞台上:能收起成细栏再展开,不挡画面
     mkdirSync(join(dir, 'shots'), { recursive: true })
     writeFileSync(join(dir, 'shots/01.html'), '<!doctype html><html><body style="background:#111"></body></html>')
@@ -427,11 +427,11 @@ describe.skipIf(!enabled)('工作台 UI 冒烟', () => {
     await page.waitForSelector('#lookView .lk-main-shot')
     await page.click('#lookView [data-look-still="1"]')
     await page.waitForSelector('#lookView .lk-strip-thumb.on[data-look-still="1"]')
-    expect(await page.textContent('#lookView .lk-stage-head')).toContain('关键帧 2/2')
+    expect(await page.textContent('#lookView .lk-stage-head')).toContain('Keyframe 2/2')
     // 切到第 02 镜写意见后直接批准并继续:记录绑定的文档与关键帧
     await page.click('#lookView .lk-shot-cell[data-look-beat="02"]')
     await page.waitForSelector('#lookView .lk-stage-head:has-text("收尾")')
-    expect(await page.textContent('#lookView #lkBarHint')).toContain('逐镜看分镜和关键帧')
+    expect(await page.textContent('#lookView #lkBarHint')).toContain('Review shots and keyframes')
     // 修改意见输入框默认收起,右下角按钮常驻;点开写意见并确认后才记下
     expect(await page.locator('#lookView .lk-opinion-pop').isHidden()).toBe(true)
     await page.click('#lookView [data-look-opinion-toggle]')
@@ -460,13 +460,13 @@ describe.skipIf(!enabled)('工作台 UI 冒烟', () => {
     expect(await page.locator('#viewScript').isHidden()).toBe(true)
     await page.click('#viewReview')
     await page.waitForSelector('#lookView:not([hidden]) .lk-stage')
-    expect(await page.textContent('#lookView .lk-top')).toContain('有改动')
-    expect(await page.textContent('#lookView .lk-stage-head')).toContain('确认后改过')
-    expect(await page.textContent('#lookView .lk-top [data-look-approve]')).toContain('重新确认')
+    expect(await page.textContent('#lookView .lk-top')).toContain('Approved · changed')
+    expect(await page.textContent('#lookView .lk-stage-head')).toContain('changed after approval')
+    expect(await page.textContent('#lookView .lk-top [data-look-approve]')).toContain('Re-confirm')
     // 字段行可点:跳到分镜表并直接进入这一镜的字段编辑,页头再回关键帧页
     await page.click('#lookView [data-look-edit="visual"]')
     await page.waitForSelector('#scriptView:not([hidden]) .sc-beat', { timeout: 20_000 })
-    expect(await page.textContent('#scriptView .sc-top')).toContain('已确认 · 有改动')
+    expect(await page.textContent('#scriptView .sc-top')).toContain('Approved · changed')
     const visualArea = page.locator('#scriptView [data-beat="01"] [data-doc-field="visual"]')
     await visualArea.waitFor({ state: 'visible', timeout: 5_000 })
     expect(await visualArea.evaluate((el) => (el as unknown as { ownerDocument: { activeElement: unknown } }).ownerDocument.activeElement === el)).toBe(true)
@@ -483,8 +483,8 @@ describe.skipIf(!enabled)('工作台 UI 冒烟', () => {
     await page.click('#lookView [data-look-opinion-confirm]')
     await page.click('#lookView [data-look-reject]')
     await page.waitForSelector('#msgs .m-agent:has-text("已按意见修改")', { timeout: 20_000 })
-    expect(await page.textContent('#msgs')).toContain('不批准,我要改')
-    expect(await page.textContent('#msgs')).toContain('第 01 镜')
+    expect(await page.textContent('#msgs')).toContain('Not approved — I want changes')
+    expect(await page.textContent('#msgs')).toContain('shot 01')
     expect(await page.textContent('#msgs')).toContain('画面再亮一点')
     expect(pageErrors).toEqual([])
   }, 90_000)
@@ -522,7 +522,7 @@ describe.skipIf(!enabled)('工作台 UI 冒烟', () => {
     await page.click('#navStyles')
     await page.waitForSelector('#stylePage:not([hidden]) .stp-item', { timeout: 20_000 })
     expect(await page.getAttribute('#navStyles', 'class')).toContain('on')
-    expect(await page.textContent('#wsTitle')).toContain('风格库')
+    expect(await page.textContent('#wsTitle')).toContain('Styles')
     expect(await page.textContent('#stylePage .stp-list')).toContain('墨夜')
     expect(await page.locator('#stylePage .stp-list .stp-item').count()).toBe(2)
     // 默认选有真实预览的已定稿条目,不拿无预览的草稿占满主角;草稿排在最前并标出「草稿」
