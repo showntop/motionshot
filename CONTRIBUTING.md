@@ -35,6 +35,19 @@ cp .env.example .env   # 可选:要真的让 agent 做片时,再填 LLM 接口�
 
 CI(`.github/workflows/ci.yml`)在每次提交与 PR 上跑类型检查和离线测试;真实出图的冒烟在合并到 `main`、每晚和手动触发时跑。
 
+## 质量守卫
+
+`guards` 工作流在每次提交与 PR 上跑两条离线守卫,本地同样能跑:
+
+| 命令 | 看什么 | 阈值在哪 |
+| --- | --- | --- |
+| `pnpm guard:tools` | agent 包注册的工具数(主对话、风格板、工作区层三个注册表去重;当前基线 59) | `scripts/tool-count.baseline.json` |
+| `pnpm guard:pack` | 各包 `npm pack` 的压缩包体积:总量与单包 | `scripts/pack-size.config.json` |
+
+加工具、放宽体积都要走显式流程:改阈值文件、单独一个提交、提交说明写清理由(`pnpm guard:tools --update` 能自动把当前数写进基线)。守卫的意义是让「变大」成为一个评审看得见的决定。
+
+bench 趋势(`bench-trends` 工作流,默认只在手动触发时跑)用真实模型跑 8s/60s/300s 三条小档简报,结果追加进 `bench/trends.json`,跑失败或 rubric 比基线退步(单项低 1 分及以上)即红;每晚定时的开启方法、要配的 secrets 与成本预估写在 `.github/workflows/bench-trends.yml` 顶部。基线分数在 `bench/trends.baseline.json`,只随人手改这个文件而变。
+
 ## 约定
 
 - **名字**:对外叫 Motionshot;命令、npm 包、文件名一律小写(`motionshot`、`@motionshot/*`),环境变量前缀 `MOTIONSHOT_`。不要写成 MotionShot、Motion Shot 或 motion-shot。
