@@ -91,7 +91,7 @@ describe('响度归一(ffmpeg)', () => {
     const made = spawnSync(ffmpegPath(), [
       '-v', 'error', '-y',
       '-f', 'lavfi', '-i', 'color=c=black:s=64x36:d=4',
-      '-f', 'lavfi', '-i', "aevalsrc='0.14*sin(2*PI*440*t)+if(lt(mod(t,0.5),0.01),0.5*sin(2*PI*1000*t),0)':d=4:s=48000",
+      '-f', 'lavfi', '-i', "aevalsrc='0.14*sin(2*PI*440*t)+if(lt(mod(t,2),0.01),0.65*sin(2*PI*1000*t),0)':d=4:s=48000",
       '-t', '4', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', file,
     ])
     expect(made.status, made.stderr?.toString()).toBe(0)
