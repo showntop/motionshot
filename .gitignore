@@ -24,8 +24,9 @@ films/
 data/
 test-results/
 playwright-report/
-# 测试集跑出来的片子(结果摘要留在 bench/results/)
+# 测试集跑出来的片子与逐轮结果摘要不入库;趋势汇总(bench/trends.json)与基线入库
 bench/runs/
+bench/results/
 
 # 示例目录:含运行时生成的旁白/配乐/音效等本地产物,整体不入库
 examples/
@@ -33,8 +34,6 @@ examples/
 series/
 
 demos/
-
-bench/
 
 # 系统文件
 .DS_Store
