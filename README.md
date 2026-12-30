@@ -35,7 +35,7 @@ protocol ────────┤
 | `packages/studio` | Workbench: workspace → film, playback and live preview, timeline and targeted revision, undo, chat and confirmation cards, mid-run stop, reconnect, and a settings UI for keys (Node HTTP, zero build) |
 | `packages/cli` | The `motionshot` command (what `npx` runs): `studio` / `agent` / `render` / `doctor` |
 
-The render boundary is the [OpenFilm](https://www.npmjs.com/package/openfilm) CLI (MIT), pinned at `0.5.5`. Its JS API was reorganized wholesale between 0.4 and 0.5; only the CLI and the file format are a stable surface.
+The render boundary is the [OpenFilm](https://www.npmjs.com/package/openfilm) CLI (MIT), pinned at `0.6.1`. Its JS API was reorganized wholesale between 0.4 and 0.5; only the CLI and the file format are a stable surface.
 
 ## Quick start
 
@@ -391,7 +391,7 @@ Development environment, common commands, and commit conventions are in [CONTRIB
 
 A few external licenses to note:
 
-- The renderer [OpenFilm](https://www.npmjs.com/package/openfilm) (MIT) is pinned at `0.5.5`; `patches/openfilm@0.5.5.patch` is a local patch on it.
+- The renderer [OpenFilm](https://www.npmjs.com/package/openfilm) (MIT) is pinned at `0.6.1` (unpatched upstream registry package).
 - The agent may copy p5 (LGPL-2.1), GSAP (GSAP Standard License, not an OSI-approved open-source license), and three, lottie-web, KaTeX (MIT) into a film. Licenses are in [NOTICE.md](./NOTICE.md).
 - Open-source fonts the agent uses (Google Fonts) are OFL-1.1.
 - Examples include subsets of several open-source fonts: Droid Sans / Droid Sans Fallback (Apache-2.0), JetBrains Mono and Noto Sans SC (OFL-1.1). The list and full license texts are in [NOTICE.md](./NOTICE.md).

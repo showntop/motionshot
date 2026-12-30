@@ -38,4 +38,4 @@ Droid 字体出自 The Android Open Source Project(Copyright (C) 2008 The Androi
 
 ## 渲染器
 
-[OpenFilm](https://www.npmjs.com/package/openfilm)(MIT)是外部依赖,版本锁定 `0.5.5`;`patches/openfilm@0.5.5.patch` 是本项目对它做的本地修补。
+[OpenFilm](https://www.npmjs.com/package/openfilm)(MIT)是外部依赖,版本锁定 `0.6.1`(直接使用上游 npm 原版,无本地补丁)。

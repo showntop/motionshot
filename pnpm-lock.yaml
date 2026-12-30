@@ -4,11 +4,6 @@ settings:
   autoInstallPeers: true
   excludeLinksFromLockfile: false
 
-patchedDependencies:
-  openfilm@0.5.5:
-    hash: 901f22830e696306dd32a821de9eabe6df3424cf723c65aee0044206b7226604
-    path: patches/openfilm@0.5.5.patch
-
 importers:
 
   .:
@@ -130,8 +125,8 @@ importers:
         specifier: workspace:*
         version: link:../review
       openfilm:
-        specifier: 0.5.5
-        version: 0.5.5(patch_hash=901f22830e696306dd32a821de9eabe6df3424cf723c65aee0044206b7226604)
+        specifier: 0.6.1
+        version: 0.6.1
 
   packages/review: {}
 
@@ -494,6 +489,10 @@ packages:
 
   '@rolldown/pluginutils@1.1.1':
     resolution: {integrity: sha512-glFIJDvLNDtJhT9qrMFWLPbvS+skxgt4L0K8Ei2YtnhPysAJnsI7nyxSJxKj4ADeKX0OLjC4ntRkwpLOoS3rwA==}
+
+  '@shiguredo/rnnoise-wasm@2025.1.5':
+    resolution: {integrity: sha512-9YJxzzHftlW936E5z9aEKK2CrPfUgc3HgZ2keyQ5e2Pb5bx+6tykYQ2Gyudvxd7Sxmlnar7SemDMFfx0OuVuGA==}
+    engines: {node: '>=20', pnpm: '>=10'}
 
   '@tybys/wasm-util@0.10.5':
     resolution: {integrity: sha512-dOGOPxlaNV+G046mZzN+9C0dAcQZeSKcXiVaM0TYy/LM4ttTmgSBDxYfovcYI8Em3+eAbiAYpvWLOv8+ZVRJKA==}
@@ -887,8 +886,8 @@ packages:
   onnxruntime-web@1.31.1:
     resolution: {integrity: sha512-5GeH+bWQ+HxM10z7erGlsWqryrwMbSvm/1tkIsKTT48g0fI19VXVVC435t4t7VsPdSQeS7NmuZPXrQ73k82URw==}
 
-  openfilm@0.5.5:
-    resolution: {integrity: sha512-IxlELK+lGh1yymKSWRPx1A8H3ekq4+l6h9OQz3q10biWkQX+s4+GwxeUwAAsRMG+B/V/1/OnzksgGXZ+qmlxTg==}
+  openfilm@0.6.1:
+    resolution: {integrity: sha512-GCfImdUotnZkBcrAr9ZGFNtKIOb7pDzQZmHW6lbZ+jQKiQ2sE8a9msAocXhKdVv0BQ0EH1PxRAFPBoVGzCArCw==}
     engines: {node: '>=22.2'}
     hasBin: true
 
@@ -935,6 +934,10 @@ packages:
 
   safe-buffer@5.2.1:
     resolution: {integrity: sha512-rp3So07KcdmmKbGvgaNxQSJr7bGVSVk5S9Eq1F+ppbRo70+YeaDxkw5Dd8NPN+GD6bjnYm2VuPuCXmpuYvmCXQ==}
+
+  sax@1.6.1:
+    resolution: {integrity: sha512-42tBVwLWnaQvW5zc4HbZrTuWccECCZfBi92FDuwtqxasH+JbPB3/FOKb1m222K42R4WxuxzzMsTswfzgtSu64Q==}
+    engines: {node: '>=11.0.0'}
 
   source-map-js@1.2.4:
     resolution: {integrity: sha512-J7ZjMvHd9O1fcT/5V09QWaaSl2BbWx3F6O08spde82Namf9UB0GxRVIPiNbVsdKkoizHiSpTodo3vp2bAy91MA==}
@@ -1289,6 +1292,8 @@ snapshots:
     optional: true
 
   '@rolldown/pluginutils@1.1.1': {}
+
+  '@shiguredo/rnnoise-wasm@2025.1.5': {}
 
   '@tybys/wasm-util@0.10.5':
     dependencies:
@@ -1664,11 +1669,13 @@ snapshots:
       platform: 1.3.6
       protobufjs: 7.6.6
 
-  openfilm@0.5.5(patch_hash=901f22830e696306dd32a821de9eabe6df3424cf723c65aee0044206b7226604):
+  openfilm@0.6.1:
     dependencies:
       '@mediapipe/tasks-vision': 1.2.2
+      '@shiguredo/rnnoise-wasm': 2025.1.5
       onnxruntime-web: 1.31.1
       playwright-core: 1.64.1
+      sax: 1.6.1
 
   p5@2.4.0:
     dependencies:
@@ -1747,6 +1754,8 @@ snapshots:
       '@rolldown/binding-win32-x64-msvc': 1.2.19
 
   safe-buffer@5.2.1: {}
+
+  sax@1.6.1: {}
 
   source-map-js@1.2.4: {}
 
