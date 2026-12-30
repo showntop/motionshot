@@ -49,3 +49,6 @@ bench/
 .worktrees/
 
 
+
+# 测试的临时目录(库根里要写 .env,不依赖 /tmp;见 server.test.ts 的 testTempBase)
+.test-tmp/

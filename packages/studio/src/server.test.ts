@@ -12,6 +12,23 @@ import { ffmpegPath } from '@motionshot/review'
 import { SETTING_KEYS } from './settings.js'
 import { slug, startStudioServer, trustedHost, trustedOrigin, uniqueName } from './server.js'
 
+/**
+ * 测试的临时目录基址:MOTIONSHOT_TEST_TMP 优先;缺省建在仓库目录下。
+ * 基线里有 5 条测试写 `/tmp/…/.motionshot/.env` 被沙箱拦下——库根要落 `.env`,
+ * 而项目目录总是可写的,所以不依赖系统 /tmp。仓库建不了(只读挂载之类)再退回 tmpdir()。
+ */
+function testTempBase(): string {
+  const asked = process.env.MOTIONSHOT_TEST_TMP?.trim()
+  if (asked) return asked
+  try {
+    const base = join(process.cwd(), '.test-tmp')
+    mkdirSync(base, { recursive: true })
+    return base
+  } catch {
+    return tmpdir()
+  }
+}
+
 const FILM = `<!doctype html><html><head><meta charset="utf-8">
 <meta name="viewport" content="width=640, height=360"></head><body>
 <section><iframe id="shot-one" src="shots/one.html#t=0,2" data-shot="one"></iframe></section>
@@ -54,7 +71,7 @@ let base = ''
 const open = (options: Record<string, unknown> = {}) => startStudioServer({ rootDir, port: 0, capabilities: createCapabilities({ env: {}, fetchImpl }), ...options })
 
 beforeEach(async () => {
-  rootDir = mkdtempSync(join(tmpdir(), 'motionshot-studio-'))
+  rootDir = mkdtempSync(join(testTempBase(), 'motionshot-studio-'))
   root = libraryRoot(rootDir)
   studio = await open()
   base = `http://127.0.0.1:${studio.url.split(':').pop()}`
@@ -423,7 +440,7 @@ describe('工作台:两级库', () => {
   })
 
   it('案例:列表、封面与示例片、用它开工', async () => {
-    const cases = mkdtempSync(join(tmpdir(), 'motionshot-studio-cases-'))
+    const cases = mkdtempSync(join(testTempBase(), 'motionshot-studio-cases-'))
     const film = join(cases, 'logo-sting/film')
     mkdirSync(join(film, 'shots'), { recursive: true })
     writeFileSync(join(film, 'film.html'), FILM)
