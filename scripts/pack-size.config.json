@@ -1,0 +1,9 @@
+{
+  "note": "npm pack 体积守卫阈值(字节,压缩包口径);提升要单独提交并写理由,见 scripts/pack-size.mjs 顶部注释",
+  "maxTotalBytes": 800000,
+  "maxPackageBytes": 150000,
+  "packages": {
+    "@motionshot/agent": 330000,
+    "@motionshot/studio": 300000
+  }
+}

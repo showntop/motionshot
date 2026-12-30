@@ -1,0 +1,5 @@
+{
+  "count": 59,
+  "updatedAt": "2026-12-30T00:00:00.000Z",
+  "note": "agent 包注册的原子工具数上限;提升流程见 scripts/tool-count.ts 顶部注释"
+}
