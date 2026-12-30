@@ -8,7 +8,8 @@
   },
   "files": [
     "src",
-    "!src/**/*.test.ts"
+    "!src/**/*.test.ts",
+    "NOTICE.md"
   ],
   "repository": {
     "type": "git",
@@ -21,5 +22,12 @@
   "homepage": "https://github.com/showntop/motionshot#readme",
   "dependencies": {
     "msedge-tts": "2.1.1"
-  }
+  },
+  "engines": {
+    "node": ">=22.18"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "description": "Capability probes for Motionshot: what this machine can do (speech, stock media, transcription)."
 }

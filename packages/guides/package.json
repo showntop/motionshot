@@ -8,7 +8,9 @@
   },
   "files": [
     "src",
-    "!src/**/*.test.ts"
+    "!src/**/*.test.ts",
+    "guides",
+    "NOTICE.md"
   ],
   "repository": {
     "type": "git",
@@ -18,5 +20,12 @@
   "bugs": {
     "url": "https://github.com/showntop/motionshot/issues"
   },
-  "homepage": "https://github.com/showntop/motionshot#readme"
+  "homepage": "https://github.com/showntop/motionshot#readme",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "description": "Reference registry for Motionshot: style guides and example films the agent can read while directing."
 }
