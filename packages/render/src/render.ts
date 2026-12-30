@@ -1,10 +1,13 @@
 // @motionshot/render — 渲染入口:整片、静帧、确定性检查。镜头是缓存单位:
 // 页面内容变了才重渲那一镜;剪辑单没变就不重新合成。
-import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
+import { spawn } from 'node:child_process'
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs'
 import { createHash } from 'node:crypto'
-import { join, resolve } from 'node:path'
+import { dirname, extname, join, resolve } from 'node:path'
 import { FILM_FILE } from '@motionshot/protocol'
+import { ffmpegPath } from '@motionshot/review'
 import { artifactFromLog, runOpenfilm } from './openfilm.js'
+import { mixFilmSound } from './sound.js'
 
 export interface RenderOptions {
   /** 成片输出;缺省 <项目>/<目录名>.mp4 */
@@ -44,13 +47,12 @@ export interface StillsResult {
   log: string
 }
 
-/** 渲染命令的参数;range 形如 `a-b` */
+/** 渲染命令的参数;range 形如 `a-b`。注:无补丁的 openfilm CLI 不接受 --silent,静音由 renderFilm 用 ffmpeg 无损剥离音轨实现 */
 export function renderArgs(options: RenderOptions = {}): string[] {
   const args = ['film', 'render']
   if (options.range) args.push(`${options.range[0]}-${options.range[1]}`)
   if (options.out) args.push('--out', options.out)
   if (options.fps !== undefined) args.push('--fps', String(options.fps))
-  if (options.silent) args.push('--silent')
   const asked = Number(process.env.MOTIONSHOT_RENDER_WORKERS)
   const workers = options.workers ?? (Number.isFinite(asked) && asked >= 1 ? Math.floor(asked) : undefined)
   if (workers !== undefined) args.push('--workers', String(workers))
@@ -61,14 +63,84 @@ export function defaultOut(filmDir: string): string {
   return `${filmDir.split('/').filter(Boolean).pop() ?? 'film'}.mp4`
 }
 
+let silentSeq = 0
+
+/** 剥离音轨(画面流原样拷贝,无重编码):无补丁的 openfilm CLI 不带 --silent,分段缓存文件靠这一步保证无声 */
+async function stripAudio(input: string, out: string, options: { timeoutMs?: number; signal?: AbortSignal }): Promise<{ code: number; err: string }> {
+  if (options.signal?.aborted) throw new Error('stripAudio 没有跑:这一轮已被中止')
+  const ext = extname(out) || '.mp4'
+  const temp = `${out}.silent-${process.pid}-${++silentSeq}${ext}`
+  try {
+    const result = await new Promise<{ code: number; err: string }>((resolvePromise, reject) => {
+      const child = spawn(ffmpegPath(), ['-hide_banner', '-nostdin', '-v', 'error', '-y', '-i', input, '-map', '0:v:0', '-an', '-c:v', 'copy', temp], {
+        stdio: ['ignore', 'ignore', 'pipe'],
+        windowsHide: true,
+      })
+      let err = ''
+      child.stderr.on('data', (chunk: Buffer) => {
+        err = (err + chunk.toString('utf8')).slice(-20_000)
+      })
+      const timeoutMs = options.timeoutMs ?? 60_000
+      const timer = setTimeout(() => {
+        child.kill('SIGKILL')
+        reject(new Error(`剥离音轨超时(${timeoutMs}ms)`))
+      }, timeoutMs)
+      const stop = (): void => {
+        clearTimeout(timer)
+        child.kill('SIGKILL')
+        reject(new Error('剥离音轨已中止'))
+      }
+      options.signal?.addEventListener('abort', stop, { once: true })
+      child.once('error', (error) => {
+        clearTimeout(timer)
+        options.signal?.removeEventListener('abort', stop)
+        reject(error)
+      })
+      child.once('close', (code) => {
+        clearTimeout(timer)
+        options.signal?.removeEventListener('abort', stop)
+        resolvePromise({ code: code ?? -1, err })
+      })
+    })
+    if (result.code !== 0 || !existsSync(temp)) {
+      rmSync(temp, { force: true })
+      return { code: result.code || 1, err: result.err }
+    }
+    renameSync(temp, out)
+    return { code: 0, err: '' }
+  } catch (error) {
+    rmSync(temp, { force: true })
+    throw error
+  }
+}
+
 export async function renderFilm(filmDir: string, options: RenderOptions = {}): Promise<RenderResult> {
   const dir = resolve(filmDir)
   const out = options.out ?? defaultOut(dir)
-  const result = await runOpenfilm(renderArgs(options), { cwd: dir, timeoutMs: options.timeoutMs, signal: options.signal })
-  if (result.code === 0 && !existsSync(resolve(dir, out))) {
-    return { out, code: 1, log: `${result.out}\n${result.err}\n渲染报告成功但没有产出 ${out}` }
+  const target = resolve(dir, out)
+  if (!options.silent) {
+    const result = await runOpenfilm(renderArgs(options), { cwd: dir, timeoutMs: options.timeoutMs, signal: options.signal })
+    if (result.code === 0 && !existsSync(target)) {
+      return { out, code: 1, log: `${result.out}\n${result.err}\n渲染报告成功但没有产出 ${out}` }
+    }
+    return { out: target, log: `${result.out}${result.err ? `\n${result.err}` : ''}`.trim(), code: result.code }
   }
-  return { out: resolve(dir, out), log: `${result.out}${result.err ? `\n${result.err}` : ''}`.trim(), code: result.code }
+  mkdirSync(dirname(target), { recursive: true })
+  const ext = extname(target) || '.mp4'
+  const raw = `${target}.raw-${process.pid}-${++silentSeq}${ext}`
+  try {
+    const result = await runOpenfilm(renderArgs({ ...options, out: raw }), { cwd: dir, timeoutMs: options.timeoutMs, signal: options.signal })
+    const log = `${result.out}${result.err ? `\n${result.err}` : ''}`.trim()
+    if (result.code !== 0) return { out: target, log, code: result.code }
+    if (!existsSync(raw)) return { out, code: 1, log: `${log}\n渲染报告成功但没有产出 ${out}` }
+    const stripped = await stripAudio(raw, target, { timeoutMs: options.timeoutMs, signal: options.signal })
+    if (stripped.code !== 0) {
+      return { out: target, log: `${log}\n剥离音轨失败:${stripped.err}`.trim(), code: stripped.code }
+    }
+    return { out: target, log, code: 0 }
+  } finally {
+    rmSync(raw, { force: true })
+  }
 }
 
 export interface SoundResult {
@@ -81,16 +153,10 @@ export interface SoundResult {
 /**
  * 只混整片的音轨,不画画面。分段渲染出的是无声画面:声音按剪辑单一次混出来再拼回成片,
  * 所以改音量、换音效、调配乐只重做这一条音轨,不必重画几百段画面。
+ * 在 @motionshot/render 侧直接用 ffmpeg 按 film.html 确定性混音,不依赖 openfilm 补丁。
  */
 export async function renderSound(filmDir: string, options: { out: string; timeoutMs?: number; signal?: AbortSignal }): Promise<SoundResult> {
-  const dir = resolve(filmDir)
-  const out = resolve(dir, options.out)
-  const result = await runOpenfilm(['film', 'render', '--soundOnly', '--out', out], { cwd: dir, timeoutMs: options.timeoutMs, signal: options.signal })
-  const log = `${result.out}${result.err ? `\n${result.err}` : ''}`.trim()
-  if (result.code !== 0) return { out: null, log, code: result.code }
-  // 没有声音的片子:渲染器说没有可混的,不写文件
-  const made = existsSync(out) && statSync(out).size > 0
-  return { out: made ? out : null, log, code: 0 }
+  return mixFilmSound(filmDir, options)
 }
 
 /** 出静帧:一个页面一次调用,多个时刻排在一张图里 */
