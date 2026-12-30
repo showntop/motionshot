@@ -1,0 +1,47 @@
+# 质量守卫:工具数与打包体积。纯离线、不烧 token,每次提交与 PR 都跑。
+#   工具数:scripts/tool-count.ts 统计 agent 包注册的工具名,超过 scripts/tool-count.baseline.json 的基线即失败;
+#           提升基线的流程见 scripts/tool-count.ts 顶部注释(改基线文件 + 单独提交写理由)。
+#   打包体积:scripts/pack-size.mjs 逐包 npm pack(dry-run),总体积或单包体积超过 scripts/pack-size.config.json
+#           的阈值即失败;放宽阈值同样要单独提交写理由。
+name: Guards
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  tool-count:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # pnpm 版本读自根 package.json 的 packageManager 字段
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.18
+          cache: pnpm
+
+      # 工具数从 agent 包源码 import 出来取真值,所以要装依赖
+      - name: 安装依赖
+        run: pnpm install --frozen-lockfile
+
+      - name: 工具数守卫
+        run: pnpm guard:tools
+
+  pack-size:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.18
+
+      # npm pack --dry-run 不需要装依赖,只用 runner 自带的 node 与 npm
+      - name: 打包体积守卫
+        run: node scripts/pack-size.mjs

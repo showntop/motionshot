@@ -1,0 +1,91 @@
+# 每晚 bench 趋势:跑 8s/60s/300s 三条小档简报(s08-logo-sting、s60-history、m300-course-lecture),
+# 结果追加写进 bench/trends.json,并与 bench/trends.baseline.json 的基线比对;
+# 跑失败或 rubric 退步(单项低 1 分及以上、总分低 3 分及以上)时 job 失败。逻辑在 bench/trends.ts。
+#
+# ⚠️ 这条工作流用真实模型真出片,每晚自动跑会烧真金白银的 token,所以默认只留 workflow_dispatch 手动触发。
+# 要开每晚定时:把下面 on: 段里注释掉的 schedule 四行取消注释即可(cron 是 UTC 19:03,即北京时间次日 3:03,错开整点)。
+#
+# 开启前要配好的仓库 secrets(Settings → Secrets and variables → Actions):
+#   MOTIONSHOT_LLM_KEY            导演模型的密钥(任意 OpenAI 兼容接口)
+#   MOTIONSHOT_LLM_MODEL          导演模型名
+#   MOTIONSHOT_LLM_REVIEW_MODEL   评分模型名(必须与导演不是同一个,见 bench/rubric.md)
+#   MOTIONSHOT_TTS_KEY / MOTIONSHOT_TTS_MODEL(建议)   60s/300s 简报要有旁白,不配的话 checks 里 voice 会不过
+#   MOTIONSHOT_PRICES(可选)      价格表 JSON({"模型名":{"input":3,"output":15}},单位每百万 token),
+#                                 配了 trends.json 里才有费用数字
+#
+# 每晚成本预估(数量级估算,输入 token 为主,三条合计约 3–8M token/晚):
+#   廉价模型(DeepSeek 级,约 $0.3–1/M)      ≈ $1–8 / 晚
+#   中档模型(Qwen-Max 级,约 $1–5/M)        ≈ $3–40 / 晚
+#   高档模型(GPT-4o / Sonnet 级,约 $3–15/M)≈ $10–100 / 晚
+# 仓库里没有实测数据,先手动跑几次、看 trends.json 里记录的 usage 与 cost 校准这些数,再决定开不开定时。
+# Runner 时间约 1–2 小时(公共仓库免费;私有仓库计入 Actions 配额)。
+name: Bench trends
+
+on:
+  workflow_dispatch:
+    inputs:
+      briefs:
+        description: '要跑的简报 id,空格分隔(缺省三条小档)'
+        required: false
+        default: 's08-logo-sting s60-history m300-course-lecture'
+  # 每晚自动跑会烧真实模型 token,默认不开;要开就把这四行取消注释:
+  # schedule:
+  #   # 每天 UTC 19:03(北京时间次日 3:03),错开整点的高峰
+  #   - cron: '3 19 * * *'
+
+# 趋势与基线要提交回触发分支,需要写权限
+permissions:
+  contents: write
+
+# 不许两条 bench 同时跑:重复触发只会排队,不烧双份 token
+concurrency:
+  group: bench-trends
+  cancel-in-progress: false
+
+jobs:
+  bench-trends:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    env:
+      MOTIONSHOT_LLM_KEY: ${{ secrets.MOTIONSHOT_LLM_KEY }}
+      MOTIONSHOT_LLM_MODEL: ${{ secrets.MOTIONSHOT_LLM_MODEL }}
+      MOTIONSHOT_LLM_REVIEW_MODEL: ${{ secrets.MOTIONSHOT_LLM_REVIEW_MODEL }}
+      MOTIONSHOT_TTS_KEY: ${{ secrets.MOTIONSHOT_TTS_KEY }}
+      MOTIONSHOT_TTS_MODEL: ${{ secrets.MOTIONSHOT_TTS_MODEL }}
+      MOTIONSHOT_TTS_VOICE: ${{ secrets.MOTIONSHOT_TTS_VOICE }}
+      MOTIONSHOT_PRICES: ${{ secrets.MOTIONSHOT_PRICES }}
+      WANTED_BRIEFS: ${{ inputs.briefs || 's08-logo-sting s60-history m300-course-lecture' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      # pnpm 版本读自根 package.json 的 packageManager 字段
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.18
+          cache: pnpm
+
+      - name: 安装依赖
+        run: pnpm install --frozen-lockfile
+
+      - name: 安装 ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+
+      # Chromium 由 OpenFilm 首次渲染时自动下载;失败或退步都会退出码 1,趋势先落盘再退出
+      - name: 跑小档 bench 并记趋势
+        run: pnpm tsx bench/trends.ts $WANTED_BRIEFS
+
+      # 失败的跑也是趋势:job 红着也要把 trends.json 提交回去
+      - name: 提交趋势
+        if: always()
+        run: |
+          git config user.name 'motionshot-ci'
+          git config user.email 'actions@github.com'
+          git add bench/trends.json bench/trends.baseline.json
+          if git diff --cached --quiet; then
+            echo '趋势没有变化,不提交'
+          else
+            git commit -m 'bench: 记录 nightly 趋势(工作流自动提交)'
+            git push
+          fi

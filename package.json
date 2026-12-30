@@ -28,7 +28,10 @@
     "motionshot": "node packages/cli/bin/motionshot.js",
     "doctor": "node packages/cli/bin/motionshot.js doctor",
     "bench": "tsx bench/run.ts",
-    "cases": "tsx bench/make-cases.ts"
+    "cases": "tsx bench/make-cases.ts",
+    "bench:trends": "tsx bench/trends.ts",
+    "guard:tools": "tsx scripts/tool-count.ts",
+    "guard:pack": "node scripts/pack-size.mjs"
   },
   "devDependencies": {
     "@motionshot/protocol": "workspace:*",
