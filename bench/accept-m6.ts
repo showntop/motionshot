@@ -26,13 +26,6 @@ const value = (name: string): string | undefined => {
   return index >= 0 ? args[index + 1] : undefined
 }
 const flag = (name: string): boolean => args.includes(`--${name}`)
-if (flag('cost-table')) {
-  costTable()
-} else if (flag('resume-drill')) {
-  await resumeDrill()
-} else {
-  await measure()
-}
 
 // ───────── 判定标准 ─────────
 // 硬指标(每档都要过;typecheck 与全量测试不在脚本里跑,由人或 CI 另行执行,结果记进报告):
@@ -311,4 +304,13 @@ function costTable(): void {
   console.log('M6 三档验收:成本与时长预估(跑之前按此申请)\n')
   for (const [a, b, c] of rows) console.log(`${a}\n  实测:${b}\n  预估:${c}\n`)
   console.log('口径:费用按「未命中缓存的输入 token + 输出 token」估,命中前缀缓存的部分成本约为未命中的 1/10;当前 .env 用的是另一个模型,单价以其网关为准。')
+}
+
+// ───────── 入口(放最后:上面 const 声明的 tierOf / TIERS 要先就位) ─────────
+if (flag('cost-table')) {
+  costTable()
+} else if (flag('resume-drill')) {
+  await resumeDrill()
+} else {
+  await measure()
 }
