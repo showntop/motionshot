@@ -2,15 +2,18 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { createCapabilities } from '@motionshot/capabilities'
+import { capabilitySummary, createCapabilities } from '@motionshot/capabilities'
 import { createWorkspace, libraryRoot } from '@motionshot/protocol'
 import { filmRecord, humanDecisions, libraryStore, openDatabase, openSqlite, workspaceRecord, type HumanDecisions } from '@motionshot/store'
-import { Agent, isApproval } from './agent.js'
+import { Agent, compactCapabilitySummary, isApproval } from './agent.js'
+import { audioSources } from './audio.js'
+import { addMemory, rememberVoice } from './context.js'
 import { plainUserText, readPending, readRounds, readShard, readViews, rebuild } from './conversation.js'
 import { FilmWorkspace } from './film-workspace.js'
-import { LLMTimeoutError, ScriptedLLM, toolCall, type LLM, type LLMMessage, type LLMUsage } from './llm.js'
+import { LLMTimeoutError, ScriptedLLM, toolCall, type LLM, type LLMMessage, type LLMRequest, type LLMUsage } from './llm.js'
+import { writeMaterials } from './materials.js'
 import { shotWorkerPrompt, systemPrompt } from './prompt.js'
-import { workspaceScopeTools, type ToolDefinition } from './tools/index.js'
+import { executeTool, filmStageOf, resolveFilmTools, workspaceScopeTools, type ToolDefinition } from './tools/index.js'
 
 const fetchImpl = (async () => new Response('{}', { status: 200 })) as unknown as typeof fetch
 const final = (text: string): LLMMessage => ({ role: 'assistant', content: text })
@@ -1296,5 +1299,288 @@ describe('一步里的并行与付费闸门', () => {
       expect(await loop.send('做一个短片')).toEqual({ status: 'done', text: '完成' })
       expect(runs).toBe(1)
     })
+  })
+})
+
+describe('三层单调动态暴露与系统提示瘦身', () => {
+  const namesOf = (tools: ToolDefinition[]): string[] => tools.map((tool) => tool.name)
+  const reqToolNames = (request: LLMRequest): string[] => (request.tools ?? []).map((tool) => tool.function.name)
+
+  it('1) 三阶段典型与满载可见工具数上限、宪法工具永不隐藏、deliver 返修工具保留与能力简表瘦身', () => {
+    const typicalCaps = createCapabilities({ env: {}, fetchImpl, audioSources: audioSources({}) })
+    const fullCaps = createCapabilities({
+      env: { PEXELS_API_KEY: 'k', MOTIONSHOT_IMAGE_KEY: 'k', MOTIONSHOT_FREESOUND_KEY: 'k' },
+      fetchImpl,
+      audioSources: audioSources({}),
+    })
+    const emptyCaps = createCapabilities({ env: { MOTIONSHOT_TTS_PROVIDER: 'openai' }, fetchImpl })
+
+    // 典型短片(文案驱动):plan ≤ 20, produce ≤ 25, deliver ≤ 27
+    workspace.writeJson('film.json', { mode: 'script' })
+    const planTypical = namesOf(resolveFilmTools(workspace, typicalCaps, 'plan'))
+    const produceTypicalScript = namesOf(resolveFilmTools(workspace, typicalCaps, 'produce'))
+    const deliverTypicalScript = namesOf(resolveFilmTools(workspace, typicalCaps, 'deliver'))
+    expect(planTypical.length).toBeLessThanOrEqual(20)
+    expect(produceTypicalScript.length).toBeLessThanOrEqual(25)
+    expect(deliverTypicalScript.length).toBeLessThanOrEqual(27)
+
+    // 典型短片(画面驱动):produce ≤ 24, deliver ≤ 26(隐藏 voice_cues)
+    workspace.writeJson('film.json', { mode: 'visual' })
+    const produceTypicalVisual = namesOf(resolveFilmTools(workspace, typicalCaps, 'produce'))
+    const deliverTypicalVisual = namesOf(resolveFilmTools(workspace, typicalCaps, 'deliver'))
+    expect(produceTypicalVisual.length).toBeLessThanOrEqual(24)
+    expect(deliverTypicalVisual.length).toBeLessThanOrEqual(26)
+    expect(produceTypicalVisual).not.toContain('voice_cues')
+
+    // 满载(全能力 + 附件 + 长片分段/记忆 + 事实台账):仍明显低于全量 41 具
+    workspace.writeJson('film.json', { mode: 'script' })
+    writeMaterials(workspace, {
+      items: [{ file: 'assets/ref.png', sha256: 'a', name: 'ref.png', kind: 'image', usage: 'material', decidedBy: 'user', reason: null, at: '2026-01-01T00:00:00.000Z' }],
+    })
+    workspace.setParts([{ id: 'p-01', title: '第一段', seconds: 120, status: 'todo' }])
+    addMemory(workspace, { kind: 'term', text: '统一称呼' })
+    workspace.writeJson('research.json', { entries: [{ id: 'r1', claim: '事实', status: 'unsourced', at: '2026-01-01T00:00:00.000Z' }] })
+    const planFull = namesOf(resolveFilmTools(workspace, fullCaps, 'plan'))
+    const produceFull = namesOf(resolveFilmTools(workspace, fullCaps, 'produce'))
+    const deliverFull = namesOf(resolveFilmTools(workspace, fullCaps, 'deliver'))
+    expect(planFull.length).toBeLessThanOrEqual(24)
+    expect(produceFull.length).toBeLessThanOrEqual(34)
+    expect(deliverFull.length).toBeLessThanOrEqual(36)
+
+    // 宪法红线:任何阶段、即使全能力不可用,ask_user 与 request_approval 永不隐藏
+    for (const caps of [typicalCaps, fullCaps, emptyCaps]) {
+      for (const stage of ['plan', 'produce', 'deliver'] as const) {
+        const list = namesOf(resolveFilmTools(workspace, caps, stage))
+        expect(list).toContain('ask_user')
+        expect(list).toContain('request_approval')
+      }
+    }
+
+    // deliver 阶段保留返修关键工具,同时隐藏策划/批量写镜/查音色
+    for (const keep of ['patch_script', 'generate_voice', 'use_lib', 'use_font', 'create_film', 'review_film', 'deliver_assets', 'save_engine']) {
+      expect(deliverTypicalScript).toContain(keep)
+    }
+    for (const hide of ['propose_options', 'update_workspace', 'update_film', 'write_shots', 'list_voices']) {
+      expect(deliverTypicalScript).not.toContain(hide)
+    }
+
+    // 系统提示瘦身:主提示含自动解锁说明,能力简表较全量节省 ≥ 1500 字
+    const prompt = systemPrompt({ references: [], externalStyles: null })
+    expect(prompt).toContain('自动解锁')
+    const fullCapLen = JSON.stringify(capabilitySummary(typicalCaps)).length
+    const compactCapLen = JSON.stringify(compactCapabilitySummary(typicalCaps)).length
+    expect(fullCapLen - compactCapLen).toBeGreaterThanOrEqual(1500)
+    expect(compactCapabilitySummary(typicalCaps)).toMatchObject({
+      stock: false,
+      image: false,
+      tts: { available: true, default: 'edge', ready: ['edge'] },
+      audio: { available: true },
+    })
+  })
+
+  it('2) 轮内单调跃迁与同阶段前缀逐字节稳定:同阶段 tools/system 零抖动,轮内不回退,新轮按现状重算', async () => {
+    const llm = new ScriptedLLM([
+      // Step 0 (plan):写 treatment.md → 仍在 plan
+      { role: 'assistant', content: null, tool_calls: [toolCall('s0', 'write_file', { file: 'treatment.md', content: '# 方案\n' })] },
+      // Step 1 (仍在 plan):写镜头页 shots/01.html → 触发 plan → produce
+      { role: 'assistant', content: null, tool_calls: [toolCall('s1', 'write_file', { file: 'shots/01.html', content: '<script>window.film={duration:2,ready:Promise.resolve(),frame(){}}</script>' })] },
+      // Step 2 (produce):删掉刚建的 shots/01.html → 磁盘状态退回 plan,但同一轮内阶段必须保持 produce 单调不回退
+      { role: 'assistant', content: null, tool_calls: [toolCall('s2', 'delete_file', { file: 'shots/01.html' })] },
+      // Step 3 (仍单调维持 produce):交付结束第一轮
+      final('第一轮结束'),
+      // 第二轮 Step 0:send() 重算 roundStage,因 shots/01.html 已删回退到 plan
+      final('第二轮结束'),
+    ])
+    const loop = new Agent({ llm, capabilities: createCapabilities({ env: {}, fetchImpl, audioSources: audioSources({}) }), workspace, human })
+    await loop.send('开始策划')
+
+    // 同阶段(Step 0 与 Step 1 同为 plan)tools JSON 与 system 逐字节稳定
+    expect(JSON.stringify(llm.requests[0]!.tools)).toBe(JSON.stringify(llm.requests[1]!.tools))
+    expect(llm.requests[0]!.messages[0]!.content).toBe(llm.requests[1]!.messages[0]!.content)
+    expect(reqToolNames(llm.requests[0]!)).toContain('propose_options')
+    expect(reqToolNames(llm.requests[0]!)).not.toContain('render_film')
+
+    // Step 2 跃迁到 produce:解锁 render_film,隐藏 propose_options
+    expect(reqToolNames(llm.requests[2]!)).toContain('render_film')
+    expect(reqToolNames(llm.requests[2]!)).not.toContain('propose_options')
+
+    // Step 3 即使删掉了 shots/01.html(filmStageOf 变回 plan),同一轮内单调维持 produce 且 tools 逐字节稳定
+    expect(filmStageOf(workspace)).toBe('plan')
+    expect(JSON.stringify(llm.requests[3]!.tools)).toBe(JSON.stringify(llm.requests[2]!.tools))
+    expect(reqToolNames(llm.requests[3]!)).toContain('render_film')
+
+    // 新一轮 send():重算 roundStage,重新回到 plan
+    await loop.send('重新开始策划')
+    expect(reqToolNames(llm.requests[4]!)).toContain('propose_options')
+    expect(reqToolNames(llm.requests[4]!)).not.toContain('render_film')
+  })
+
+  it('3) 第 1 层能力裁剪与第 2 层上下文裁剪精确生效', () => {
+    // 能力裁剪:!stock && !image 隐藏 get_media;无检索音频源隐藏 find_audio;!tts 隐藏配音三具;!audio 隐藏 make_audio
+    const noCaps = createCapabilities({ env: { MOTIONSHOT_TTS_PROVIDER: 'openai' }, fetchImpl })
+    const producedNoCaps = namesOf(resolveFilmTools(workspace, noCaps, 'produce'))
+    for (const hidden of ['get_media', 'find_audio', 'list_voices', 'generate_voice', 'voice_cues', 'make_audio']) {
+      expect(producedNoCaps).not.toContain(hidden)
+    }
+
+    const mediaCaps = createCapabilities({ env: { PEXELS_API_KEY: 'p', MOTIONSHOT_FREESOUND_KEY: 'f' }, fetchImpl, audioSources: audioSources({}) })
+    workspace.writeJson('film.json', { mode: 'script' })
+    const producedWithCaps = namesOf(resolveFilmTools(workspace, mediaCaps, 'produce'))
+    for (const shown of ['get_media', 'find_audio', 'list_voices', 'generate_voice', 'voice_cues', 'make_audio']) {
+      expect(producedWithCaps).toContain(shown)
+    }
+
+    // 上下文裁剪:无附件隐藏 list_materials / set_material_usage
+    expect(producedWithCaps).not.toContain('list_materials')
+    expect(producedWithCaps).not.toContain('set_material_usage')
+    writeMaterials(workspace, {
+      items: [{ file: 'assets/logo.png', sha256: 'b', name: 'logo.png', kind: 'image', usage: 'undecided', decidedBy: null, reason: null, at: '2026-01-01T00:00:00.000Z' }],
+    })
+    const withAttach = namesOf(resolveFilmTools(workspace, mediaCaps, 'produce'))
+    expect(withAttach).toContain('list_materials')
+    expect(withAttach).toContain('set_material_usage')
+
+    // 上下文裁剪:parts === 0 && memory === 0 隐藏 add_memory / read_memory
+    expect(withAttach).not.toContain('add_memory')
+    expect(withAttach).not.toContain('read_memory')
+    workspace.setParts([{ id: 'p-01', title: '第一段', seconds: 120, status: 'todo' }])
+    const withParts = namesOf(resolveFilmTools(workspace, mediaCaps, 'produce'))
+    expect(withParts).toContain('add_memory')
+    expect(withParts).toContain('read_memory')
+
+    // 上下文裁剪:mode === 'visual' && voices === 0 隐藏 voice_cues;有旁白后自动暴露
+    workspace.writeJson('film.json', { mode: 'visual' })
+    expect(namesOf(resolveFilmTools(workspace, mediaCaps, 'produce'))).not.toContain('voice_cues')
+    rememberVoice(workspace, { ref: 'assets/v1.mp3', text: '一句旁白', duration: 2.1, provider: 'edge' })
+    expect(namesOf(resolveFilmTools(workspace, mediaCaps, 'produce'))).toContain('voice_cues')
+  })
+
+  it('4) stage_unavailable 友好报错:存在但未解锁的工具给清晰解锁指引,真正不存在的工具仍报 unknown_tool', async () => {
+    const caps = createCapabilities({ env: {}, fetchImpl, audioSources: audioSources({}) })
+    const planTools = resolveFilmTools(workspace, caps, 'plan')
+    const ctx = { workspace, scope: 'film' as const, capabilities: caps, references: { lemoLib: null, filmDir: dir } }
+
+    const reviewBlocked = await executeTool('review_film', {}, ctx, planTools)
+    expect(reviewBlocked.result).toMatchObject({ ok: false, code: 'stage_unavailable' })
+    expect(String(reviewBlocked.result.error)).toContain('render_film')
+    expect(String(reviewBlocked.result.retry_hint)).toContain('deliver')
+
+    const mediaBlocked = await executeTool('get_media', { kind: 'image', query: 'sky' }, ctx, planTools)
+    expect(mediaBlocked.result).toMatchObject({ ok: false, code: 'stage_unavailable' })
+    expect(String(mediaBlocked.result.error)).toContain('PEXELS_API_KEY')
+
+    const missing = await executeTool('no_such_tool', {}, ctx, planTools)
+    expect(missing.result).toMatchObject({ ok: false, code: 'unknown_tool' })
+
+    // 通过 Agent 循环调用未解锁工具同样回传 stage_unavailable,且能继续完成对话
+    const loop = agent([
+      { role: 'assistant', content: null, tool_calls: [toolCall('u1', 'review_film', {})] },
+      final('明白,先推进制作再审片'),
+    ])
+    const outcome = await loop.send('直接审片')
+    expect(outcome).toEqual({ status: 'done', text: '明白,先推进制作再审片' })
+    const receipt = JSON.parse(String(loop.history.find((message) => message.role === 'tool')!.content)) as Record<string, unknown>
+    expect(receipt).toMatchObject({ ok: false, code: 'stage_unavailable' })
+    expect(String(receipt.error)).toContain('render_film')
+  })
+
+  it('5) 托管模式单轮跨三阶段端到端流转:plan → produce → deliver 全自动解锁与交付', async () => {
+    const seenStages: Array<{ step: number; tools: string[] }> = []
+    let stepIndex = 0
+    const llm: LLM = {
+      chat: async (request: LLMRequest): Promise<LLMMessage> => {
+        const names = reqToolNames(request)
+        seenStages.push({ step: stepIndex, tools: names })
+        if (stepIndex === 0) {
+          stepIndex++
+          // Stage 1 (plan):设文案模式、写 script.md、申请文案确认(托管自动批准)
+          return {
+            role: 'assistant',
+            content: null,
+            tool_calls: [
+              toolCall('m1', 'update_film', { title: '三阶段测试片', mode: 'script' }),
+              toolCall('s1', 'patch_script', { add: [{ id: '01', title: '开场', seconds: 3, fields: { say: '欢迎来到新世界', visual: '黑底居中标题' } }] }),
+              toolCall('a1', 'request_approval', { stage: 'script', summary: '请确认文案' }),
+            ],
+          }
+        }
+        if (stepIndex === 1) {
+          stepIndex++
+          // Stage 2 (produce):写镜头页,并模拟 render_film 产出样片进入 deliver
+          mkdirSync(join(dir, '.state/samples'), { recursive: true })
+          writeFileSync(join(dir, '.state/samples/sample-0-3.mp4'), 'mp4')
+          return {
+            role: 'assistant',
+            content: null,
+            tool_calls: [toolCall('w1', 'write_file', { file: 'shots/01.html', content: '<script>window.film={duration:3,ready:Promise.resolve(),frame(){}}</script>' })],
+          }
+        }
+        if (stepIndex === 2) {
+          stepIndex++
+          // Stage 3 (deliver):调用交付工具 deliver_assets(kind='credits')
+          return {
+            role: 'assistant',
+            content: null,
+            tool_calls: [toolCall('d1', 'deliver_assets', { kind: 'credits' })],
+          }
+        }
+        return final('三阶段端到端流转完成')
+      },
+    }
+
+    const loop = new Agent({
+      llm,
+      capabilities: createCapabilities({ env: {}, fetchImpl, audioSources: audioSources({}) }),
+      workspace,
+      human,
+      autopilot: true,
+    })
+    const outcome = await loop.send('托管制作一条 3 秒短片')
+    expect(outcome).toEqual({ status: 'done', text: '三阶段端到端流转完成' })
+    expect(seenStages).toHaveLength(4)
+
+    // Step 0: plan
+    expect(seenStages[0]!.tools).toContain('propose_options')
+    expect(seenStages[0]!.tools).not.toContain('render_film')
+    expect(seenStages[0]!.tools).not.toContain('deliver_assets')
+
+    // Step 1: produce(script 自动批准后立即跃迁)
+    expect(seenStages[1]!.tools).toContain('render_film')
+    expect(seenStages[1]!.tools).toContain('list_voices')
+    expect(seenStages[1]!.tools).not.toContain('propose_options')
+    expect(seenStages[1]!.tools).not.toContain('deliver_assets')
+
+    // Step 2 & 3: deliver(样片落盘后立即跃迁,deliver_assets 执行成功)
+    expect(seenStages[2]!.tools).toContain('deliver_assets')
+    expect(seenStages[2]!.tools).toContain('review_film')
+    expect(seenStages[2]!.tools).not.toContain('list_voices')
+    expect(existsSync(join(dir, 'credits.md'))).toBe(true)
+  })
+
+  it('6) 显式传入 options.tools 时完全透传,不触发动态裁剪', async () => {
+    const customTool: ToolDefinition = {
+      name: 'custom_probe',
+      description: '单测自定义工具',
+      parameters: { type: 'object', properties: {}, required: [], additionalProperties: false },
+      readOnly: true,
+      async run() {
+        return { result: { ok: true, custom: true }, images: [] }
+      },
+    }
+    const llm = new ScriptedLLM([
+      { role: 'assistant', content: null, tool_calls: [toolCall('c1', 'custom_probe', {})] },
+      final('透传完成'),
+    ])
+    const loop = new Agent({
+      llm,
+      capabilities: createCapabilities({ env: {}, fetchImpl }),
+      workspace,
+      human,
+      tools: [customTool],
+    })
+    const outcome = await loop.send('测透传')
+    expect(outcome).toEqual({ status: 'done', text: '透传完成' })
+    expect(reqToolNames(llm.requests[0]!)).toEqual(['custom_probe'])
+    expect(reqToolNames(llm.requests[1]!)).toEqual(['custom_probe'])
   })
 })

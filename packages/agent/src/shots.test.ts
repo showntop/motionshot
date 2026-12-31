@@ -7,6 +7,7 @@ import { filmRecord, libraryStore, openDatabase, openSqlite, type LibraryRecord 
 import { toolCall, type LLM, type LLMMessage, type LLMRequest } from './llm.js'
 import { readShard } from './conversation.js'
 import { FilmWorkspace } from './film-workspace.js'
+import { writeMaterials } from './materials.js'
 import { runShots, shotWorkersFromEnv } from './shots.js'
 import { shotWorkerTools } from './tools/index.js'
 
@@ -61,6 +62,20 @@ describe('写手的工具与写路径白名单', () => {
     for (const forbidden of ['put_film', 'patch_film', 'generate_voice', 'voice_cues', 'make_audio', 'get_media', 'use_lib', 'render_film', 'review_film', 'request_approval', 'ask_user', 'delete_file']) {
       expect(names).not.toContain(forbidden)
     }
+  })
+
+  it('写手动态裁剪:传入工作区且无用户附件时隐藏 list_materials(9 具 → 8 具),有附件时自动暴露', () => {
+    const workspace = new FilmWorkspace(dir, record)
+    const withoutAttach = shotWorkerTools(workspace).map((tool) => tool.name).sort()
+    expect(withoutAttach).toHaveLength(8)
+    expect(withoutAttach).not.toContain('list_materials')
+
+    writeMaterials(workspace, {
+      items: [{ file: 'assets/ref.png', sha256: 'a', name: 'ref.png', kind: 'image', usage: 'material', decidedBy: 'user', reason: null, at: '2026-01-01T00:00:00.000Z' }],
+    })
+    const withAttach = shotWorkerTools(workspace).map((tool) => tool.name).sort()
+    expect(withAttach).toHaveLength(9)
+    expect(withAttach).toContain('list_materials')
   })
 
   it('几个写手同时写:缺省 3 个,环境变量可改,封顶 8 个', () => {

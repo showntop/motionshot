@@ -33,6 +33,11 @@ function ledgerOf(ctx: { workspace: { readJson<T>(name: string, fallback: T): T 
   return Array.isArray(raw.entries) ? raw.entries : []
 }
 
+/** 事实台账条数:用于动态工具暴露(无台账时在制作与交付阶段隐藏研究工具) */
+export function researchCount(workspace: FilmWorkspace): number {
+  return ledgerOf({ workspace }).length
+}
+
 /** 现行结论:没被更正的条目。核对与写稿只看它们 */
 function activeEntries(entries: ResearchEntry[]): ResearchEntry[] {
   return entries.filter((entry) => !entry.supersededBy)

@@ -133,7 +133,6 @@ export async function runShots(options: RunShotsOptions): Promise<RunShotsResult
     const pack = lemoPackInfo(references)
     return shotWorkerPrompt({ references: listed, externalStyles: pack ? { count: pack.styles, indexId: pack.indexId } : null })
   }
-  const tools = shotWorkerTools()
   let used = 0
 
   const runs = await Promise.all(
@@ -145,6 +144,7 @@ export async function runShots(options: RunShotsOptions): Promise<RunShotsResult
         allowed.has(rel) ? null : `这个写手只能写自己分到的镜头页:${[...allowed].join('、')}。别的文件由主对话或别的写手负责。`
       // 每个写手一份自己的工作区实例:开着哪一轮是实例自己的状态,变更集按轮记在库里
       const workspace = new FilmWorkspace(options.filmDir, options.record)
+      const tools = shotWorkerTools(workspace)
       let mine = 0
       const agent = new Agent({
         llm: options.llm,
