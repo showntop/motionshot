@@ -1,5 +1,5 @@
 {
-  "count": 59,
-  "updatedAt": "2026-12-30T00:00:00.000Z",
-  "note": "agent 包注册的原子工具数上限;提升流程见 scripts/tool-count.ts 顶部注释"
+  "count": 43,
+  "updatedAt": "2026-12-31T15:42:44.310Z",
+  "note": "PR 批次 1 静态工具收敛 59→43(M1 check_film/M2 make_audio/M3 deliver_assets/M4 beats/M5 plan_parts/M6 list_materials/M7 read_reference/M9 update_workspace plan/M10 styles;暂缓 M8);提升流程见 scripts/tool-count.ts 顶部注释"
 }

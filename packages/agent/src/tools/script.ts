@@ -1,8 +1,9 @@
-// @motionshot/agent — 文案与分镜工具:patch_script 按拍改执行文档(尊重人工锁与批注),check_script 核对时长与口播量。
+// @motionshot/agent — 文案与分镜工具:patch_script 按拍改执行文档(尊重人工锁与批注);核对函数供 check_film(aspect="script") 复用。
 import { existsSync } from 'node:fs'
 import { autoBeatId, BEAT_ID, BEAT_FIELDS, beatFieldKey, beatHash, renderScriptDoc, spokenChars, type Beat, type BeatField } from '@motionshot/protocol'
+import type { FilmWorkspace } from '../film-workspace.js'
 import { modeOf, readScriptDoc, readScriptLocks, readScriptNotes, rememberAgentBefore, SCRIPT_STATE_FILE, scriptFileFor, scriptStatus, writeScriptNotes, type ScriptNote } from '../script.js'
-import { done, fail, num, schema, str, type ToolDefinition } from './shared.js'
+import { done, fail, schema, str, type ToolDefinition, type ToolRun } from './shared.js'
 
 const MAX_FILM_SECONDS = 1800
 const PART_FILM_SECONDS = 300
@@ -240,87 +241,79 @@ export const scriptTools: ToolDefinition[] = [
       })
     },
   },
-  {
-    name: 'check_script',
-    readOnly: true,
-    description:
-      '核对文案 / 分镜表:读这部片子的执行文档(文案驱动读 script.md,画面驱动读 storyboard.md),逐拍检查编号重复、缺标题、缺秒数、文案驱动缺口播、画面驱动缺画面、口播按语速够不够说(口播字数 ÷ 语速 超过这一拍秒数就报 over)、合计与目标差多少。只报告达标与否(passes),要不要照数字改由你判断。写完执行文档后调一次,不要自己心算。',
-    parameters: schema({
-      target: num('目标总秒数;可空,不给只核对逐拍与合计'),
-      rate: num('语速:每秒念多少个字;缺省 4(中文)'),
-    }),
-    async run(args, ctx) {
-      const { workspace } = ctx
-      const mode = modeOf(workspace)
-      const view = readScriptDoc(workspace, mode)
-      if (!view.exists) return fail(`还没有 ${view.file}:先把执行文档写出来再核对`)
-      const rate = typeof args.rate === 'number' && args.rate > 0 ? args.rate : 4
-      const target = args.target === undefined || args.target === null ? null : Number(args.target)
-      if (target !== null && (!Number.isFinite(target) || target <= 0)) return fail('target 要大于 0')
-      const beats = view.doc.beats
-      const problems: string[] = []
-      const ids = beats.map((beat) => beat.id)
-      const dup = ids.filter((id, index) => ids.indexOf(id) !== index)
-      if (dup.length > 0) problems.push(`拍编号重复:${[...new Set(dup)].join('、')}`)
-      interface CheckRow {
-        id: string
-        title: string
-        seconds: number | null
-        chars?: number
-        needsSeconds?: number
-        over?: boolean
-        ok: boolean
-        problems?: string[]
-      }
-      const rows: CheckRow[] = beats.map((beat) => {
-        const say = beat.fields.say?.trim() ?? ''
-        const chars = spokenChars(say)
-        const needsSeconds = round2(chars / rate)
-        const over = mode === 'script' && beat.seconds !== null && needsSeconds > beat.seconds
-        const rowProblems: string[] = []
-        if (!beat.title.trim()) rowProblems.push('缺标题')
-        if (beat.seconds === null) rowProblems.push('缺秒数(标题行写成 ## 03 · 标题 · 6s)')
-        else if (beat.seconds <= 0) rowProblems.push('秒数要大于 0')
-        if (mode === 'script') {
-          if (!say) rowProblems.push('缺口播')
-          else if (beat.seconds !== null && over) rowProblems.push(`口播 ${chars} 字,按每秒 ${rate} 字要 ${needsSeconds} 秒,这一拍只有 ${beat.seconds} 秒`)
-        } else if (!beat.fields.visual?.trim() && !beat.fields.screen?.trim()) rowProblems.push('缺画面或短标题字')
-        return {
-          id: beat.id,
-          title: beat.title,
-          seconds: beat.seconds,
-          ...(mode === 'script' ? { chars, needsSeconds, over } : {}),
-          ok: rowProblems.length === 0,
-          ...(rowProblems.length > 0 ? { problems: rowProblems } : {}),
-        }
-      })
-      const total = round2(beats.reduce((sum, beat) => sum + (beat.seconds ?? 0), 0))
-      const narrationChars = rows.reduce((sum, row) => sum + (row.chars ?? 0), 0)
-      const narrationSeconds = round2(rows.reduce((sum, row) => sum + (row.needsSeconds ?? 0), 0))
-      const bad = rows.filter((row) => !row.ok)
-      const long = rows.filter((row) => (row.seconds ?? 0) > 10).map((row) => row.id)
-      const notes: string[] = []
-      if (target !== null) {
-        if (target > MAX_FILM_SECONDS) notes.push(`目标 ${target} 秒超过单片上限 ${MAX_FILM_SECONDS} 秒(30 分钟)`)
-        if (target > PART_FILM_SECONDS && beats.length < 2) notes.push(`超过 ${PART_FILM_SECONDS} 秒的片子可以在内部拆段:每段 2–5 分钟,不需要请用户确认`)
-      }
-      if (bad.length > 0) notes.push(`${bad.length} 拍有问题:${bad.map((row) => `${row.id}(${row.problems!.join('、')})`).join(';')}`)
-      if (long.length > 0) notes.push(`${long.length} 拍超过 10 秒:${long.join('、')}——拆成两拍,或在镜内加画面变化`)
-      if (mode === 'script' && total > 0 && narrationSeconds / total < 0.7) notes.push(`旁白合计约 ${narrationSeconds} 秒,只占全片 ${round2(narrationSeconds / total)}:画面会干等,把口播写足或缩短秒数`)
-      const diff = target === null ? null : round2(total - target)
-      return done({
-        file: view.file,
-        mode,
-        beats: beats.length,
-        total,
-        ...(target !== null && diff !== null ? { target, diff, onTarget: Math.abs(diff) <= Math.max(1, target * 0.05) } : {}),
-        ...(mode === 'script' ? { narrationChars, narrationSeconds, narrationShare: total > 0 ? round2(narrationSeconds / total) : 0, overBeats: rows.filter((row) => row.over).map((row) => row.id) } : {}),
-        badBeats: bad.map((row) => row.id),
-        longBeats: long,
-        passes: bad.length === 0,
-        beatsDetail: rows,
-        ...(notes.length > 0 ? { note: notes.join(' ') } : {}),
-      })
-    },
-  },
 ]
+
+/** check_film(aspect="script"):核对执行文档的逐拍时长、口播量与完整性 */
+export async function runCheckScript(args: Record<string, unknown>, ctx: { workspace: FilmWorkspace }): Promise<ToolRun> {
+  const { workspace } = ctx
+  const mode = modeOf(workspace)
+  const view = readScriptDoc(workspace, mode)
+  if (!view.exists) return fail(`还没有 ${view.file}:先把执行文档写出来再核对`)
+  const rate = typeof args.rate === 'number' && args.rate > 0 ? args.rate : 4
+  const target = args.target === undefined || args.target === null ? null : Number(args.target)
+  if (target !== null && (!Number.isFinite(target) || target <= 0)) return fail('target 要大于 0')
+  const beats = view.doc.beats
+  const problems: string[] = []
+  const ids = beats.map((beat) => beat.id)
+  const dup = ids.filter((id, index) => ids.indexOf(id) !== index)
+  if (dup.length > 0) problems.push(`拍编号重复:${[...new Set(dup)].join('、')}`)
+  interface CheckRow {
+    id: string
+    title: string
+    seconds: number | null
+    chars?: number
+    needsSeconds?: number
+    over?: boolean
+    ok: boolean
+    problems?: string[]
+  }
+  const rows: CheckRow[] = beats.map((beat) => {
+    const say = beat.fields.say?.trim() ?? ''
+    const chars = spokenChars(say)
+    const needsSeconds = round2(chars / rate)
+    const over = mode === 'script' && beat.seconds !== null && needsSeconds > beat.seconds
+    const rowProblems: string[] = []
+    if (!beat.title.trim()) rowProblems.push('缺标题')
+    if (beat.seconds === null) rowProblems.push('缺秒数(标题行写成 ## 03 · 标题 · 6s)')
+    else if (beat.seconds <= 0) rowProblems.push('秒数要大于 0')
+    if (mode === 'script') {
+      if (!say) rowProblems.push('缺口播')
+      else if (beat.seconds !== null && over) rowProblems.push(`口播 ${chars} 字,按每秒 ${rate} 字要 ${needsSeconds} 秒,这一拍只有 ${beat.seconds} 秒`)
+    } else if (!beat.fields.visual?.trim() && !beat.fields.screen?.trim()) rowProblems.push('缺画面或短标题字')
+    return {
+      id: beat.id,
+      title: beat.title,
+      seconds: beat.seconds,
+      ...(mode === 'script' ? { chars, needsSeconds, over } : {}),
+      ok: rowProblems.length === 0,
+      ...(rowProblems.length > 0 ? { problems: rowProblems } : {}),
+    }
+  })
+  const total = round2(beats.reduce((sum, beat) => sum + (beat.seconds ?? 0), 0))
+  const narrationChars = rows.reduce((sum, row) => sum + (row.chars ?? 0), 0)
+  const narrationSeconds = round2(rows.reduce((sum, row) => sum + (row.needsSeconds ?? 0), 0))
+  const bad = rows.filter((row) => !row.ok)
+  const long = rows.filter((row) => (row.seconds ?? 0) > 10).map((row) => row.id)
+  const notes: string[] = []
+  if (target !== null) {
+    if (target > MAX_FILM_SECONDS) notes.push(`目标 ${target} 秒超过单片上限 ${MAX_FILM_SECONDS} 秒(30 分钟)`)
+    if (target > PART_FILM_SECONDS && beats.length < 2) notes.push(`超过 ${PART_FILM_SECONDS} 秒的片子可以在内部拆段:每段 2–5 分钟,不需要请用户确认`)
+  }
+  if (bad.length > 0) notes.push(`${bad.length} 拍有问题:${bad.map((row) => `${row.id}(${row.problems!.join('、')})`).join(';')}`)
+  if (long.length > 0) notes.push(`${long.length} 拍超过 10 秒:${long.join('、')}——拆成两拍,或在镜内加画面变化`)
+  if (mode === 'script' && total > 0 && narrationSeconds / total < 0.7) notes.push(`旁白合计约 ${narrationSeconds} 秒,只占全片 ${round2(narrationSeconds / total)}:画面会干等,把口播写足或缩短秒数`)
+  const diff = target === null ? null : round2(total - target)
+  return done({
+    file: view.file,
+    mode,
+    beats: beats.length,
+    total,
+    ...(target !== null && diff !== null ? { target, diff, onTarget: Math.abs(diff) <= Math.max(1, target * 0.05) } : {}),
+    ...(mode === 'script' ? { narrationChars, narrationSeconds, narrationShare: total > 0 ? round2(narrationSeconds / total) : 0, overBeats: rows.filter((row) => row.over).map((row) => row.id) } : {}),
+    badBeats: bad.map((row) => row.id),
+    longBeats: long,
+    passes: bad.length === 0,
+    beatsDetail: rows,
+    ...(notes.length > 0 ? { note: notes.join(' ') } : {}),
+  })
+}

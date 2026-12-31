@@ -145,7 +145,7 @@ export function analyzeBeats(samples: Float32Array, sampleRate: number, options:
       beats: [],
       confidence: Math.round(confidence * 1000) / 1000,
       usable: false,
-      note: `没有稳定节拍(${why}):铺底音、散板或氛围音乐量不出拍点。按自由速度处理:check_cues 传 free=true,切点只跟着画面与旁白走`,
+      note: `没有稳定节拍(${why}):铺底音、散板或氛围音乐量不出拍点。按自由速度处理:check_film(aspect="cues", options={ free: true }),切点只跟着画面与旁白走`,
     }
   }
 

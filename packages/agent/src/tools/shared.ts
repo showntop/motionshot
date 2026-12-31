@@ -235,11 +235,20 @@ export function toolNote(name: string, result: Record<string, unknown>): string 
       const names = styles.slice(0, 3).map((item) => `${item.title}(${item.id})${item.draft ? ' 草稿' : ''}`)
       return `风格库 ${styles.length} 套:${names.join('、')}${styles.length > 3 ? ' 等' : ''}`
     }
-    case 'read_style':
+    case 'read_style': {
+      if (Array.isArray(result.styles)) {
+        const styles = result.styles as Array<{ id: string; title: string; draft?: boolean }>
+        if (styles.length === 0) return '风格库还是空的'
+        const names = styles.slice(0, 3).map((item) => `${item.title}(${item.id})${item.draft ? ' 草稿' : ''}`)
+        return `风格库 ${styles.length} 套:${names.join('、')}${styles.length > 3 ? ' 等' : ''}`
+      }
       return typeof result.id === 'string' ? `读了 ${result.id}` : null
+    }
     case 'write_style_file':
       return typeof result.file === 'string' ? `写了 ${result.file}` : null
     case 'render_style_preview':
+      return typeof result.preview === 'string' ? `渲出了 ${result.preview}` : null
+    case 'render_stills':
       return typeof result.preview === 'string' ? `渲出了 ${result.preview}` : null
     case 'save_style':
       return typeof result.id === 'string' ? `定稿 ${result.id} v${String(result.version ?? 1)}${result.rendered ? ' · 已渲预览' : ''}` : null
@@ -674,7 +683,7 @@ export function guardedFile(workspace: FilmWorkspace, file: string): string | nu
   const parts = rel.split('/')
   if (rel === FILM_FILE) return '剪辑单 film.html 只能用 put_film 写入(它会把人工手改合并回剪辑单)'
   if (rel === VOICE_FILE) return '锚点表 voice.js 只能由 voice_cues 生成(建片时已有一份空表,合成旁白后跑一次它就会写入逐词时间);手写的表页面读不到,音画会漂开'
-  if (rel === 'credits.md') return 'credits.md 由 write_credits 按登记生成(素材、许可与未入片的附件),不要手写'
+  if (rel === 'credits.md') return 'credits.md 由 deliver_assets 按登记生成(素材、许可与未入片的附件),不要手写'
   if (rel === SCRIPT_FILE || rel === STORYBOARD_FILE) return `${rel} 只能用 patch_script 按拍写和改(它尊重用户手改过的拍与批注,并记下逐拍改动);write_file / edit_file 整体重写会覆盖用户的手改`
   if (usageOf(workspace, rel) !== null) return `${rel} 是用户附件:只能引用,不能改写或覆盖。要换内容就让用户重新附一份。`
   if (parts[0] === 'assets' && (parts[1] === 'lib' || parts[1] === 'fonts')) {
@@ -686,7 +695,7 @@ export function guardedFile(workspace: FilmWorkspace, file: string): string | nu
 
 /**
  * 工具自己的输出路径不得覆盖别人维护的文件:剪辑单只能由 put_film/patch_film 写,
- * 锚点表只能由 voice_cues 生成。render_film / make_poster / export_subtitles 的 out 都走这里。
+ * 锚点表只能由 voice_cues 生成。render_film / deliver_assets 的输出路径都走这里。
  * 不拦隐藏路径:样片本来就写在 .state/samples/ 下(sampleOut),那不是越权。
  */
 export function guardedOut(workspace: FilmWorkspace, out: string): string | null {

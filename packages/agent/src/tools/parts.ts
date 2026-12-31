@@ -2,7 +2,7 @@
 // 段只是进度表里的一行,不建文件夹、不是用户确认单位:镜头仍在 shots/,剪辑单仍是一份,成片仍一次渲染。
 import type { FilmDoc } from '@motionshot/protocol'
 import type { Part } from '../film-workspace.js'
-import { done, fail, schema, str, text, tryRead, type ToolDefinition } from './shared.js'
+import { done, fail, schema, tryRead, type ToolDefinition } from './shared.js'
 
 /** 单片上限:30 分钟 */
 export const MAX_FILM_SECONDS = 1800
@@ -51,11 +51,37 @@ export const partTools: ToolDefinition[] = [
   {
     name: 'plan_parts',
     description:
-      `把长片拆成内部制作段落:写进 .state/parts.json。超过 ${PART_FILM_SECONDS / 60} 分钟可以拆(每段 2–5 分钟、${PART_MIN_SHOTS}–${PART_MAX_SHOTS} 镜,合计不超过 30 分钟)。` +
-      `按镜头数自适应:分镜定下来就按镜数拆,一段超过 ${PART_MAX_SHOTS} 镜就拆成两段(回执里会给出每段现有多少镜,超了会点名)。` +
+      `管理长片的内部制作段落(.state/parts.json),parts 与 mark 二选一:` +
+      `传 parts 拆段(超过 ${PART_FILM_SECONDS / 60} 分钟可拆,每段 2–5 分钟、${PART_MIN_SHOTS}–${PART_MAX_SHOTS} 镜,合计不超过 30 分钟;重拆时保留已渲段进度);` +
+      `传 mark 更新某段进度({ id, status: "making" | "rendered" })。` +
       '段落只是你自己的进度表,不要向用户提分段,也不要逐段请用户确认;整片渲染不要求段落确认。',
-    parameters: schema({ parts: { type: 'array', items: { type: 'object' }, description: '每段 { id, title, seconds };id 用小写字母、数字、连字符' } }, ['parts']),
+    parameters: schema({
+      parts: { type: 'array', items: { type: 'object' }, description: '拆段:每段 { id, title, seconds };id 用小写字母、数字、连字符(与 mark 互斥)' },
+      mark: { type: 'object', description: '更新某段进度:{ id, status: "making" | "rendered" }(与 parts 互斥)' },
+    }),
     async run(args, ctx) {
+      const hasParts = args.parts !== undefined && args.parts !== null
+      const hasMark = args.mark !== undefined && args.mark !== null
+      if (hasParts && hasMark) return fail('parts 与 mark 不能同时传:拆段传 parts,更新进度传 mark', undefined, { code: 'invalid_args' })
+      if (!hasParts && !hasMark) return fail('parts 与 mark 必须二选一:拆段传 parts,更新进度传 mark', undefined, { code: 'invalid_args' })
+
+      if (hasMark) {
+        if (typeof args.mark !== 'object' || Array.isArray(args.mark)) return fail('mark 要是对象:{ id, status: "making" | "rendered" }', undefined, { code: 'invalid_args' })
+        const raw = args.mark as Record<string, unknown>
+        const bad = Object.keys(raw).filter((key) => key !== 'id' && key !== 'status')
+        if (bad.length > 0) return fail(`mark 里有不认识的键:${bad.join('、')}(可用:id / status)`, undefined, { code: 'invalid_args' })
+        const id = typeof raw.id === 'string' ? raw.id.trim() : ''
+        const status = typeof raw.status === 'string' ? raw.status.trim() : ''
+        if (!id) return fail('mark 缺 id', undefined, { code: 'invalid_args' })
+        if (status !== 'making' && status !== 'rendered') return fail('mark.status 只能是 making 或 rendered', undefined, { code: 'invalid_args' })
+        const parts = ctx.workspace.parts()
+        const part = parts.find((item) => item.id === id)
+        if (!part) return fail(`没有这一段:${id}(先 plan_parts 拆段)`)
+        part.status = status
+        ctx.workspace.setParts(parts)
+        return done({ part })
+      }
+
       if (!Array.isArray(args.parts) || args.parts.length === 0) return fail('parts 至少给一段:每段 { id, title, seconds }')
       const before = new Map(ctx.workspace.parts().map((part) => [part.id, part]))
       const parts: Part[] = []
@@ -87,22 +113,6 @@ export const partTools: ToolDefinition[] = [
         }
       }
       return done({ parts, total, ...(shots ? { shots } : {}), ...(notes.length > 0 ? { notes } : {}) })
-    },
-  },
-  {
-    name: 'mark_part',
-    description: '更新一段的内部进度:making(正在做这一段)或 rendered(这一段的镜头已经渲过)。只给自己跟踪,不要向用户展示或请用户确认。',
-    parameters: schema({ id: str('段 id'), status: str('making | rendered', { enum: ['making', 'rendered'] }) }, ['id', 'status']),
-    async run(args, ctx) {
-      const id = text(args, 'id')
-      const status = text(args, 'status')
-      if (status !== 'making' && status !== 'rendered') return fail('status 只能是 making 或 rendered')
-      const parts = ctx.workspace.parts()
-      const part = parts.find((item) => item.id === id)
-      if (!part) return fail(`没有这一段:${id}(先 plan_parts)`)
-      part.status = status
-      ctx.workspace.setParts(parts)
-      return done({ part })
     },
   },
 ]

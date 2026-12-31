@@ -566,7 +566,7 @@ function listTextFiles(root: string): string[] {
  */
 export function readReference(refs: Reference[], id: string, file?: string, maxChars?: number): ReferenceRead {
   const ref = refs.find((item) => item.id === id)
-  if (!ref) throw new Error(`没有这份参考:${id}(用 list_references 查看)`)
+  if (!ref) throw new Error(`没有这份参考:${id}(不传 ref 调 read_reference 查看)`)
   const cap = typeof maxChars === 'number' && maxChars > 0 ? maxChars : Number.POSITIVE_INFINITY
   const cut = (body: string): Pick<ReferenceRead, 'text' | 'truncated'> => ({ text: body.slice(0, cap), ...(body.length > cap ? { truncated: true } : {}) })
   const note = ref.contractNote ? { note: ref.contractNote } : {}

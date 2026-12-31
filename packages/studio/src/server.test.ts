@@ -375,9 +375,9 @@ describe('工作台:两级库', () => {
     // 工作区列表里不会多出一个叫 styles 的工作区
     expect((await get('/api/library')).workspaces.some((workspace: { name: string }) => workspace.name === 'styles')).toBe(false)
 
-    // 库级对话:脚本模型调用 list_styles,回执成功;对话落在 styles/.state/ 下
+    // 库级对话:脚本模型调用 read_style(),回执成功;对话落在 styles/.state/ 下
     const llm = new ScriptedLLM([
-      { role: 'assistant', content: null, tool_calls: [toolCall('t1', 'list_styles', {})] },
+      { role: 'assistant', content: null, tool_calls: [toolCall('t1', 'read_style', {})] },
       { role: 'assistant', content: '看到了一套墨夜。' },
     ])
     const talking = await open({ llm })
@@ -387,14 +387,14 @@ describe('工作台:两级库', () => {
       expect(res.headers.get('content-type')).toContain('text/event-stream')
       const events = (await res.text()).split('\n').filter((line) => line.startsWith('data: ')).map((line) => JSON.parse(line.slice(6)) as Record<string, any>)
       const tool = events.find((event) => event.type === 'tool')
-      expect(tool).toMatchObject({ name: 'list_styles', ok: true })
+      expect(tool).toMatchObject({ name: 'read_style', ok: true })
       expect(tool?.note).toContain('ink-night')
       // 系统提示是风格库层的,工具清单也只用风格库层的
       const request = llm.requests[0]!
       expect(request.messages[0]!.role).toBe('system')
       expect(String(request.messages[0]!.content)).toContain('风格库')
       expect((request as unknown as { tools?: Array<{ function: { name: string } }> }).tools?.map((item) => item.function.name).sort()).toEqual([
-        'ask_user', 'list_references', 'list_styles', 'log_decision', 'read_reference', 'read_style', 'render_style_preview', 'save_style', 'write_style_file',
+        'ask_user', 'log_decision', 'read_reference', 'read_style', 'render_stills', 'save_style', 'write_file',
       ])
       expect(existsSync(join(root, 'styles/.state'))).toBe(true)
       const after = (await (await fetch(`${at}/api/styles`)).json()) as { conversation: Array<{ kind: string; text?: string }> }
@@ -704,7 +704,7 @@ describe('工作台:对话与撤销', () => {
       const request = llm.requests[0]!
       const user = request.messages.find((message) => message.role === 'user' && Array.isArray(message.content))
       const parts = user!.content as Array<{ type: string; text?: string; image_url?: { url: string } }>
-      expect(parts.some((part) => part.type === 'text' && part.text?.includes('read_video'))).toBe(true)
+      expect(parts.some((part) => part.type === 'text' && part.text?.includes('list_materials'))).toBe(true)
       expect(parts.some((part) => part.type === 'text' && part.text?.includes('assets/spot.mp4'))).toBe(true)
       // 图片给的是本机缩图(data url),视频没有进模型
       expect(parts.some((part) => part.image_url?.url.startsWith('data:image/jpeg;base64,'))).toBe(true)

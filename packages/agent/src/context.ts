@@ -326,7 +326,7 @@ function gaps(workspace: FilmWorkspace): string[] {
   if (!script.exists) {
     // 只有已经开工定方案(或明确是文案驱动)时才催执行文档:空片子和已有画面的存量片子不在这里报缺口
     if (mode === 'script' || planning) {
-      out.push(mode === 'script' ? '还没写文案 script.md:先把逐拍口播与画面写出来,check_script 核对后请用户确认。' : '还没写分镜表 storyboard.md:先把逐拍画面与声音写出来,再出关键帧请用户确认分镜与关键帧。')
+      out.push(mode === 'script' ? '还没写文案 script.md:先把逐拍口播与画面写出来,check_film(aspect="script") 核对后请用户确认。' : '还没写分镜表 storyboard.md:先把逐拍画面与声音写出来,再出关键帧请用户确认分镜与关键帧。')
     }
   } else {
     if (mode === 'script' && script.stale) out.push(`文案确认之后改过 ${script.changed.length} 拍(${script.changed.join('、')}):重新确认后才能进入分镜确认与整片渲染。`)
@@ -497,6 +497,10 @@ function digestOf(name: string, body: Record<string, unknown>): Record<string, u
       return { ...pick(body, ['family', 'weights']), files: Array.isArray(body.files) ? body.files.length : undefined }
     case 'use_lib':
       return pick(body, ['name', 'version', 'dir'])
+    case 'make_audio':
+      return pick(body, ['ref', 'provider', 'bpm', 'seconds'])
+    case 'deliver_assets':
+      return pick(body, ['kind', 'file', 'poster', 'cues', 'listed', 'skipped', 'errors'])
     case 'render_stills':
       return pick(body, ['stills', 'sheet', 'shot'])
     case 'render_film':

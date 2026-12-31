@@ -88,7 +88,7 @@ export interface WorkspacePlan {
   /** 总述:这份规划怎么来的、要注意什么 */
   note?: string
   films: PlanRow[]
-  /** 用户在工作台手改过的部分:总述是 note,行是 row:<id>;agent 的 update_plan 不覆盖它们(文件里写作 human_locks) */
+  /** 用户在工作台手改过的部分:总述是 note,行是 row:<id>;agent 的 update_workspace(plan=…) 不覆盖它们(文件里写作 human_locks) */
   humanLocks?: string[]
 }
 

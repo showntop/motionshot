@@ -69,7 +69,7 @@ export const engineTools: ToolDefinition[] = [
   {
     name: 'save_engine',
     description:
-      '把这部片子里好用的画面代码沉淀到工作区,下一部片子直接继承:色板、字体、缓动、绘制原语这类能跨片复用的技术。收的是根目录的共享脚本与 assets/ 下自己写的脚本样式(库、字体、旁白锚点表、素材不算),并写一份说明放进工作区做法;新片子用 list_references / read_reference 就能找到与读到,文件也已经随工作区素材带过去。只沉淀技术,不搬故事、镜头、道具与时间。',
+      '把这部片子里好用的画面代码沉淀到工作区,下一部片子直接继承:色板、字体、缓动、绘制原语这类能跨片复用的技术。收的是根目录的共享脚本与 assets/ 下自己写的脚本样式(库、字体、旁白锚点表、素材不算),并写一份说明放进工作区做法;新片子用 read_reference 就能找到与读到,文件也已经随工作区素材带过去。只沉淀技术,不搬故事、镜头、道具与时间。',
     parameters: schema(
       {
         name: str('引擎名:小写字母、数字与连字符,如 paper-kit'),
@@ -132,7 +132,7 @@ export const engineTools: ToolDefinition[] = [
       writeFileSync(example, engineExamplePage(name, copied))
       writeFileSync(
         guide,
-        `# 画面引擎:${name}\n\n${summary}\n\n## 怎么用\n- 新片子开工时 \`list_references(query="引擎")\` 能找到它;\`read_reference(id="example:engine-${name}")\` 列出文件,给了 file 就读其中一个。\n- 文件已经在工作区的 \`assets/engine/${name}/\` 下,新片子自动带上工作区素材:页面里按 \`assets/engine/${name}/<文件>\` 引用(相对路径),不要复制一份。\n- 自带一个最小范例页 \`assets/engine/${name}/example.html\`:已经把这些样式与脚本装上,单独就能渲;新片子先看它怎么装,再照着写自己的镜头页。\n- 只收自写的脚本与样式:第三方库与字体(assets/lib、assets/fonts)不进引擎,由新片子的 \`use_lib\` / \`use_font\` 按需安装,许可记在它们的 credits 里。\n- 只学技术:故事、镜头、道具与时间不跟着走。\n\n## 收了哪些文件\n${copied.map((file) => `- ${file}`).join('\n')}\n${dependencySection}`,
+        `# 画面引擎:${name}\n\n${summary}\n\n## 怎么用\n- 新片子开工时 \`read_reference(query="引擎")\` 能找到它;\`read_reference(ref="example:engine-${name}")\` 列出文件,给了 file 就读其中一个。\n- 文件已经在工作区的 \`assets/engine/${name}/\` 下,新片子自动带上工作区素材:页面里按 \`assets/engine/${name}/<文件>\` 引用(相对路径),不要复制一份。\n- 自带一个最小范例页 \`assets/engine/${name}/example.html\`:已经把这些样式与脚本装上,单独就能渲;新片子先看它怎么装,再照着写自己的镜头页。\n- 只收自写的脚本与样式:第三方库与字体(assets/lib、assets/fonts)不进引擎,由新片子的 \`use_lib\` / \`use_font\` 按需安装,许可记在它们的 credits 里。\n- 只学技术:故事、镜头、道具与时间不跟着走。\n\n## 收了哪些文件\n${copied.map((file) => `- ${file}`).join('\n')}\n${dependencySection}`,
       )
       return done({
         name,
@@ -140,7 +140,7 @@ export const engineTools: ToolDefinition[] = [
         example: relative(workspaceDir, example).split(sep).join('/'),
         guide: relative(workspaceDir, guide).split(sep).join('/'),
         ...(dependencies.length > 0 ? { dependencies } : {}),
-        note: '下一部片子在同一工作区开工时,list_references 会列出这份做法与这套引擎;example.html 是能单独渲的最小范例',
+        note: '下一部片子在同一工作区开工时,read_reference(query="引擎") 会列出这份做法与这套引擎;example.html 是能单独渲的最小范例',
       })
     },
   },

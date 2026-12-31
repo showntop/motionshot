@@ -1,8 +1,4 @@
-// @motionshot/agent — 计算器工具:模型不心算,把这些交给工具。
-//   check_plan      策划里的时长相加、旁白字数按语速够不够说
-//   check_subtitles 字幕每行字数与停留时长
-//   check_cues      剪辑单的切点离时间线上的拍点差多少毫秒;配乐的实际速度与声明的拍点对不对得上
-//   check_film      剪辑单与页面核对:画面密度 / 音画同步 / 字体子集 / 整片双绘(一个工具四个 aspect)
+// @motionshot/agent — 计算器工具:模型不心算,把核对与分析交给 check_film(一个只读入口,按 aspect 分流)。
 import { existsSync, readFileSync } from 'node:fs'
 import { posix } from 'node:path'
 import { createContext, runInNewContext } from 'node:vm'
@@ -11,9 +7,11 @@ import { checkFilm } from '@motionshot/render'
 import type { FilmWorkspace } from '../film-workspace.js'
 import { materialsReport } from '../materials.js'
 import { musicRecordOf } from './assets.js'
+import { analyzeMusicFile, musicClipOf, readBeats, runAnalyzeBeats } from './beats.js'
 import { fontSubsetReport } from './fonts.js'
-import { done, fail, fileHash, num, schema, str, tryRead, type ToolDefinition, type ToolRun } from './shared.js'
-import { musicClipOf, readBeats } from './beats.js'
+import { runCheckFacts } from './research.js'
+import { runCheckScript } from './script.js'
+import { done, fail, fileHash, schema, str, tryRead, type ToolDefinition, type ToolRun } from './shared.js'
 import { VOICE_FILE, anchorDriftMs, computeVoiceAnchors, pairOf, parseVoiceFile } from './voice.js'
 
 const round2 = (value: number): number => Math.round(value * 100) / 100
@@ -149,162 +147,210 @@ export function densityOf(film: FilmDoc | null | undefined, limits: { maxShotSec
   }
 }
 
+/** 每个 aspect 允许传入的 options 白名单键:传错键立刻报 invalid_args 并列出合法键,避免静默忽略 */
+const CHECK_OPTION_KEYS: Record<string, readonly string[]> = {
+  density: ['maxShotSeconds', 'minShotsPerMinute'],
+  sync: [],
+  fonts: [],
+  materials: [],
+  determinism: [],
+  script: ['target', 'rate'],
+  subtitles: ['lines', 'maxChars', 'rate', 'tail'],
+  cues: ['beats', 'bpm', 'free', 'clip', 'toleranceMs'],
+  facts: ['text'],
+  beats: ['clip', 'bpmHint'],
+}
+
+const CHECK_ASPECTS = Object.keys(CHECK_OPTION_KEYS)
+
+function validateCheckOptions(aspect: string, raw: unknown): { ok: true; options: Record<string, unknown> } | { ok: false; run: ToolRun } {
+  if (raw === undefined || raw === null) return { ok: true, options: {} }
+  if (typeof raw !== 'object' || Array.isArray(raw)) {
+    return { ok: false, run: fail('options 必须是对象', undefined, { code: 'invalid_args' }) }
+  }
+  const options = raw as Record<string, unknown>
+  const allowed = CHECK_OPTION_KEYS[aspect] ?? []
+  const bad = Object.keys(options).filter((key) => !allowed.includes(key))
+  if (bad.length > 0) {
+    if (allowed.length === 0) {
+      return { ok: false, run: fail(`aspect=${aspect} 不接受 options 参数(收到:${bad.join('、')})`, undefined, { code: 'invalid_args' }) }
+    }
+    return {
+      ok: false,
+      run: fail(`aspect=${aspect} 的 options 里有不认识的键:${bad.join('、')}。可用的键:${allowed.join(' / ')}`, undefined, {
+        code: 'invalid_args',
+        retry_hint: `可用键:options={ ${allowed.join(', ')} }`,
+      }),
+    }
+  }
+  return { ok: true, options }
+}
+
 export const checkTools: ToolDefinition[] = [
   {
     name: 'check_film',
     readOnly: true,
     description:
-      '核对剪辑单与页面:aspect=density 画面密度(单个镜头最长 10 秒、每分钟至少 8 个镜头,超标的镜头要拆开或在镜内加变化;讲解型长镜头可放宽两个门槛),' +
-      'aspect=sync 音画是否对得上(同一镜头的画面与旁白起点、旁白有没有被裁剪或变速、旁白比画面长多少、锚点表 voice.js 在不在与是否过期、有旁白的页面有没有读锚点表),' +
-      'aspect=fonts 文字有没有落在字体子集之外(use_font 传了 text 的中文字体只带用到的字形,改文案出现新字会悄悄换成别的字体)。' +
-      'aspect=materials 用户附件的用途与入片情况(定成参考的附件被剪辑单或页面引用是 error,整片渲染会被拦;没定用途、声明要用却没进片是 warning)。' +
-      'aspect=determinism 整片抽到的时刻各画两遍(两种乱序),同一个 t 必须是同一幅画面:页面只能按 t 推导,不跨帧留状态、不读时钟、随机数按 t 播种。整片渲染不做这项检查,交付前自己跑一次;它要起浏览器画整片,比另外三项慢。' +
-      '只统计会渲染出来的字:标签之间的文字、alt / title / placeholder / value、脚本里的字符串;注释、代码符号与颜色、路径、选择器这类机器记号不算,运行时拼出来的文字看不到。' +
-      '默认只回 problems 与计数:要看逐镜明细用 detail=true。排好剪辑单、写过页面后调一次;passes 为 false 时按 problems 修。',
+      '核对与计算器(只读,按 aspect 分流;返回的 ok 表示调用成功,达标看 passes):' +
+      'density 画面密度(单镜默认最长 10s、每分钟至少 8 镜);' +
+      'sync 音画同步(旁白与画面起点/时长、voice.js 锚点表是否过期及页面取词写法);' +
+      'fonts 字体子集漏字(只查会渲染的文本);' +
+      'materials 用户附件用途与入片情况(参考被引用为 error);' +
+      'determinism 整片抽帧双绘确定性(起浏览器,交付前跑一次);' +
+      'script 核对 script.md/storyboard.md 逐拍秒数与口播语速;' +
+      'subtitles 核对每行字幕字数与停留时长;' +
+      'cues 比对切点与 timeline.js 或配乐拍点偏差并核对配乐速度(缺拍点时自动测拍);' +
+      'facts 核对稿子数字/金额/日期在事实台账里有没有对应条目及「截至某天」;' +
+      'beats 量配乐 BPM 与拍点并缓存到 .state/beats.json。' +
+      '默认只回 problems 与计数,需要逐项明细传 detail=true;各 aspect 专属参数放 options。',
     parameters: schema({
-      aspect: str('核对哪一项:density / sync / fonts / materials / determinism', { enum: ['density', 'sync', 'fonts', 'materials', 'determinism'] }),
-      detail: { type: 'boolean', description: '回逐镜明细(镜头清单、音画配对表、字体缺字明细);缺省只回 problems 与计数' },
-      maxShotSeconds: num(`aspect=density:单个镜头最长多少秒;缺省 ${DEFAULT_MAX_SHOT_SECONDS}`),
-      minShotsPerMinute: num(`aspect=density:每分钟至少多少个镜头;缺省 ${DEFAULT_MIN_SHOTS_PER_MINUTE}`),
+      aspect: str(`核对哪一项:${CHECK_ASPECTS.join(' / ')}`, { enum: CHECK_ASPECTS }),
+      detail: { type: 'boolean', description: '回逐镜/逐项明细(density / sync / fonts / materials);缺省只回 problems 与计数' },
+      options: {
+        type: 'object',
+        description:
+          '按 aspect 传专属参数(键名错误会报错并列合法键):' +
+          'density:{maxShotSeconds?,minShotsPerMinute?} | script:{target?,rate?} | ' +
+          'subtitles:{lines:[{text,seconds}],maxChars?,rate?,tail?} | ' +
+          'cues:{beats?,bpm?,free?,clip?,toleranceMs?} | facts:{text?} | beats:{clip?,bpmHint?}',
+      },
     }, ['aspect']),
     async run(args, ctx) {
       const aspect = typeof args.aspect === 'string' ? args.aspect : ''
+      if (!CHECK_ASPECTS.includes(aspect)) return fail(`aspect 只能是:${CHECK_ASPECTS.join(' / ')}`, undefined, { code: 'invalid_args' })
+      const checked = validateCheckOptions(aspect, args.options)
+      if (!checked.ok) return checked.run
+      const opts = checked.options
       const detail = args.detail === true
-      if (aspect === 'density') return checkDensity(args, ctx, detail)
+      if (aspect === 'density') return checkDensity(opts, ctx, detail)
       if (aspect === 'sync') return checkSync(ctx, detail)
       if (aspect === 'fonts') return checkFonts(ctx, detail)
       if (aspect === 'materials') return checkMaterials(ctx, detail)
       if (aspect === 'determinism') return checkDeterminism(ctx)
-      return fail('aspect 只能是:density / sync / fonts / materials / determinism')
-    },
-  },
-  {
-    name: 'check_subtitles',
-    readOnly: true,
-    description: '核对字幕:每行字数有没有超、停留够不够读完(中文约每秒 4 个字,读完再停半秒)。把每行字幕和它的停留秒数传进来。返回的 ok 只表示调用成功,达不达标看 passes;有坏行时 note 会说是哪几行。',
-    parameters: schema({
-      lines: { type: 'array', items: { type: 'object' }, description: '每行 { text, seconds }' },
-      maxChars: num('每行最多字数;缺省 18'),
-      rate: num('每秒读多少个字;缺省 4'),
-      tail: num('读完后再停多少秒;缺省 0.5'),
-    }, ['lines']),
-    async run(args) {
-      const maxChars = typeof args.maxChars === 'number' && args.maxChars > 0 ? args.maxChars : 18
-      const rate = typeof args.rate === 'number' && args.rate > 0 ? args.rate : 4
-      const tail = typeof args.tail === 'number' && args.tail >= 0 ? args.tail : 0.5
-      let lines: Array<{ text: string; seconds: number }>
-      try {
-        lines = subtitleLines(args.lines)
-      } catch (error) {
-        return fail(error)
-      }
-      const rows = lines.map((line, index) => {
-        const chars = spokenChars(line.text)
-        const need = round2(chars / rate + tail)
-        const problems: string[] = []
-        if (chars > maxChars) problems.push(`字数 ${chars} 超过每行 ${maxChars} 字`)
-        if (line.seconds < need) problems.push(`停留 ${line.seconds} 秒,读完要 ${need} 秒`)
-        return { line: index + 1, text: line.text, chars, seconds: line.seconds, needSeconds: need, ok: problems.length === 0, ...(problems.length > 0 ? { problems } : {}) }
-      })
-      const badLines = rows.filter((row) => !row.ok).map((row) => row.line)
-      return done({
-        lines: rows,
-        badLines,
-        // 工具结果的 ok 只表示"调用成功";字幕达不达标用 passes 表达,别被覆盖掉
-        passes: badLines.length === 0,
-        maxChars,
-        rate,
-        tail,
-        ...(badLines.length > 0 ? { note: `${badLines.length} 行字幕停留不够或字数超了(第 ${badLines.join('、')} 行)。要改就改旁白或剪辑单再重渲;不改就在交付说明里写明为什么可以不改` } : {}),
-      })
-    },
-  },
-  {
-    name: 'check_cues',
-    readOnly: true,
-    description:
-      '比对切点与拍点:把 timeline.js 里的拍点(秒)传进来,工具返回剪辑单里每个切点离最近拍点差多少毫秒;同时按配乐的生成记录(make_music 记下了每段配乐的实际速度)核对时间线的拍点与配乐对不对得上,不是照着 timeline.js 自证。' +
-      'bpm 传时间线声明的速度,不给就按拍点间隔推。散板、氛围这类没有稳定拍点的片子传 free=true,只回切点。返回的 ok 只表示调用成功,对没对上拍看 passes;有偏离时 note 会说几个切点、最大偏多少、配乐实际是多少 BPM。配乐带摇摆(make_music 传了 swing)时,弱拍八分音符会晚一些,note 里会给出该往后挪多少毫秒;正拍不受影响。',
-    parameters: schema({
-      beats: { type: 'array', items: { type: 'number' }, description: '拍点(秒),从 timeline.js 里读出来;free=true 时可不给' },
-      bpm: num('时间线声明的速度(每分钟拍数),可空;给了就按它核对配乐'),
-      free: { type: 'boolean', description: '自由速度(散板、氛围音乐):声明后不比对拍点,只回切点' },
-      clip: str('要核对的配乐片段 id;缺省取剪辑单里没标 data-shot、时长超过 4 秒的音频片段'),
-      toleranceMs: num('可接受的偏差(毫秒);缺省 80'),
-    }),
-    async run(args, ctx) {
-      const read = tryRead(ctx.workspace)
-      if (!read) return fail('还没有剪辑单(先 put_film)')
-      const clips = read.project.film.tracks.flatMap((track) => track.clips)
-      const cuts = cutPoints(clips)
-      const filmSeconds = clips.reduce((end, clip) => Math.max(end, clip.at + (clipLength(clip) ?? 0)), 0)
-      const tolerance = typeof args.toleranceMs === 'number' && args.toleranceMs >= 0 ? args.toleranceMs : 80
-      // 拍点与速度缺省从 timeline.js 读:模型不用手抄,抄错一个结论就是错的
-      const timeline = readTimeline(ctx.workspace)
-      const free = typeof args.free === 'boolean' ? args.free : timeline?.free === true
-      // 自由速度:没有拍点可对,如实标成 skipped,别让 passes:true 被读成"对上了拍"
-      if (free) {
-        return done({
-          skipped: true,
-          passes: null,
-          free: true,
-          cuts: cuts.map((at) => round2(at)),
-          filmSeconds: round2(filmSeconds),
-          note: '声明为自由速度:不比对拍点,切点只跟着画面与旁白走。',
-        })
-      }
-      const given = Array.isArray(args.beats) ? (args.beats as unknown[]).map(Number).filter((beat) => Number.isFinite(beat) && beat >= 0) : []
-      const fromTimeline = Array.isArray(timeline?.beats) ? (timeline.beats as unknown[]).map(Number).filter((beat) => Number.isFinite(beat) && beat >= 0) : []
-      const beats = [...(given.length > 0 ? given : fromTimeline)].sort((a, b) => a - b)
-      // 时间线没写拍点:用 analyze_music 量出来并缓存的那一份;量不出稳定节拍就不给,按自由速度处理
-      let analyzedFrom: string | null = null
-      if (beats.length === 0) {
-        const music = musicClipOf(clips, typeof args.clip === 'string' ? args.clip.trim() || undefined : undefined)
-        const cached = music ? readBeats(ctx.workspace)[fileHash(ctx.workspace.path(music.src))] : undefined
-        if (music && cached?.usable && cached.beats.length > 0) {
-          beats.push(...cached.beats)
-          analyzedFrom = music.src
-        }
-      }
-      if (beats.length === 0) return fail('beats 至少给一个拍点(timeline.js 里也没有 window.TIMELINE.beats);外部生成的配乐先调 analyze_music 量拍点;自由速度的片子传 free=true 或在 timeline.js 里写 free: true', undefined, { code: 'invalid_args' })
-      const declaredBpm = typeof args.bpm === 'number' && Number.isFinite(args.bpm) && args.bpm > 0 ? args.bpm : typeof timeline?.bpm === 'number' && Number.isFinite(timeline.bpm) && timeline.bpm > 0 ? timeline.bpm : null
-      const rows = cuts.map((at) => {
-        // 最近的拍点:二分查找前后两个候选
-        let low = 0
-        let high = beats.length - 1
-        while (low < high) {
-          const middle = Math.ceil((low + high) / 2)
-          if (beats[middle]! <= at) low = middle
-          else high = middle - 1
-        }
-        const candidates = [beats[low]!, beats[Math.min(low + 1, beats.length - 1)]!]
-        const nearest = candidates.reduce((best, beat) => (Math.abs(beat - at) < Math.abs(best - at) ? beat : best), candidates[0]!)
-        const offsetMs = Math.round((at - nearest) * 1000)
-        return { at: round2(at), beat: round2(nearest), offsetMs, ok: Math.abs(offsetMs) <= tolerance }
-      })
-      const off = rows.filter((row) => !row.ok)
-      const worst = off.reduce((most, row) => Math.max(most, Math.abs(row.offsetMs)), 0)
-      // 时间线自己的拍点对上了,还要看配乐是不是真有这个速度
-      const tempo = tempoCheck(args, ctx, clips, beats, declaredBpm)
-      const notes: string[] = []
-      if (off.length > 0) notes.push(`${off.length} 个切点偏离拍点超过 ${tolerance} 毫秒(最大 ${worst} 毫秒)。要改就改剪辑单里的切点再重渲;不改就在交付说明里写明为什么可以不改`)
-      if (tempo.note) notes.push(tempo.note)
-      return done({
-        cuts: rows,
-        offCues: off.length,
-        // 工具结果的 ok 只表示"调用成功";切点对没对上拍用 passes 表达,别被覆盖掉
-        passes: off.length === 0 && tempo.consistent !== false,
-        toleranceMs: tolerance,
-        filmSeconds: round2(filmSeconds),
-        beats: beats.length,
-        ...(given.length === 0 && fromTimeline.length > 0 ? { beatsFrom: 'timeline.js' } : {}),
-        ...(analyzedFrom ? { beatsFrom: 'analyze_music', analyzed: analyzedFrom } : {}),
-        ...(tempo.audio ? { audio: tempo.audio } : {}),
-        ...(notes.length > 0 ? { note: notes.join(' ') } : {}),
-      })
+      if (aspect === 'script') return runCheckScript(opts, ctx)
+      if (aspect === 'subtitles') return checkSubtitles(opts)
+      if (aspect === 'cues') return checkCues(opts, ctx)
+      if (aspect === 'facts') return runCheckFacts(opts, ctx)
+      if (aspect === 'beats') return runAnalyzeBeats(opts, ctx)
+      return fail(`aspect 只能是:${CHECK_ASPECTS.join(' / ')}`, undefined, { code: 'invalid_args' })
     },
   },
 ]
+
+/** aspect=subtitles:核对字幕每行字数与停留时长 */
+function checkSubtitles(args: Record<string, unknown>): ToolRun {
+  const maxChars = typeof args.maxChars === 'number' && args.maxChars > 0 ? args.maxChars : 18
+  const rate = typeof args.rate === 'number' && args.rate > 0 ? args.rate : 4
+  const tail = typeof args.tail === 'number' && args.tail >= 0 ? args.tail : 0.5
+  let lines: Array<{ text: string; seconds: number }>
+  try {
+    lines = subtitleLines(args.lines)
+  } catch (error) {
+    return fail(error, undefined, { code: 'invalid_args' })
+  }
+  const rows = lines.map((line, index) => {
+    const chars = spokenChars(line.text)
+    const need = round2(chars / rate + tail)
+    const problems: string[] = []
+    if (chars > maxChars) problems.push(`字数 ${chars} 超过每行 ${maxChars} 字`)
+    if (line.seconds < need) problems.push(`停留 ${line.seconds} 秒,读完要 ${need} 秒`)
+    return { line: index + 1, text: line.text, chars, seconds: line.seconds, needSeconds: need, ok: problems.length === 0, ...(problems.length > 0 ? { problems } : {}) }
+  })
+  const badLines = rows.filter((row) => !row.ok).map((row) => row.line)
+  return done({
+    lines: rows,
+    badLines,
+    // 工具结果的 ok 只表示"调用成功";字幕达不达标用 passes 表达,别被覆盖掉
+    passes: badLines.length === 0,
+    maxChars,
+    rate,
+    tail,
+    ...(badLines.length > 0 ? { note: `${badLines.length} 行字幕停留不够或字数超了(第 ${badLines.join('、')} 行)。要改就改旁白或剪辑单再重渲;不改就在交付说明里写明为什么可以不改` } : {}),
+  })
+}
+
+/** aspect=cues:比对切点与拍点;时间线缺拍点时自动分析并缓存配乐拍点 */
+async function checkCues(args: Record<string, unknown>, ctx: { workspace: FilmWorkspace }): Promise<ToolRun> {
+  const read = tryRead(ctx.workspace)
+  if (!read) return fail('还没有剪辑单(先 put_film)')
+  const clips = read.project.film.tracks.flatMap((track) => track.clips)
+  const cuts = cutPoints(clips)
+  const filmSeconds = clips.reduce((end, clip) => Math.max(end, clip.at + (clipLength(clip) ?? 0)), 0)
+  const tolerance = typeof args.toleranceMs === 'number' && args.toleranceMs >= 0 ? args.toleranceMs : 80
+  // 拍点与速度缺省从 timeline.js 读:模型不用手抄,抄错一个结论就是错的
+  const timeline = readTimeline(ctx.workspace)
+  const free = typeof args.free === 'boolean' ? args.free : timeline?.free === true
+  // 自由速度:没有拍点可对,如实标成 skipped,别让 passes:true 被读成"对上了拍"
+  if (free) {
+    return done({
+      skipped: true,
+      passes: null,
+      free: true,
+      cuts: cuts.map((at) => round2(at)),
+      filmSeconds: round2(filmSeconds),
+      note: '声明为自由速度:不比对拍点,切点只跟着画面与旁白走。',
+    })
+  }
+  const given = Array.isArray(args.beats) ? (args.beats as unknown[]).map(Number).filter((beat) => Number.isFinite(beat) && beat >= 0) : []
+  const fromTimeline = Array.isArray(timeline?.beats) ? (timeline.beats as unknown[]).map(Number).filter((beat) => Number.isFinite(beat) && beat >= 0) : []
+  const beats = [...(given.length > 0 ? given : fromTimeline)].sort((a, b) => a - b)
+  // 时间线没写拍点:读缓存,没缓存则自动触发拍点分析并缓存到 .state/beats.json;量不出稳定节拍就不给,按自由速度处理
+  let analyzedFrom: string | null = null
+  if (beats.length === 0) {
+    const music = musicClipOf(clips, typeof args.clip === 'string' ? args.clip.trim() || undefined : undefined)
+    if (music && existsSync(ctx.workspace.path(music.src))) {
+      let cached = readBeats(ctx.workspace)[fileHash(ctx.workspace.path(music.src))]
+      if (!cached) {
+        try {
+          const hint = typeof args.bpm === 'number' && Number.isFinite(args.bpm) && args.bpm > 0 ? args.bpm : undefined
+          cached = (await analyzeMusicFile(ctx.workspace, music.src, hint)).analysis
+        } catch {
+          // 解码失败(如损坏或占位文件)不掩盖缺拍点错误,交给下面统一报出
+        }
+      }
+      if (cached?.usable && cached.beats.length > 0) {
+        beats.push(...cached.beats)
+        analyzedFrom = music.src
+      }
+    }
+  }
+  if (beats.length === 0) return fail('beats 至少给一个拍点(timeline.js 里也没有 window.TIMELINE.beats);外部生成的配乐可调 check_film(aspect="beats") 量拍点;自由速度的片子传 options={ free: true } 或在 timeline.js 里写 free: true', undefined, { code: 'invalid_args' })
+  const declaredBpm = typeof args.bpm === 'number' && Number.isFinite(args.bpm) && args.bpm > 0 ? args.bpm : typeof timeline?.bpm === 'number' && Number.isFinite(timeline.bpm) && timeline.bpm > 0 ? timeline.bpm : null
+  const rows = cuts.map((at) => {
+    // 最近的拍点:二分查找前后两个候选
+    let low = 0
+    let high = beats.length - 1
+    while (low < high) {
+      const middle = Math.ceil((low + high) / 2)
+      if (beats[middle]! <= at) low = middle
+      else high = middle - 1
+    }
+    const candidates = [beats[low]!, beats[Math.min(low + 1, beats.length - 1)]!]
+    const nearest = candidates.reduce((best, beat) => (Math.abs(beat - at) < Math.abs(best - at) ? beat : best), candidates[0]!)
+    const offsetMs = Math.round((at - nearest) * 1000)
+    return { at: round2(at), beat: round2(nearest), offsetMs, ok: Math.abs(offsetMs) <= tolerance }
+  })
+  const off = rows.filter((row) => !row.ok)
+  const worst = off.reduce((most, row) => Math.max(most, Math.abs(row.offsetMs)), 0)
+  // 时间线自己的拍点对上了,还要看配乐是不是真有这个速度
+  const tempo = tempoCheck(args, ctx, clips, beats, declaredBpm)
+  const notes: string[] = []
+  if (off.length > 0) notes.push(`${off.length} 个切点偏离拍点超过 ${tolerance} 毫秒(最大 ${worst} 毫秒)。要改就改剪辑单里的切点再重渲;不改就在交付说明里写明为什么可以不改`)
+  if (tempo.note) notes.push(tempo.note)
+  return done({
+    cuts: rows,
+    offCues: off.length,
+    // 工具结果的 ok 只表示"调用成功";切点对没对上拍用 passes 表达,别被覆盖掉
+    passes: off.length === 0 && tempo.consistent !== false,
+    toleranceMs: tolerance,
+    filmSeconds: round2(filmSeconds),
+    beats: beats.length,
+    ...(given.length === 0 && fromTimeline.length > 0 ? { beatsFrom: 'timeline.js' } : {}),
+    ...(analyzedFrom ? { beatsFrom: 'beats', analyzed: analyzedFrom } : {}),
+    ...(tempo.audio ? { audio: tempo.audio } : {}),
+    ...(notes.length > 0 ? { note: notes.join(' ') } : {}),
+  })
+}
 
 /** 相邻拍点的间隔中位数:时间线拍点网格的周期 */
 function medianDiff(values: number[]): number | null {
@@ -318,7 +364,7 @@ function medianDiff(values: number[]): number | null {
 
 /**
  * 配乐的实际速度与声明的拍点对不对得上。
- * 速度取 make_music 落盘时记下的生成记录:乐谱就是按这份记录生成的,速度是确定的;
+ * 速度取 make_audio(kind="music") 落盘时记下的生成记录:乐谱就是按这份记录生成的,速度是确定的;
  * 从音频里估速度在铺底音与散板上不可靠(试过:合成配乐的自相关峰值只有 0.02–0.15,铺底音还会估出假拍点),
  * 宁可明说"没法核对",也不给一个可能错的结论。
  */
@@ -345,7 +391,7 @@ function tempoCheck(
   if (!record || typeof record.bpm !== 'number') {
     return {
       audio: { clip: music.id, src: music.src, bpm: null },
-      note: `配乐 ${music.id}(${music.src})没有速度记录(不是 make_music 生成的),没法核对:切点只核对了时间线自己的拍点`,
+      note: `配乐 ${music.id}(${music.src})没有速度记录(不是 make_audio(kind="music") 生成的),没法核对:切点只核对了时间线自己的拍点`,
     }
   }
   const gridPeriod = medianDiff(beats)
@@ -357,7 +403,7 @@ function tempoCheck(
   const notes: string[] = []
   if (!consistent) {
     notes.push(
-      `配乐 ${music.id} 的实际速度是 ${record.bpm} BPM(make_music 的记录),${declaredBpm !== null ? `时间线声明的是 ${declaredBpm} BPM` : `时间线拍点的间隔是 ${gridPeriod === null ? '?' : round2(gridPeriod)} 秒`}:对不上。要么让 make_music 按这个速度生成(传 bpm),要么把时间线的拍点改成配乐的实际速度;散板或氛围音乐传 free=true`,
+      `配乐 ${music.id} 的实际速度是 ${record.bpm} BPM(make_audio 的记录),${declaredBpm !== null ? `时间线声明的是 ${declaredBpm} BPM` : `时间线拍点的间隔是 ${gridPeriod === null ? '?' : round2(gridPeriod)} 秒`}:对不上。要么让 make_audio(kind="music") 按这个速度生成(传 bpm),要么把时间线的拍点改成配乐的实际速度;散板或氛围音乐传 free=true`,
     )
   }
   if (swingShiftMs > 0) {

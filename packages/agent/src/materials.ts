@@ -57,7 +57,7 @@ export interface StoredAttachment {
   name: string
   file: string
   abs: string
-  /** 给模型看的缩图(图片才有);视频看画面用 read_video,音频没有 */
+  /** 给模型看的缩图(图片才有);视频看画面用 list_materials(ts=...),音频没有 */
   view: string | null
   item: MaterialItem
 }
@@ -293,7 +293,7 @@ export async function grabVideoFrames(workspace: FilmWorkspace, item: MaterialIt
   return outs
 }
 
-/** 新的一轮开始:这一轮的 read_video 次数从 0 计 */
+/** 新的一轮开始:这一轮的视频取帧次数从 0 计 */
 export function resetVideoReads(workspace: FilmWorkspace): void {
   workspace.writeHumanState(VIDEO_READS_STATE, { count: 0 })
 }

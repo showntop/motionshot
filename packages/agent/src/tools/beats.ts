@@ -1,9 +1,10 @@
-// @motionshot/agent — 拍点分析工具:量一段配乐的 BPM 与拍点,按文件内容缓存。
+// @motionshot/agent — 拍点分析与缓存:量一段配乐的 BPM 与拍点,按文件内容缓存。
+// 外部入口已折入 check_film(aspect="beats"),这里保留缓存读写、时间线换算与分析函数供 check_film 和 Studio 复用。
 import { existsSync } from 'node:fs'
 import { clipLength, type Clip, type FilmDoc } from '@motionshot/protocol'
 import { analyzeBeats, decodeMono, type BeatAnalysis } from '../beats.js'
 import type { FilmWorkspace } from '../film-workspace.js'
-import { done, fail, fileHash, num, schema, str, tryRead, type ToolDefinition } from './shared.js'
+import { done, fail, fileHash, tryRead, type ToolRun } from './shared.js'
 
 const BEATS_FILE = 'beats.json'
 
@@ -48,44 +49,44 @@ export function beatsOnTimeline(
   return at.length > 0 ? { clip: music.id, src: music.src, bpm: hit.bpm, confidence: hit.confidence, note: hit.note, at } : null
 }
 
-export const beatTools: ToolDefinition[] = [
-  {
-    name: 'analyze_music',
-    description:
-      '量一段配乐的 BPM 与拍点并缓存:外部生成的配乐不给拍点,check_cues 就无从对拍。clip 缺省取剪辑单里的配乐(没标 data-shot、时长超过 4 秒的音频里最长的那条)。结果按文件内容缓存,同一段配乐只量一次;置信度不够(铺底音、散板、氛围音乐)时不给拍点,按自由速度处理。量出来的拍点写进 .state/beats.json,check_cues 会自己读,不用把拍点抄进 timeline.js。',
-    parameters: schema({
-      clip: str('配乐片段 id;缺省取剪辑单里的配乐'),
-      bpmHint: num('已知的大致速度(每分钟拍数):给了就只在它附近找,避免半速/倍速错判'),
-    }),
-    async run(args, ctx) {
-      const { workspace } = ctx
-      const read = tryRead(workspace)
-      if (!read) return fail('还没有剪辑单(先 put_film)')
-      const asked = typeof args.clip === 'string' ? args.clip.trim() : ''
-      const clips = read.project.film.tracks.flatMap((track) => track.clips)
-      const music = musicClipOf(clips, asked || undefined)
-      if (!music) return fail(asked ? `剪辑单里没有音频片段 ${asked}` : '剪辑单里没有配乐片段(没标 data-shot、时长超过 4 秒的音频)')
-      const path = workspace.path(music.src)
-      if (!existsSync(path)) return fail(`配乐文件不存在:${music.src}`)
-      const key = fileHash(path)
-      const cache = readBeats(workspace)
-      const hit = cache[key]
-      const hint = typeof args.bpmHint === 'number' && args.bpmHint > 0 ? args.bpmHint : undefined
-      const analysis = hit ?? analyzeBeats(await decodeMono(path), 22_050, hint ? { bpmHint: hint } : {})
-      if (!hit) {
-        workspace.writeJson(BEATS_FILE, { items: { ...cache, [key]: { ...analysis, src: music.src, at: new Date().toISOString() } } })
-      }
-      return done({
-        clip: music.id,
-        src: music.src,
-        cached: Boolean(hit),
-        bpm: analysis.bpm,
-        beats: analysis.beats.length,
-        confidence: analysis.confidence,
-        usable: analysis.usable,
-        firstBeats: analysis.beats.slice(0, 8),
-        note: analysis.note,
-      })
-    },
-  },
-]
+/** 量一段音频文件的拍点并按内容 hash 写进 .state/beats.json(只写缓存,不改片子文件) */
+export async function analyzeMusicFile(
+  workspace: FilmWorkspace,
+  src: string,
+  bpmHint?: number,
+): Promise<{ analysis: BeatAnalysis; cached: boolean }> {
+  const path = workspace.path(src)
+  const key = fileHash(path)
+  const cache = readBeats(workspace)
+  const hit = cache[key]
+  if (hit) return { analysis: hit, cached: true }
+  const analysis = analyzeBeats(await decodeMono(path), 22_050, bpmHint ? { bpmHint } : {})
+  workspace.writeJson(BEATS_FILE, { items: { ...cache, [key]: { ...analysis, src, at: new Date().toISOString() } } })
+  return { analysis, cached: false }
+}
+
+/** check_film(aspect="beats"):量配乐片段的 BPM 与拍点并缓存 */
+export async function runAnalyzeBeats(args: Record<string, unknown>, ctx: { workspace: FilmWorkspace }): Promise<ToolRun> {
+  const { workspace } = ctx
+  const read = tryRead(workspace)
+  if (!read) return fail('还没有剪辑单(先 put_film)')
+  const asked = typeof args.clip === 'string' ? args.clip.trim() : ''
+  const clips = read.project.film.tracks.flatMap((track) => track.clips)
+  const music = musicClipOf(clips, asked || undefined)
+  if (!music) return fail(asked ? `剪辑单里没有音频片段 ${asked}` : '剪辑单里没有配乐片段(没标 data-shot、时长超过 4 秒的音频)')
+  const path = workspace.path(music.src)
+  if (!existsSync(path)) return fail(`配乐文件不存在:${music.src}`)
+  const hint = typeof args.bpmHint === 'number' && args.bpmHint > 0 ? args.bpmHint : undefined
+  const { analysis, cached } = await analyzeMusicFile(workspace, music.src, hint)
+  return done({
+    clip: music.id,
+    src: music.src,
+    cached,
+    bpm: analysis.bpm,
+    beats: analysis.beats.length,
+    confidence: analysis.confidence,
+    usable: analysis.usable,
+    firstBeats: analysis.beats.slice(0, 8),
+    note: analysis.note,
+  })
+}
