@@ -402,7 +402,7 @@ h1, h2, h3, h4, p { margin: 0; }
 .pl-wall figure { position: relative; margin: 0; display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .pl-wall img { width: 100%; height: 104px; object-fit: cover; border-radius: 8px; border: 1px solid var(--line); background: var(--raise); }
 .pl-wall figure > span { display: grid; place-items: center; height: 104px; border-radius: 8px; border: 1px dashed var(--line-2); color: var(--faint); font-family: var(--mono); font-size: 12px; background: var(--panel); }
-.pl-wall figure.empty::before { content: "待出关键帧"; position: absolute; left: 0; right: 0; top: 0; height: 104px; display: grid; place-items: center; border-radius: 8px; border: 1px dashed var(--line-2); color: var(--faint); font-size: 11px; background: var(--panel); }
+.pl-wall figure.empty::before { content: "Pending keyframe"; position: absolute; left: 0; right: 0; top: 0; height: 104px; display: grid; place-items: center; border-radius: 8px; border: 1px dashed var(--line-2); color: var(--faint); font-size: 11px; background: var(--panel); }
 .pl-wall figcaption { display: flex; align-items: baseline; gap: 6px; overflow: hidden; font-size: 11px; color: var(--ink-2); white-space: nowrap; text-overflow: ellipsis; }
 .pl-wall figcaption b { font-family: var(--mono); font-size: 10px; font-weight: 500; color: var(--muted); }
 .pl-wall figcaption i { margin-left: auto; font-style: normal; color: var(--faint); }

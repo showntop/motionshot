@@ -18,7 +18,13 @@ const fetchImpl = (async () => new Response('{}', { status: 200 })) as unknown a
 function chromePath(): string | null {
   const given = process.env.MOTIONSHOT_CHROME?.trim()
   if (given && existsSync(given)) return given
-  for (const candidate of ['/usr/bin/google-chrome', '/usr/bin/google-chrome-stable', '/usr/bin/chromium', '/usr/bin/chromium-browser']) {
+  for (const candidate of [
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    '/usr/bin/google-chrome',
+    '/usr/bin/google-chrome-stable',
+    '/usr/bin/chromium',
+    '/usr/bin/chromium-browser',
+  ]) {
     if (existsSync(candidate)) return candidate
   }
   const cache = join(homedir(), '.cache', 'ms-playwright')
@@ -243,7 +249,7 @@ describe.skipIf(!enabled)('工作台 UI 冒烟', () => {
     await page.fill('#scFloat [data-note-text]', '这句太长，拆开说')
     await page.click('#scFloat [data-sc-act="note-save"]')
     await page.waitForSelector('#scAnnots [data-note-chip="n1"]')
-    expect(await page.textContent('#refRow')).toContain('文案批注')
+    expect(await page.textContent('#refRow')).toContain('Script notes')
     // 轨道上标出这一拍有 1 条批注
     expect(await page.textContent('#scriptView [data-tl-field="visual"][data-tl-beat="02"] .sc-tl-nb')).toContain('1')
     // 批注贴在画面描述下面:默认只占一行小标签,悬停看详细;点高亮批注后浮卡固定并可操作
@@ -299,7 +305,7 @@ describe.skipIf(!enabled)('工作台 UI 冒烟', () => {
     await page.click('#send')
     await page.waitForSelector('#msgs .m-agent:has-text("已按批注调整文案")', { timeout: 20_000 })
     expect(await page.textContent('#msgs')).toContain('【文案批注 · 1 处】')
-    expect(await page.textContent('#scAnnots')).toContain('已发')
+    expect(await page.textContent('#scAnnots')).toContain('Sent')
 
     // 确认文案(自动重配旁白);确认后再改一拍只有那一拍过期
     await page.click('#scTop [data-script-confirm]')
@@ -315,9 +321,9 @@ describe.skipIf(!enabled)('工作台 UI 冒烟', () => {
     await page.waitForSelector('#scriptView .sc-top .sc-pill.warn:has-text("1 beat changed")')
     expect(await page.getAttribute('#scriptView .sc-top .sc-pill.warn', 'title')).toContain('02')
     await selectBeat('02')
-    expect(await page.textContent('#scriptView .sc-stage-beat[data-beat="02"] [data-beat-state]')).toBe('已改')
+    expect(await page.textContent('#scriptView .sc-stage-beat[data-beat="02"] [data-beat-state]')).toBe('Edited')
     await selectBeat('01')
-    expect(await page.textContent('#scriptView .sc-stage-beat[data-beat="01"] [data-beat-state]')).toBe('已确认')
+    expect(await page.textContent('#scriptView .sc-stage-beat[data-beat="01"] [data-beat-state]')).toBe('Approved')
     // 文案已确认后仍可批注:新批注落在这一拍,随下一条消息交给 agent
     await page.hover('#scriptView [data-beat="01"] [data-sfield="visual"]')
     await page.click('#scriptView [data-beat="01"] [data-field-note="visual"]')
@@ -407,9 +413,9 @@ describe.skipIf(!enabled)('工作台 UI 冒烟', () => {
     expect(await page.locator('#timeline').isHidden()).toBe(true)
     expect(await page.locator('#overlay').isHidden()).toBe(true)
     const info01 = await page.textContent('#lookView .lk-info')
-    expect(info01).toContain('画面')
-    expect(info01).toContain('短标题字')
-    expect(info01).toContain('关键帧')
+    expect(info01).toContain('Visual')
+    expect(info01).toContain('Title card')
+    expect(info01).toContain('Keyframe')
     // 第一镜有两张关键帧:舞台一张 + 下面缩略带;只看关键帧收起文字叠加;宫格展示两张点开看大图
     expect(await page.locator('#lookView .lk-main-shot').count()).toBe(1)
     expect(await page.locator('#lookView .lk-strip-thumb').count()).toBe(2)
@@ -525,33 +531,33 @@ describe.skipIf(!enabled)('工作台 UI 冒烟', () => {
     expect(await page.textContent('#wsTitle')).toContain('Styles')
     expect(await page.textContent('#stylePage .stp-list')).toContain('墨夜')
     expect(await page.locator('#stylePage .stp-list .stp-item').count()).toBe(2)
-    // 默认选有真实预览的已定稿条目,不拿无预览的草稿占满主角;草稿排在最前并标出「草稿」
-    expect(await page.textContent('#stylePage .stp-detail')).toContain('第 1 版')
-    expect(await page.textContent('#stylePage .stp-list')).toContain('草稿')
+    // 默认选有真实预览的已定稿条目,不拿无预览的草稿占满主角;草稿排在最前并标出「Draft」
+    expect(await page.textContent('#stylePage .stp-detail')).toContain('v1')
+    expect(await page.textContent('#stylePage .stp-list')).toContain('Draft')
     await page.waitForSelector('#stylePage .stp-info:has-text("Noto Serif SC")')
     await expect.poll(() => page.locator('#stylePage .stp-preview img').evaluate((img) => {
       const el = img as unknown as { complete: boolean; naturalWidth: number }
       return el.complete && el.naturalWidth > 0
     })).toBe(true)
     expect(await page.locator('#stylePage [data-style-finalize]').count()).toBe(0)
-    // 「改一版」把一句开头填进对话输入框,接着用户直接补要求
+    // 「Revise」把一句开头填进对话输入框,接着用户直接补要求
     await page.click('#stylePage [data-style-tweak]')
-    expect(await page.inputValue('#draft')).toContain('在「墨夜」基础上再改一版:')
+    expect(await page.inputValue('#draft')).toContain('Revise “墨夜”:')
     expect(await page.locator('#send').isDisabled()).toBe(false)
 
-    // 「从零做一套」把输入框填成开头;在风格库发一句,回复留在库级对话里
+    // 「Create from scratch」把输入框填成开头;在风格库发一句,回复留在库级对话里
     await page.click('#stylePage .stp-masthead [data-style-start]')
-    expect(await page.inputValue('#draft')).toContain('从零做一套风格')
+    expect(await page.inputValue('#draft')).toContain('Create a style from scratch:')
     expect(await page.locator('#send').isDisabled()).toBe(false)
     await page.fill('#draft', '我想要暖色、慢推、衬线大字')
     await page.click('#send')
     await page.waitForSelector('#msgs .m-agent:has-text("听到你的感觉了")', { timeout: 20_000 })
 
-    // 草稿条目点「定稿」:把「就这套」发给 agent,回复紧接在对话里
+    // 草稿条目点「Finalize」:把定稿指令发给 agent,回复紧接在对话里
     await page.click('#stylePage [data-style-pick="wip"]')
     await page.waitForSelector('#stylePage .stp-info [data-style-finalize]')
     await page.click('#stylePage .stp-info [data-style-finalize]')
-    await page.waitForSelector('#msgs .m-user:has-text("定稿")')
+    await page.waitForSelector('#msgs .m-user:has-text("Finalize")')
     await page.waitForSelector('#msgs .m-agent:has-text("就按这一版定稿")', { timeout: 20_000 })
 
     // 刷新:选择(库级)与对话都从磁盘恢复,还停在风格库页
@@ -597,11 +603,11 @@ describe.skipIf(!enabled)('工作台 UI 冒烟', () => {
     expect(blankLines.lines).toBeLessThanOrEqual(2)
     expect(blankLines.longest).toBeGreaterThan(300)
     await page.click('#stylePage .stp-sugs button:nth-of-type(2)')
-    expect(await page.inputValue('#draft')).toContain('暖色纸感')
+    expect(await page.inputValue('#draft')).toContain('Warm Paper Notes')
     // 填完就能直接点发送,按钮不能停在灰色
     expect(await page.locator('#send').isDisabled()).toBe(false)
     await page.click('#stylePage .stp-blank [data-style-start]')
-    expect(await page.inputValue('#draft')).toBe('从零做一套风格:')
+    expect(await page.inputValue('#draft')).toBe('Create a style from scratch: ')
     expect(await page.locator('#send').isDisabled()).toBe(false)
     // 风格库页是库级的:点「素材」不能偷偷建一个未命名工作区
     await page.click('#navAssets')
@@ -637,11 +643,11 @@ describe.skipIf(!enabled)('工作台 UI 冒烟', () => {
     expect(await page.locator('#stylePage [data-style-tab="builtin"]').count()).toBe(1)
     expect(await page.locator('#stylePage [data-style-tab="lemo"]').count()).toBe(1)
     expect(await page.locator('#stylePage .stp-list .stp-item').count()).toBe(8)
-    expect(await page.textContent('#stylePage .stp-list')).toContain('暗色科技发布')
+    expect(await page.textContent('#stylePage .stp-list')).toContain('Dark Keynote')
     expect(await page.locator('#stylePage .stp-list .stp-item .style-frame').count()).toBe(8)
-    expect(await page.textContent('#stylePage .stp-detail')).toContain('内置风格 · 只读')
-    expect(await page.textContent('#stylePage .stp-detail')).toContain('暗色科技发布')
-    // 「照着做一套」把带参考 id 的开头填进对话输入框
+    expect(await page.textContent('#stylePage .stp-detail')).toContain('Built-in style · read-only')
+    expect(await page.textContent('#stylePage .stp-detail')).toContain('Dark Keynote')
+    // 「Adapt this style」把带参考 id 的开头填进对话输入框
     await page.click('#stylePage [data-style-ref-use="guide:style-keynote"]')
     expect(await page.inputValue('#draft')).toContain('guide:style-keynote')
     expect(await page.locator('#send').isDisabled()).toBe(false)
@@ -650,7 +656,7 @@ describe.skipIf(!enabled)('工作台 UI 冒烟', () => {
     await page.waitForSelector('#stylePage .stp-item[data-style-ref-pick="guide:lemo-style-neon-tubes"]')
     expect(await page.locator('#stylePage .stp-list .stp-item').count()).toBe(1)
     expect(await page.textContent('#stylePage .stp-list')).toContain('霓虹管')
-    expect(await page.textContent('#stylePage .stp-detail')).toContain('Lemo 风格包 · 只读 · 都市夜景')
+    expect(await page.textContent('#stylePage .stp-detail')).toContain('Lemo style pack · read-only · 都市夜景')
     expect(await page.textContent('#stylePage .stp-detail')).toContain('霓虹下的城市切片。')
     await expect.poll(() => page.locator('#stylePage .stp-detail img.sf-photo').evaluate((img) => {
       const el = img as unknown as { complete: boolean; naturalWidth: number }
@@ -661,11 +667,106 @@ describe.skipIf(!enabled)('工作台 UI 冒烟', () => {
     expect(await page.textContent('#stylePage .stp-count')).toContain('1 / 1')
     await page.fill('#styleRefQuery', '不存在的风格')
     expect(await page.locator('#stylePage .stp-list .stp-item').count()).toBe(0)
-    expect(await page.textContent('#stylePage .stp-main')).toContain('没找到')
+    expect(await page.textContent('#stylePage .stp-main')).toContain('No match')
     await page.fill('#styleRefQuery', '')
     await page.click('#stylePage .stp-item[data-style-ref-pick="guide:lemo-style-neon-tubes"]')
     await page.click('#stylePage [data-style-ref-use="guide:lemo-style-neon-tubes"]')
     expect(await page.inputValue('#draft')).toContain('guide:lemo-style-neon-tubes')
+    expect(pageErrors).toEqual([])
+  }, 60_000)
+
+  it('设置页全英文渲染:概览、各分类表单、保存与校验错误均无中文界面残留', async () => {
+    root = mkdtempSync(join(tmpdir(), 'motionshot-ui-'))
+    const envFile = join(root, '.env')
+    writeFileSync(envFile, 'KEEP=1\n')
+    studio = await startStudioServer({
+      rootDir: root,
+      port: 0,
+      envFile,
+      capabilities: createCapabilities({ env: {}, fetchImpl }),
+      llm: new ScriptedLLM([]),
+    })
+    browser = await chromium.launch({ headless: true, executablePath: executablePath! })
+    const page = await browser.newPage({ viewport: { width: 1280, height: 900 } })
+    const pageErrors: string[] = []
+    page.on('pageerror', (error) => pageErrors.push(error.message))
+
+    const library = page.waitForResponse((response) => response.url().includes('/api/library') && response.ok())
+    await page.goto(studio.url, { waitUntil: 'domcontentloaded' })
+    await library
+
+    await page.click('#navSettings')
+    await page.waitForSelector('#settingsPage:not([hidden]) .set-body.is-ready', { timeout: 20_000 })
+    const settingsText = await page.textContent('#settingsPage')
+    expect(settingsText).toContain('Settings')
+    expect(settingsText).toContain('Overview')
+    expect(settingsText).toContain('Model')
+    expect(settingsText).toContain('Narration')
+    expect(settingsText).toContain('Music & SFX')
+    expect(settingsText).toContain('Save & apply')
+    expect(settingsText).toContain('Up to date')
+    expect(settingsText).not.toMatch(/[\u4e00-\u9fff]/)
+
+    // Switch to Model tab and verify English fields + validation error
+    await page.click('#settingsPage [data-set-nav="Model"]')
+    await page.waitForSelector('#settingsPage [data-set-panel="Model"]:not([hidden])')
+    const modelText = await page.textContent('#settingsPage [data-set-panel="Model"]')
+    expect(modelText).toContain('Base URL')
+    expect(modelText).toContain('API key')
+    expect(modelText).toContain('Model name')
+    expect(modelText).toContain('Reasoning effort')
+    expect(modelText).not.toMatch(/[\u4e00-\u9fff]/)
+
+    await page.fill('#set-MOTIONSHOT_LLM_BASE_URL', 'not-a-url')
+    await page.click('#setSave')
+    await page.waitForSelector('#setFootNote.is-error', { timeout: 10_000 })
+    const errorText = await page.textContent('#setFootNote')
+    expect(errorText).toContain('Not saved')
+    expect(errorText).toContain('http(s) URL')
+    expect(errorText).not.toMatch(/[\u4e00-\u9fff]/)
+
+    await page.click('#setDiscard')
+    expect(await page.textContent('#setFootNote')).toContain('Up to date')
+    await page.click('#setBack')
+    await page.waitForSelector('#settingsPage', { state: 'hidden' })
+    expect(pageErrors).toEqual([])
+  }, 60_000)
+
+  it('风格库页全英文渲染:顶栏、内置目录与空态均无中文界面残留', async () => {
+    root = mkdtempSync(join(tmpdir(), 'motionshot-ui-'))
+    studio = await startStudioServer({
+      rootDir: root,
+      port: 0,
+      capabilities: createCapabilities({ env: {}, fetchImpl }),
+      llm: new ScriptedLLM([]),
+    })
+    browser = await chromium.launch({ headless: true, executablePath: executablePath! })
+    const page = await browser.newPage({ viewport: { width: 1280, height: 900 } })
+    const pageErrors: string[] = []
+    page.on('pageerror', (error) => pageErrors.push(error.message))
+
+    const library = page.waitForResponse((response) => response.url().includes('/api/library') && response.ok())
+    await page.goto(studio.url, { waitUntil: 'domcontentloaded' })
+    await library
+
+    await page.click('#navStyles')
+    await page.waitForSelector('#stylePage:not([hidden]) .stp-item.stp-ref', { timeout: 20_000 })
+    const builtinText = await page.textContent('#stylePage')
+    expect(builtinText).toContain('Style Library')
+    expect(builtinText).toContain('Cross-workspace')
+    expect(builtinText).toContain('Create from scratch')
+    expect(builtinText).toContain('Built-in')
+    expect(builtinText).toContain('Adapt this style')
+    expect(builtinText).not.toMatch(/[\u4e00-\u9fff]/)
+
+    await page.click('#stylePage [data-style-tab="mine"]')
+    await page.waitForSelector('#stylePage .stp-blank', { timeout: 10_000 })
+    const blankText = await page.textContent('#stylePage')
+    expect(blankText).toContain('Save the look you love as a reusable style')
+    expect(blankText).toContain('Dark Keynote')
+    expect(blankText).toContain('Warm Paper Notes')
+    expect(blankText).toContain('Cool Data Stream')
+    expect(blankText).not.toMatch(/[\u4e00-\u9fff]/)
     expect(pageErrors).toEqual([])
   }, 60_000)
 })

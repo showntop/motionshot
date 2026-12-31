@@ -1927,11 +1927,11 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
         return json(res, 200, { editable: settings.envFile !== null, envFile: settings.envFile, groups: SETTING_GROUPS, ...settingsView(process.env, settings.fromShell) })
       }
       if (path === '/api/settings' && req.method === 'POST') {
-        if (!settings.envFile) return json(res, 405, { error: '这台工作台没有开放设置写入:启动时用 --env 指定 .env' })
+        if (!settings.envFile) return json(res, 405, { error: 'Settings are read-only on this Studio instance: start with --env to specify a .env file' })
         const body = await readBody(req, maxBody)
         const current = Object.fromEntries(SETTING_KEYS.map((key) => [key, process.env[key]?.trim() ?? '']))
         const values = validateSettings(body.values, current, process.env)
-        if ([...sessions.values()].some((session) => session.busy)) return json(res, 409, { error: '有一轮还在进行,等它结束再改设置' })
+        if ([...sessions.values()].some((session) => session.busy)) return json(res, 409, { error: 'A round is still running — wait for it to finish before changing settings' })
         writeFileSync(settings.envFile, updateEnv(existsSync(settings.envFile) ? readFileSync(settings.envFile, 'utf8') : null, values), { mode: 0o600 })
         for (const [key, value] of Object.entries(values)) {
           if (value) process.env[key] = value
@@ -1952,7 +1952,7 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
         const active = resolveLLMProvider(process.env)?.provider.id ?? ''
         const reasoningEffort = normalizeReasoningEffort(process.env.MOTIONSHOT_LLM_REASONING_EFFORT) ?? ''
         const reasoningEfforts = [...REASONING_EFFORTS]
-        if (providers.length === 0) return json(res, 200, { models: [], current, provider: active, providers: [], reasoningEffort, reasoningEfforts, reason: '还没有配置模型:先在「设置」里填接口地址、密钥与模型名' })
+        if (providers.length === 0) return json(res, 200, { models: [], current, provider: active, providers: [], reasoningEffort, reasoningEfforts, reason: 'No model configured yet — open Settings to add your base URL, API key, and model name' })
         const cached = modelsCache && Date.now() - modelsCache.at < 60_000 ? modelsCache : null
         if (cached) return json(res, 200, { models: cached.models, current, provider: active, providers: cached.providers, reasoningEffort, reasoningEfforts, ...(cached.reason ? { reason: cached.reason } : {}) })
         // 每家自己探 /models;探不到就用配置里写的 MODELS,都没有就留空靠手输(别让一家拖住整张表)
@@ -1976,7 +1976,7 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
         // 现在用的模型也要在列表里,否则菜单里看不到「当前」那一项
         if (current && !models.includes(current)) models.unshift(current)
         const failed = listed.filter((item) => item.reason)
-        const reason = failed.length ? `${failed.map((item) => `${item.label}:${item.reason}`).join(';')}(可以直接输入模型名)` : ''
+        const reason = failed.length ? `${failed.map((item) => `${item.label}: ${item.reason}`).join('; ')} (you can type a model name directly)` : ''
         modelsCache = { at: Date.now(), models, providers: listed, reason }
         return json(res, 200, { models, current, provider: active, providers: listed, reasoningEffort, reasoningEfforts, ...(reason ? { reason } : {}) })
       }
@@ -1984,16 +1984,16 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
         const body = (await readBody(req, maxBody)) as { model?: unknown; provider?: unknown }
         const model = typeof body.model === 'string' ? body.model.trim() : ''
         const named = typeof body.provider === 'string' ? body.provider.trim().toLowerCase() : ''
-        if (!model) return json(res, 400, { error: '模型名不能为空' })
+        if (!model) return json(res, 400, { error: 'Model name cannot be empty' })
         try {
           formatEnvValue('MOTIONSHOT_LLM_MODEL', model)
         } catch (error) {
           return json(res, 400, { error: error instanceof Error ? error.message : String(error) })
         }
-        if (named && !llmProviders(process.env).some((provider) => provider.id === named)) return json(res, 400, { error: `没有这个入口:${named}` })
+        if (named && !llmProviders(process.env).some((provider) => provider.id === named)) return json(res, 400, { error: `Unknown provider: ${named}` })
         // 点名入口就认它;没点名按模型名找,找不到再退默认,和 llmFromEnv 的规则保持一致
         const resolved = resolveLLMProvider(named ? { ...process.env, MOTIONSHOT_LLM_PROVIDER: named } : process.env, model)
-        if (!resolved) return json(res, 400, { error: '这个模型没有可用的入口:先在「设置」里配好密钥,或在 .env 里加一段 MOTIONSHOT_LLM_PROVIDER_<ID>_*' })
+        if (!resolved) return json(res, 400, { error: 'No available provider for this model — add an API key in Settings, or configure MOTIONSHOT_LLM_PROVIDER_<ID>_* in .env' })
         const patch = { MOTIONSHOT_LLM_MODEL: model, MOTIONSHOT_LLM_PROVIDER: resolved.provider.id === 'default' ? '' : resolved.provider.id }
         if (settings.envFile) writeFileSync(settings.envFile, updateEnv(existsSync(settings.envFile) ? readFileSync(settings.envFile, 'utf8') : null, patch), { mode: 0o600 })
         for (const [key, value] of Object.entries(patch)) {
@@ -2011,7 +2011,7 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
         const body = (await readBody(req, maxBody)) as { effort?: unknown }
         const raw = typeof body.effort === 'string' ? body.effort.trim().toLowerCase() : ''
         const effort = normalizeReasoningEffort(raw) ?? ''
-        if (raw && !effort) return json(res, 400, { error: `思考强度只支持 ${REASONING_EFFORTS.join(' / ')}(留空表示跟随网关)` })
+        if (raw && !effort) return json(res, 400, { error: `Reasoning effort must be one of ${REASONING_EFFORTS.join(' / ')} (leave blank to use gateway default)` })
         const patch = { MOTIONSHOT_LLM_REASONING_EFFORT: effort }
         if (settings.envFile) writeFileSync(settings.envFile, updateEnv(existsSync(settings.envFile) ? readFileSync(settings.envFile, 'utf8') : null, patch), { mode: 0o600 })
         if (effort) process.env.MOTIONSHOT_LLM_REASONING_EFFORT = effort
@@ -2048,8 +2048,8 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
         if (!tts.available) return json(res, 400, { error: tts.reason })
         const voice = typeof body.voice === 'string' ? body.voice.trim() : ''
         const asked = typeof body.text === 'string' ? body.text.trim() : ''
-        const text = asked || '这段旁白用来试听音色,听一听它是否适合你的片子。'
-        if (text.length > 120) return json(res, 400, { error: '试听文本最多 120 字' })
+        const text = asked || 'This narration sample lets you preview how this voice sounds for your film.'
+        if (text.length > 120) return json(res, 400, { error: 'Preview text must be 120 characters or fewer' })
         try {
           const out = await tts.synthesize({ text, ...(voice ? { voice } : {}), speed: 1 })
           res.writeHead(200, { 'content-type': out.mime, 'content-length': out.bytes.byteLength, 'cache-control': 'no-store' })

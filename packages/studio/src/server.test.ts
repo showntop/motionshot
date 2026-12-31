@@ -1686,10 +1686,10 @@ describe('工作台:设置里配模型与可选项', () => {
         const res = await fetch(`${server.url}/api/settings`, { method: 'POST', headers: JSON_HEADERS, body: JSON.stringify({ values }) })
         return { status: res.status, body: (await res.json()) as { error?: string } }
       }
-      expect(await send({ MOTIONSHOT_LLM_KEY: 'k' })).toMatchObject({ status: 400, body: { error: '模型的密钥与模型名要一起填' } })
-      expect(await send({ MOTIONSHOT_LLM_BASE_URL: 'nope' })).toMatchObject({ status: 400, body: { error: 'MOTIONSHOT_LLM_BASE_URL 要是完整的 http(s) 地址' } })
-      expect(await send({ NOT_A_KEY: 'x' })).toMatchObject({ status: 400, body: { error: '不认识的设置项:NOT_A_KEY' } })
-      expect((await send({ MOTIONSHOT_LLM_KEY: 'a"b' })).body.error).toContain('不能有引号')
+      expect(await send({ MOTIONSHOT_LLM_KEY: 'k' })).toMatchObject({ status: 400, body: { error: 'Model API key and model name must be set together' } })
+      expect(await send({ MOTIONSHOT_LLM_BASE_URL: 'nope' })).toMatchObject({ status: 400, body: { error: 'MOTIONSHOT_LLM_BASE_URL must be a valid http(s) URL' } })
+      expect(await send({ NOT_A_KEY: 'x' })).toMatchObject({ status: 400, body: { error: 'Unknown setting: NOT_A_KEY' } })
+      expect((await send({ MOTIONSHOT_LLM_KEY: 'a"b' })).body.error).toContain('cannot contain quotes')
       expect(readFileSync(envFile, 'utf8')).toBe('KEEP=1\n')
       expect((await room.get('/api/settings')).editable).toBe(true)
     } finally {
@@ -1717,7 +1717,7 @@ describe('工作台:设置里配模型与可选项', () => {
     try {
       expect(await room.post('/api/workspaces/demo/films/main/agent', { message: '做个短片', stream: false })).toEqual({ ok: true, started: true })
       for (let tries = 0; calls < 2 && tries < 500; tries++) await sleep(10)
-      expect(await room.post('/api/settings', { values: { MOTIONSHOT_LLM_KEY: 'k', MOTIONSHOT_LLM_MODEL: 'm' } })).toEqual({ error: '有一轮还在进行,等它结束再改设置' })
+      expect(await room.post('/api/settings', { values: { MOTIONSHOT_LLM_KEY: 'k', MOTIONSHOT_LLM_MODEL: 'm' } })).toEqual({ error: 'A round is still running — wait for it to finish before changing settings' })
       expect(existsSync(join(root, '.env'))).toBe(false)
       await room.post('/api/workspaces/demo/films/main/stop', {})
       for (let tries = 0; (await state()).busy && tries < 500; tries++) await sleep(10)
@@ -1924,7 +1924,7 @@ describe('模型选择', () => {
     try {
       const data = await room(server).get('/api/models')
       expect(data).toMatchObject({ models: [], current: '' })
-      expect(data.reason).toContain('还没有配置模型')
+      expect(data.reason).toContain('No model configured yet')
     } finally {
       await server.close()
     }
@@ -1949,7 +1949,7 @@ describe('模型选择', () => {
     try {
       const failed = await room(other).get('/api/models')
       expect(failed.models).toEqual(['my-model'])
-      expect(failed.reason).toContain('可以直接输入模型名')
+      expect(failed.reason).toContain('you can type a model name directly')
     } finally {
       await other.close()
     }
@@ -1964,8 +1964,8 @@ describe('模型选择', () => {
     const server = await open({ envFile })
     const api = room(server)
     try {
-      expect((await api.post('/api/model', { model: '  ' })).error).toContain('不能为空')
-      expect((await api.post('/api/model', { model: 'a"b' })).error).toContain('不能有引号')
+      expect((await api.post('/api/model', { model: '  ' })).error).toContain('cannot be empty')
+      expect((await api.post('/api/model', { model: 'a"b' })).error).toContain('cannot contain quotes')
 
       const switched = await api.post('/api/model', { model: 'new-model' })
       expect(switched).toMatchObject({ ok: true, model: 'new-model', persisted: true })
@@ -1975,7 +1975,7 @@ describe('模型选择', () => {
       expect(text).toContain('# 我自己的注释')
 
       delete process.env.MOTIONSHOT_LLM_KEY
-      expect((await api.post('/api/model', { model: 'x' })).error).toContain('密钥')
+      expect((await api.post('/api/model', { model: 'x' })).error).toContain('API key')
     } finally {
       await server.close()
     }
@@ -2001,7 +2001,7 @@ describe('模型选择', () => {
       expect(text).toContain('MOTIONSHOT_LLM_REASONING_EFFORT=max')
       expect(text).toContain('# 我自己的注释')
 
-      expect((await api.post('/api/reasoning', { effort: 'none' })).error).toContain('思考强度只支持')
+      expect((await api.post('/api/reasoning', { effort: 'none' })).error).toContain('Reasoning effort must be one of')
       expect(process.env.MOTIONSHOT_LLM_REASONING_EFFORT).toBe('max')
       expect(readFileSync(envFile, 'utf8')).toContain('MOTIONSHOT_LLM_REASONING_EFFORT=max')
 
