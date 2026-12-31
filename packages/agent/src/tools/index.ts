@@ -2,12 +2,11 @@
 // 失败返回 ok:false 加可读 error(校验失败给 issues),由模型自己修,不抛异常。
 // agent 只能"申请"门禁,不能"批准":批准只能来自用户(agent.ts 在用户答复后才写检查点)。
 import { assetTools } from './assets.js'
-import { beatTools } from './beats.js'
 import { checkTools } from './checks.js'
 import { creditTools } from './credits.js'
 import { engineTools } from './engine.js'
 import { shotTools } from './shots.js'
-import { styleScopeTools, styleTools } from './styles.js'
+import { styleScopeTools } from './styles.js'
 import { filmTools } from './film.js'
 import { fontTools } from './fonts.js'
 import { libTools } from './libs.js'
@@ -20,8 +19,6 @@ import { referenceTools } from './references.js'
 import { researchTools } from './research.js'
 import { scriptTools } from './script.js'
 import { createFilmTool, updateFilmTool, workspaceScopeTools, workspaceTools } from './workspace.js'
-import { subtitleTools } from './subtitles.js'
-import { videoTools } from './video.js'
 import { voiceTools } from './voice.js'
 import { fail, invalidArgs, validateArgs, type ToolContext, type ToolDefinition, type ToolRun } from './shared.js'
 
@@ -29,7 +26,7 @@ export * from './shared.js'
 export * from './beats.js'
 export { workspaceScopeTools, styleScopeTools }
 
-const TOOLS: ToolDefinition[] = [...workspaceTools, ...referenceTools, ...videoTools, ...researchTools, ...memoryTools, ...recallTools, ...materialTools, ...assetTools, ...filmTools, ...mixTools, ...checkTools, ...scriptTools, ...beatTools, ...engineTools, ...shotTools, ...creditTools, ...subtitleTools, ...libTools, ...fontTools, ...partTools, ...voiceTools, createFilmTool, updateFilmTool]
+const TOOLS: ToolDefinition[] = [...workspaceTools, ...referenceTools, ...researchTools, ...memoryTools, ...recallTools, ...materialTools, ...assetTools, ...filmTools, ...mixTools, ...checkTools, ...scriptTools, ...engineTools, ...shotTools, ...creditTools, ...libTools, ...fontTools, ...partTools, ...voiceTools, createFilmTool, updateFilmTool]
 
 // 这里没有"撤销"工具:撤销只属于用户(工作台与命令行),agent 的循环里没有回头路,也就不会拿它绕过门禁。
 
@@ -45,7 +42,7 @@ export const toolNames = TOOLS.map((tool) => tool.name)
  * 剪辑单、旁白、配乐、素材、门禁、渲染成片与体检都不给:那些是全片共用的,几个写手同时动会互相踩,
  * 由主对话在写手收工之后统一做。
  */
-const SHOT_WORKER_TOOL_NAMES = ['write_file', 'edit_file', 'read_file', 'list_files', 'render_stills', 'recall', 'list_references', 'read_reference', 'list_materials', 'get_workspace'] as const
+const SHOT_WORKER_TOOL_NAMES = ['write_file', 'edit_file', 'read_file', 'list_files', 'render_stills', 'recall', 'read_reference', 'list_materials', 'get_workspace'] as const
 
 export const shotWorkerTools = (): ToolDefinition[] => {
   const wanted = new Set<string>(SHOT_WORKER_TOOL_NAMES)

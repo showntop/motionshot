@@ -2,7 +2,7 @@
 //
 // 条目是自包含目录 <id>/:style.json(结构化字段与版本)、guide.md(怎么来的、什么时候别用)、
 // example.html(能单独渲的最小风格板)、preview.png(真实渲染的风格板)、可选 engine/ assets/ refs/ 与 credits.json。
-// 这些文件只能由这里的专用工具写:write_style_file 写条目里的代码,save_style 定稿并记版本。
+// 这些文件只能由这里的专用工具写:风格层 write_file 写条目里的代码,save_style 定稿并记版本。
 import { copyFileSync, cpSync, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, extname, join, relative, resolve, sep } from 'node:path'
 import { createFilm, serializeFilm, STATE_DIR } from '@motionshot/protocol'
@@ -14,7 +14,7 @@ import { done, fail, schema, str, text, type ToolDefinition } from './shared.js'
 
 const STYLE_ID = /^[a-z0-9][a-z0-9-]{0,63}$/
 const STYLE_EXT = /\.(?:html?|css|m?js|json|svg|md|txt)$/i
-/** 由 save_style 管理的文件:write_style_file 不能直接改 */
+/** 由 save_style 管理的文件:风格层 write_file 不能直接改 */
 const MANAGED = new Set(['style.json', 'guide.md', 'credits.json', 'preview.png', 'loop.mp4'])
 /** 保留目录:历史快照、用户参考图、隐藏状态不进版本快照 */
 const RESERVED_TOP = new Set(['history', 'refs'])
@@ -194,40 +194,39 @@ async function renderStyleBoard(
 
 const styleTools: ToolDefinition[] = [
   {
-    name: 'list_styles',
-    readOnly: true,
-    description: '列出风格库里的条目:id、名字、一句话、版本、关键词、是不是草稿/已归档。做新风格前先看一眼已有哪些;也可以拿已有条目当起点。',
-    parameters: schema({ includeArchived: { type: 'boolean', description: '也列出已归档的;缺省不列' } }),
-    async run(args, ctx) {
-      const entries = styleLibEntries(ctx.workspace.home)
-      const shown = args.includeArchived === true ? entries : entries.filter((entry) => !entry.archived)
-      return done({
-        dir: ctx.workspace.home,
-        styles: shown.map((entry) => ({
-          id: entry.id,
-          title: entry.title,
-          summary: entry.summary,
-          version: entry.version,
-          draft: entry.draft,
-          archived: entry.archived,
-          ...(entry.keywords.length ? { keywords: entry.keywords } : {}),
-          ...(entry.palette.length ? { palette: entry.palette } : {}),
-          ...(entry.preview ? { preview: `${entry.id}/preview.png` } : {}),
-        })),
-        ...(shown.length === 0 ? { note: '风格库还是空的:从一个想法开始,写 example.html 后 render_style_preview 看效果,save_style 定稿。' } : {}),
-      })
-    },
-  },
-  {
     name: 'read_style',
     readOnly: true,
-    description: '读一个风格条目:style.json(结构化字段与版本记录)、guide.md(怎么来的、什么时候别用)与条目里的文件清单。要照已有风格改或当起点时先读它。',
-    parameters: schema({ id: str('风格 id,来自 list_styles') }, ['id']),
+    description:
+      '查看风格库条目(只读):不传 id 列出风格库全部条目(id、名字、一句话、版本、关键词、草稿/归档状态);传 id 读该条目的 style.json、guide.md 与文件清单。',
+    parameters: schema({
+      id: str('风格 id;不传则列出风格库清单'),
+      includeArchived: { type: 'boolean', description: '列清单时也列出已归档的;缺省不列(仅不传 id 时生效)' },
+    }),
     async run(args, ctx) {
-      const found = entryDirOf(ctx.workspace.home, args.id)
+      const rawId = typeof args.id === 'string' ? args.id.trim() : ''
+      if (!rawId) {
+        const entries = styleLibEntries(ctx.workspace.home)
+        const shown = args.includeArchived === true ? entries : entries.filter((entry) => !entry.archived)
+        return done({
+          dir: ctx.workspace.home,
+          styles: shown.map((entry) => ({
+            id: entry.id,
+            title: entry.title,
+            summary: entry.summary,
+            version: entry.version,
+            draft: entry.draft,
+            archived: entry.archived,
+            ...(entry.keywords.length ? { keywords: entry.keywords } : {}),
+            ...(entry.palette.length ? { palette: entry.palette } : {}),
+            ...(entry.preview ? { preview: `${entry.id}/preview.png` } : {}),
+          })),
+          ...(shown.length === 0 ? { note: '风格库还是空的:从一个想法开始,写 example.html 后 render_stills 看效果,save_style 定稿。' } : {}),
+        })
+      }
+      const found = entryDirOf(ctx.workspace.home, rawId)
       if ('error' in found) return fail(found.error)
       const { id, dir } = found
-      if (!existsSync(dir)) return fail(`风格库里没有 ${id}(先用 list_styles 看有哪些)`)
+      if (!existsSync(dir)) return fail(`风格库里没有 ${id}(不传 id 调 read_style 看有哪些)`)
       const style = readJson(join(dir, 'style.json'))
       const guidePath = join(dir, 'guide.md')
       const guide = existsSync(guidePath) ? readFileSync(guidePath, 'utf8') : null
@@ -247,7 +246,7 @@ const styleTools: ToolDefinition[] = [
     },
   },
   {
-    name: 'write_style_file',
+    name: 'write_file',
     description:
       '在某个风格条目里写一个文本文件(整体重写):通常是 <id>/example.html — 一张真实画出来的风格板(色板、字体样张、运动与字幕样式)。路径相对风格库根,如 ink-night/example.html 或 ink-night/engine/kit.js。只能写条目里的 html/css/js/json/svg/md/txt;style.json / guide.md / credits.json / preview.png 由 save_style 管理,history/ 与 refs/ 是保留目录。example.html 必须暴露 window.film = { duration, ready, frame(t) },画面是 t 的确定函数(不读时钟、不用定时器、随机数按 t 播种),只用条目内相对路径,不访问外网。',
     parameters: schema({ file: str('相对风格库根的路径,如 ink-night/example.html'), content: str('全文内容') }, ['file', 'content']),
@@ -273,14 +272,14 @@ const styleTools: ToolDefinition[] = [
       return done({
         file: `${found.id}/${relInside}`,
         bytes: content.length,
-        note: relInside === 'example.html' ? '写好了:用 render_style_preview(id=…) 真实渲出来看,不满意就改。' : undefined,
+        note: relInside === 'example.html' ? '写好了:用 render_stills(id=…) 真实渲出来看,不满意就改。' : undefined,
       })
     },
   },
   {
-    name: 'render_style_preview',
+    name: 'render_stills',
     description:
-      '真实渲染风格条目的风格板成一张图,并写回条目 preview.png:用 render_style_preview(id="ink-night") 看当前效果,改一版再看一版;第一帧会存成条目的预览图。渲染失败会报出确切原因,看页面是不是 window.film 写错或引用了不存在的文件。',
+      '真实渲染风格条目的风格板成一张图,并写回条目 preview.png:用 render_stills(id="ink-night") 看当前效果,改一版再看一版;第一帧会存成条目的预览图。渲染失败会报出确切原因,看页面是不是 window.film 写错或引用了不存在的文件。',
     parameters: schema(
       {
         id: str('风格 id'),
@@ -293,7 +292,7 @@ const styleTools: ToolDefinition[] = [
       const found = entryDirOf(ctx.workspace.home, args.id)
       if ('error' in found) return fail(found.error)
       const { id, dir } = found
-      if (!existsSync(dir)) return fail(`风格库里没有 ${id}:先用 write_style_file 写 <id>/example.html`)
+      if (!existsSync(dir)) return fail(`风格库里没有 ${id}:先用 write_file 写 <id>/example.html`)
       const src = typeof args.src === 'string' && args.src.trim() ? args.src.trim() : 'example.html'
       if (!existsSync(resolve(dir, src))) return fail(`条目里没有这个页面:${id}/${src}`)
       const ts = Array.isArray(args.ts) ? (args.ts as unknown[]).map(Number).filter((value) => Number.isFinite(value) && value >= 0) : [1]
@@ -312,7 +311,7 @@ const styleTools: ToolDefinition[] = [
   {
     name: 'save_style',
     description:
-      '定稿一套风格:把风格条目写进风格库并登记。title 与 summary 必填;palette 给底色到强调色的 #rrggbb;type 给标题/正文字体;motion 写镜头运动与节奏;guide 写给人也给 agent 的说明(怎么来的、什么时候别用)。第一次保存建条目(version 1);之后再保存是发新版本:自动把旧版本硬链接快照到 history/<旧版本>/,版本号 +1,revisions 只追加。缺 example.html 会自动生成一张默认风格板;preview.png 不在或比 example.html 旧时会真实渲染一张。落盘后 list_references 立刻检索得到(guide:style-<id> 与 example:style-<id>)。',
+      '定稿一套风格:把风格条目写进风格库并登记。title 与 summary 必填;palette 给底色到强调色的 #rrggbb;type 给标题/正文字体;motion 写镜头运动与节奏;guide 写给人也给 agent 的说明(怎么来的、什么时候别用)。第一次保存建条目(version 1);之后再保存是发新版本:自动把旧版本硬链接快照到 history/<旧版本>/,版本号 +1,revisions 只追加。缺 example.html 会自动生成一张默认风格板;preview.png 不在或比 example.html 旧时会真实渲染一张。落盘后 read_reference(query=…) 立刻检索得到(guide:style-<id> 与 example:style-<id>)。',
     parameters: schema(
       {
         id: str('风格 id(小写字母、数字与连字符);新建缺省按 title 起'),
@@ -451,7 +450,7 @@ const styleTools: ToolDefinition[] = [
         preview: `${id}/preview.png`,
         guide: `${id}/guide.md`,
         rendered,
-        note: `已定稿并登记:list_references(query="${keywords[0] ?? title}") 能检索到 guide:style-${id} 与 example:style-${id}。下一版继续用 save_style(id="${id}") 发新版本。`,
+        note: `已定稿并登记:read_reference(query="${keywords[0] ?? title}") 能检索到 guide:style-${id} 与 example:style-${id}。下一版继续用 save_style(id="${id}") 发新版本。`,
       })
     },
   },

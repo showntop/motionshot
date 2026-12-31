@@ -1,43 +1,46 @@
-// @motionshot/agent — 参考工具:检索与读取知识(文档)与范例(可读工程)。
+// @motionshot/agent — 参考工具:检索清单与读取知识(文档)与范例(可读工程)。
 // 参考没有强制力:不读也能出片。这里只管"能不能看到、能不能读到",不管"必须读"。
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { readReference } from '@motionshot/guides'
-import { MAX_REFERENCE_CHARS, buildReferences, done, fail, num, schema, str, text, type ToolDefinition } from './shared.js'
+import { MAX_REFERENCE_CHARS, buildReferences, done, fail, num, schema, str, type ToolDefinition } from './shared.js'
 
 export const referenceTools: ToolDefinition[] = [
-  {
-    name: 'list_references',
-    readOnly: true,
-    description:
-      '检索可用的参考:方法指南、风格、范例讲解、范例源码。query 匹配 id、标题、描述与标签(用途、分类、别名);不带 query 只列常驻的。找风格时带上题材或用途的关键词,例如 list_references(query="讲解") 或 query="Developer tools"。',
-    parameters: schema({ query: str('关键词,可空') }),
-    async run(args, ctx) {
-      const refs = buildReferences(ctx, typeof args.query === 'string' ? args.query : '')
-      return done({
-        references: refs.map(({ id, kind, title, description, source, tags, requires }) => ({
-          id,
-          kind,
-          title,
-          description,
-          source,
-          ...(tags?.length ? { tags } : {}),
-          ...(requires ? { requires } : {}),
-        })),
-      })
-    },
-  },
   {
     name: 'read_reference',
     readOnly: true,
     description:
-      '读一份参考。文档类(方法、风格、范例讲解)给全文;范例源码类不给 file 就列出文本文件,给了 file 就读那一个。范例只用来学思路与技术:不抄它的故事、镜头、道具与时间。外部范例的页面约定可能与本项目不同,工具会在 note 里说明。',
-    parameters: schema({ ref: str('参考 id,来自 list_references'), file: str('范例里的相对路径,可空'), maxChars: num('最多读多少字符') }, ['ref']),
+      '检索或读取参考(方法指南、风格、范例讲解、范例源码):' +
+      '不传 ref 时列出参考清单(传 query 按 id/标题/描述/标签匹配,都不传只列常驻清单);' +
+      '传 ref 时读该参考全文(范例源码不给 file 列文件,给了 file 读那一个)。范例只学思路与技术,不抄故事、镜头、道具与时间。',
+    parameters: schema({
+      ref: str('参考 id;给了就读全文,不给则按 query 检索清单'),
+      query: str('检索关键词(不给 ref 时用),如 "讲解" / "Developer tools";都不给只列常驻'),
+      file: str('范例里的相对路径(需与 ref 一起用)'),
+      maxChars: num('最多读多少字符(需与 ref 一起用)'),
+    }),
     async run(args, ctx) {
-      const id = text(args, 'ref')
+      const id = typeof args.ref === 'string' ? args.ref.trim() : ''
+      if (!id) {
+        if (typeof args.file === 'string' && args.file.trim()) {
+          return fail('传 file 读范例文件时需要同时给 ref(参考 id)', undefined, { code: 'invalid_args' })
+        }
+        const refs = buildReferences(ctx, typeof args.query === 'string' ? args.query : '')
+        return done({
+          references: refs.map(({ id: refId, kind, title, description, source, tags, requires }) => ({
+            id: refId,
+            kind,
+            title,
+            description,
+            source,
+            ...(tags?.length ? { tags } : {}),
+            ...(requires ? { requires } : {}),
+          })),
+        })
+      }
       const refs = buildReferences(ctx, id)
       const target = refs.find((item) => item.id === id)
-      if (!target) return fail(`没有这份参考:${id}(用 list_references 查看)`)
+      if (!target) return fail(`没有这份参考:${id}(不传 ref 调 read_reference 查看)`)
       // 范例不设门禁:先写策划再读范例是建议,不是硬规则——顺序强制对已经想清楚的模型是净损失。
       // 只在还没写策划时提一句,读不读由它自己判断。
       const early = target.requires === 'treatment' && !existsSync(join(ctx.workspace.home, 'treatment.md'))

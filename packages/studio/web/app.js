@@ -1557,7 +1557,7 @@ function fillFromPlanRow(id, index) {
   toast('已填好:按回车,agent 会把它展开成这部片子的主题与叙事')
 }
 
-/** 规划编辑:整份替换。改过的行记成"用户手改过",agent 的 update_plan 不再覆盖 */
+/** 规划编辑:整份替换。改过的行记成"用户手改过",agent 的 update_workspace(plan=…) 不再覆盖 */
 function planDialog() {
   const workspace = S.scope === 'workspace' ? S.wstate : S.state?.workspace
   if (!workspace) return toast('Pick a workspace first')
@@ -3911,7 +3911,7 @@ function makeHint(plan) {
 /** 这些是实现细节(读文件、查指南、分段、自查、批准工具),不进入对话和制作日志 */
 const INTERNAL_TOOLS = new Set([
   'get_workspace', 'read_file', 'list_files', 'recall', 'list_references', 'read_reference', 'use_lib', 'use_font',
-  'check_plan', 'check_cues', 'check_subtitles', 'log_decision',
+  'check_film', 'check_plan', 'check_script', 'check_cues', 'check_subtitles', 'check_facts', 'analyze_music', 'log_decision',
   'plan_parts', 'mark_part', 'request_approval', 'ask_user', 'propose_options',
 ])
 const visibleTools = (tools) => (tools ?? []).filter((tool) => !INTERNAL_TOOLS.has(tool.name))
@@ -4375,7 +4375,7 @@ function initScreen() {
   $('viewOverview').onclick = () => setView('overview')
   $('viewReview').onclick = () => setView('look')
   $('toolStills').onclick = openStills
-  $('toolPoster').onclick = () => (S.state?.posterUrl ? lightbox(S.state.posterUrl) : toast('还没有海报:让 agent 出一张(make_poster)'))
+  $('toolPoster').onclick = () => (S.state?.posterUrl ? lightbox(S.state.posterUrl) : toast('还没有海报:让 agent 出一张(deliver_assets)'))
   initCrop()
   // 拖动进度
   const scrub = $('scrub')
@@ -5053,7 +5053,7 @@ function renderTimeline() {
   ruler.innerHTML = marks.join('')
   canvas.append(ruler)
 
-  // 拍点刻度:配乐量出稳定节拍时才画(analyze_music 的结果,已换算到成片时间轴);太密就抽稀,免得糊成一片
+  // 拍点刻度:配乐量出稳定节拍时才画(check_film(aspect="beats") 的结果,已换算到成片时间轴);太密就抽稀,免得糊成一片
   const beats = S.state?.beats
   if (beats?.at?.length) {
     const pxPerSecond = (visible * zoom) / Math.max(total, 1e-6)
@@ -6586,17 +6586,40 @@ function toolLabel(name, args) {
     case 'list_references':
       return `searched references${a.query ? `: ${esc(a.query)}` : ''}`
     case 'read_reference':
-      return `read reference ${code(a.ref)}`
+      return a.ref ? `read reference ${code(a.ref)}` : `searched references${a.query ? `: ${esc(a.query)}` : ''}`
     case 'render_stills':
-      return `rendered stills ${code(a.src)} · ${(a.ts ?? []).map((t) => String(t)).join(', ')}s`
+      if (a.src) return `rendered stills ${code(a.src)} · ${(a.ts ?? []).map((t) => String(t)).join(', ')}s`
+      if (a.id) return `rendered style preview ${code(a.id)}`
+      return 'rendered stills'
+    case 'render_style_preview':
+      return a.id ? `rendered style preview ${code(a.id)}` : 'rendered style preview'
+    case 'write_style_file':
+      return a.file ? `wrote ${code(a.file)}` : 'wrote style file'
+    case 'list_styles':
+      return 'listed styles'
+    case 'read_style':
+      return a.id ? `read style ${code(a.id)}` : 'listed styles'
+    case 'save_style':
+      return a.id ? `saved style ${code(a.id)}` : 'saved style'
     case 'render_film':
       return Array.isArray(a.range) ? `rendered a sample ${a.range.join('–')}s` : 'rendered the film'
     case 'review_film':
       return 'inspected the film'
     case 'make_poster':
       return 'made the poster'
+    case 'deliver_assets':
+      if (a.kind === 'poster') return 'made the poster'
+      if (a.kind === 'subtitles') return 'exported subtitles'
+      if (a.kind === 'credits') return 'wrote credits'
+      return 'delivered poster, subtitles & credits'
+    case 'write_credits':
+      return 'wrote credits'
     case 'generate_voice':
       return a.text ? `synthesized narration “${esc(a.text.slice(0, 16))}${a.text.length > 16 ? '…' : ''}”` : 'synthesized narration'
+    case 'make_audio':
+      if (a.kind === 'sfx') return `sound effect${a.variant ? ` (${esc(a.variant)})` : ''}`
+      if (a.kind === 'fetch') return 'used a ready-made sound'
+      return `scored music${a.mood ? ` (${esc(a.mood)})` : ''}${a.seconds ? ` · ${a.seconds}s` : ''}`
     case 'make_music':
       return `scored music (${esc(a.mood)})${a.seconds ? ` · ${a.seconds}s` : ''}`
     case 'make_sfx':
@@ -6614,7 +6637,7 @@ function toolLabel(name, args) {
     case 'update_film':
       return a.title ? `titled it ${code(a.title)}` : 'noted what this film needs'
     case 'update_workspace':
-      return 'updated the workspace settings'
+      return a.plan && !a.title && !a.background && !a.intent && !a.audience && !a.platform && !a.style && !a.goals ? 'updated the series plan' : 'updated the workspace settings'
     case 'update_plan':
       return 'updated the series plan'
     case 'mix_audio':
@@ -6623,6 +6646,10 @@ function toolLabel(name, args) {
       return 'exported subtitles'
     case 'list_voices':
       return a.provider ? `checked voices from ${esc(a.provider)}` : 'checked available voices'
+    case 'list_materials':
+      return Array.isArray(a.ts) ? `inspected video${a.file ? ` ${code(a.file)}` : ''}` : 'checked user materials'
+    case 'read_video':
+      return `inspected video${a.file ? ` ${code(a.file)}` : ''}`
     case 'find_audio':
       return a.query ? `looked for audio: ${esc(a.query)}` : 'looked for ready-made music and sfx'
     case 'use_audio':
@@ -6774,12 +6801,24 @@ const TOOL_VERBS = {
   list_references: 'searching references',
   read_reference: 'reading references',
   render_stills: 'rendering stills',
+  render_style_preview: 'rendering style preview',
+  write_style_file: 'writing a style file',
+  list_styles: 'listing styles',
+  read_style: 'reading styles',
+  save_style: 'saving the style',
   render_film: 'rendering the film',
   review_film: 'inspecting the film',
+  check_film: 'checking the film',
   make_poster: 'making the poster',
+  deliver_assets: 'preparing deliverables',
+  write_credits: 'writing credits',
   generate_voice: 'synthesizing narration',
+  make_audio: 'producing audio',
   make_music: 'scoring music',
   make_sfx: 'making sound effects',
+  use_audio: 'fetching audio',
+  list_materials: 'checking materials',
+  read_video: 'inspecting video frames',
   get_media: 'fetching media',
   ask_user: 'preparing a question for you',
   request_approval: 'preparing changes for you to confirm',
@@ -7987,7 +8026,7 @@ function handleEvent(event) {
     // 工具事件带着按实物算的进度:这一步做完没做完,不用等轮次结束
     if (event.progress) S.progress = event.progress
     // 风格库:刚写了条目或渲了新预览,立刻刷条目列表与中间预览,不用等这一轮结束
-    if (event.ok && S.scope === 'styles' && (event.name === 'render_style_preview' || event.name === 'save_style' || event.name === 'write_style_file')) void refreshStyleEntries()
+    if (event.ok && S.scope === 'styles' && (event.name === 'render_stills' || event.name === 'save_style' || event.name === 'write_file' || event.name === 'render_style_preview' || event.name === 'write_style_file')) void refreshStyleEntries()
   } else if (event.type === 'pause') {
     S.livePause = event.pause
     // 新的一问:上一张卡上勾的东西不算数

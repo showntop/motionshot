@@ -171,7 +171,7 @@ export const mixTools: ToolDefinition[] = [
       // 有旁白却没有可压的配乐:不是"没事可做",是这一轮忘了配乐,得让 agent 看见
       const notes: string[] = []
       if (ducked.length === 0 && skipped.length === 0) {
-        notes.push('有旁白但没有可让路的配乐(没有时长超过 4 秒的音频片段):要配乐就先 make_music 再排进剪辑单,然后重跑一次 mix_audio')
+        notes.push('有旁白但没有可让路的配乐(没有时长超过 4 秒的音频片段):要配乐就先 make_audio(kind="music") 再排进剪辑单,然后重跑一次 mix_audio')
       }
       if (voiceLevel === null && ducked.length > 0) {
         notes.push('量不出旁白电平,让路深度按 0.4 倍兜底:压得不够或压过头都请听一遍,或给配乐片段加静态 volume 手调')

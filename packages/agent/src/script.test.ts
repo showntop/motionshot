@@ -221,7 +221,7 @@ describe('画面驱动:storyboard.md 与文案准入', () => {
     expect(added.result).toMatchObject({ file: 'storyboard.md', mode: 'visual', added: ['01'] })
     expect(existsSync(join(dir, 'storyboard.md'))).toBe(true)
     expect((await run('patch_script', { add: [{ title: '空拍', seconds: 2 }] })).result.error).toContain('visual')
-    const checked = await run('check_script', { target: 4 })
+    const checked = await run('check_film', { aspect: 'script', options: { target: 4 } })
     expect(checked.result).toMatchObject({ file: 'storyboard.md', mode: 'visual', beats: 1, total: 4, badBeats: [], passes: true })
     // write_shots 不给 shots:从 storyboard.md 取拍,走到「没有可用模型」这一步说明拍已经组好
     const shots = await run('write_shots', {})

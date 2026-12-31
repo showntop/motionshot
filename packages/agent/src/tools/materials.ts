@@ -1,16 +1,45 @@
-// @motionshot/agent — 用户附件的两个工具:看清单、定用途。
+// @motionshot/agent — 用户附件的两个工具:看清单/取视频帧、定用途。
 // 用途由模型在真正决定的那一刻写;没写就是 undecided,检查、批准摘要与交付说明都会把它报出来。
-import { materialsReport, readMaterials, usageLabel, writeMaterials, type DecidedBy, type MaterialUsage } from '../materials.js'
-import { done, fail, schema, str, text, type ToolDefinition } from './shared.js'
+import { READ_VIDEO_LIMIT, grabVideoFrames, materialsReport, readMaterials, recordVideoRead, usageLabel, videoAttachment, videoReadsUsed, writeMaterials, type DecidedBy, type MaterialUsage } from '../materials.js'
+import { done, fail, numbers, schema, str, text, type ToolDefinition } from './shared.js'
 
 export const materialTools: ToolDefinition[] = [
   {
     name: 'list_materials',
     readOnly: true,
     description:
-      '看这部片子收到的用户附件:每个附件的路径、原始文件名、尺寸或时长、用途(未定 / 素材 / 参考)、谁定的、原因,以及它有没有进片(被剪辑单片段或镜头页引用)。开工、决定怎么用附件、交付前都看它;附件的尺寸从这里取,不要猜。',
-    parameters: schema({}),
-    async run(_args, ctx) {
+      '看用户附件清单或按时刻取视频附件帧(只读):' +
+      '不传参列全部附件的路径、原始文件名、尺寸或时长、用途(未定/素材/参考)及入片情况;' +
+      `传 ts(1 到 4 个时刻秒,可选 file,不给取最近附的视频)按时刻取视频帧贴回来(一轮最多 ${READ_VIDEO_LIMIT} 次;图片附件已在用户消息缩图里,不用这个取)。`,
+    parameters: schema({
+      file: str('视频附件路径,如 assets/spot.mp4;传 ts 时可空(缺省取最近一条视频)'),
+      ts: { type: 'array', items: { type: 'number' }, description: '取视频帧的时刻(秒),1 到 4 个;不传则列附件清单' },
+    }),
+    async run(args, ctx) {
+      if (args.ts !== undefined && args.ts !== null) {
+        const ts = numbers(args, 'ts')
+        if (ts.length < 1 || ts.length > 4) return fail('ts 给 1 到 4 个时刻(秒)')
+        if (ts.some((t) => !Number.isFinite(t) || t < 0)) return fail('时刻要是不小于 0 的秒数')
+        const file = typeof args.file === 'string' && args.file.trim() ? args.file.trim() : undefined
+        const item = videoAttachment(ctx.workspace, file)
+        if (!item) {
+          return fail(file ? `清单里没有视频附件 ${file}:不传参数调 list_materials 看有哪些附件。` : '这部片子没有视频附件。图片附件已经在用户消息里,直接看那张图。')
+        }
+        if (videoReadsUsed(ctx.workspace) >= READ_VIDEO_LIMIT) {
+          return fail(`这一轮视频取帧已经用了 ${READ_VIDEO_LIMIT} 次,不再取帧。用已经看过的画面往下做。`)
+        }
+        try {
+          const frames = await grabVideoFrames(ctx.workspace, item, ts, ctx.signal)
+          // 取帧成功才计次:坏文件不该白扣一次
+          const used = recordVideoRead(ctx.workspace)
+          return done({ file: item.file, at: ts, used, limit: READ_VIDEO_LIMIT }, frames)
+        } catch (error) {
+          return fail(error)
+        }
+      }
+      if (typeof args.file === 'string' && args.file.trim()) {
+        return fail('只传了 file 没传 ts:看视频帧需要 ts(1 到 4 个时刻秒),列附件清单请不传参数', undefined, { code: 'invalid_args' })
+      }
       const report = materialsReport(ctx.workspace)
       if (report.items.length === 0) return done({ items: [], total: 0, note: '这部片子还没有用户附件。' })
       const open = report.errors.length + report.warnings.length

@@ -25,12 +25,12 @@
 - 字段:画面(必填,这一拍拍什么)、屏显/短标题字(屏上的字,可空)、声音(音乐段落、音效、歌词或拍点提示)、关键帧(第几秒出静帧)、转场、拍点。
 - 编号一经确认不再变动;插拍用 `03a`。
 - 用 `patch_script` 写和改,不要用 `write_file` 整体重写。
-- `check_script` 核对缺字段、缺秒数与合计时长;没有口播量可算,不报点数。
+- `check_film(aspect="script")` 核对缺字段、缺秒数与合计时长;没有口播量可算,不报点数。
 
 ## 音乐驱动
 
-- 先定配乐段落与拍点(`make_music` 给 bpm 或先用 `analyze_music` 量出来),把拍点写进 `storyboard.md` 的「拍点」与 `timeline.js`。
-- 切点落在拍点上,用 `check_cues` 核对切点与拍点差多少毫秒。
+- 先定配乐段落与拍点(`make_audio(kind="music")` 给 bpm 或用 `check_film(aspect="beats")` 量出来),把拍点写进 `storyboard.md` 的「拍点」与 `timeline.js`。
+- 切点落在拍点上,用 `check_film(aspect="cues")` 核对切点与拍点差多少毫秒。
 - MV 有歌词就把歌词按拍写进「屏显」或「声音」,画面按副歌段落做镜头清单。
 
 ## 流程

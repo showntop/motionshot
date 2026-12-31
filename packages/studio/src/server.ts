@@ -96,7 +96,7 @@ function attachmentsNote(attached: StoredAttachment[]): string {
     const size = item.item.width && item.item.height ? `${item.item.width}×${item.item.height}` : item.item.duration ? `${item.item.duration} 秒` : ''
     return `- ${item.file}(${KIND_LABEL[item.kind] ?? item.kind}${size ? `,${size}` : ''})`
   })
-  return `【这次附上的文件】\n${rows.join('\n')}\n图片的缩图就在这条消息里,直接看;视频用 read_video 按时刻取帧,不调用就看不见画面;音频听不了,只能按文件名和时长判断。用途在真正决定的那一刻用 set_material_usage 写,尺寸与入片情况用 list_materials 看。`
+  return `【这次附上的文件】\n${rows.join('\n')}\n图片的缩图就在这条消息里,直接看;视频用 list_materials(ts=…) 按时刻取帧,不调用就看不见画面;音频听不了,只能按文件名和时长判断。用途在真正决定的那一刻用 set_material_usage 写,尺寸与入片情况用 list_materials 看。`
 }
 
 /** 界面上只读展示用的附件清单:用途由模型定,前端不给开关 */
@@ -2108,7 +2108,7 @@ export async function startStudioServer(options: StudioOptions): Promise<Studio>
         next.humanLocks = [...locks]
         writeWorkspaceInfo(entry.dir, next)
         indexWorkspace(entry.name)
-        // 整体规划:整份替换。改过的行与总述上锁:agent 的 update_plan 不再覆盖它们
+        // 整体规划:整份替换。改过的行与总述上锁:agent 的 update_workspace(plan=…) 不再覆盖它们
         if (body.plan !== undefined) {
           const before = readPlan(entry.dir)
           let plan: WorkspacePlan

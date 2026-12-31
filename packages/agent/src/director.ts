@@ -78,7 +78,7 @@ function partBrief(part: Part, index: number, total: number, memory: MemoryEntry
   return `这是长片内部第 ${index + 1} 段《${part.title}》(共 ${total} 段,这一段约 ${Math.round(part.seconds)} 秒,id ${part.id})。${shotsLine}
 ${carried}
 只做这一段的镜头、旁白、配乐和剪辑单片段,不要动别的段。策划全文在 treatment.md,要看再用 read_file;台账读不懂或与策划对不上时也重读它。
-做完用 render_film(part="${part.id}") 渲这一段的样片自己看,再用 mark_part 记 rendered。段末把这一段新定的术语、风格锚、用过的手法、还没兑现的承诺用 add_memory 记下(每条一句话)。不要请用户确认这一段,也不要提分段。`
+做完用 render_film(part="${part.id}") 渲这一段的样片自己看,再用 plan_parts(mark={ id: "${part.id}", status: "rendered" }) 记 rendered。段末把这一段新定的术语、风格锚、用过的手法、还没兑现的承诺用 add_memory 记下(每条一句话)。不要请用户确认这一段,也不要提分段。`
 }
 
 /** 从没做完的段接着做:每段一个干净上下文,已渲染的段跳过 */

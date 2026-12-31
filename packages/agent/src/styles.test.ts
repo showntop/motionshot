@@ -37,28 +37,28 @@ afterEach(() => {
 })
 
 describe('风格库层的工具', () => {
-  it('只给风格库层用的工具:普通片子的全部工具里没有风格库的写工具', async () => {
+  it('只给风格库层用的工具:普通片子的全部工具里没有风格库的专属工具', async () => {
     expect(styleScopeTools.map((tool) => tool.name).sort()).toEqual([
-      'ask_user', 'list_references', 'list_styles', 'log_decision', 'read_reference', 'read_style', 'render_style_preview', 'save_style', 'write_style_file',
+      'ask_user', 'log_decision', 'read_reference', 'read_style', 'render_stills', 'save_style', 'write_file',
     ])
     expect(toolNames).not.toContain('save_style')
-    expect(toolNames).not.toContain('write_style_file')
+    expect(toolNames).not.toContain('read_style')
     expect((await run('render_film')).result.ok).toBe(false)
   })
 
   it('从零写一条并定稿:字段校验、默认风格板、真实预览保留、检索立刻找得到、再保存发新版本并快照旧版', async () => {
-    expect((await run('list_styles')).result.styles).toEqual([])
+    expect((await run('read_style')).result.styles).toEqual([])
     // 路径护栏:不能直接写管理的文件、隐藏路径与保留目录
-    expect((await run('write_style_file', { file: 'ink-night/style.json', content: '{}' })).result.ok).toBe(false)
-    expect((await run('write_style_file', { file: 'ink-night/.hidden.js', content: 'x' })).result.ok).toBe(false)
-    expect((await run('write_style_file', { file: 'ink-night/history/a.js', content: 'x' })).result.ok).toBe(false)
-    expect((await run('write_style_file', { file: '../escape.html', content: 'x' })).result.ok).toBe(false)
+    expect((await run('write_file', { file: 'ink-night/style.json', content: '{}' })).result.ok).toBe(false)
+    expect((await run('write_file', { file: 'ink-night/.hidden.js', content: 'x' })).result.ok).toBe(false)
+    expect((await run('write_file', { file: 'ink-night/history/a.js', content: 'x' })).result.ok).toBe(false)
+    expect((await run('write_file', { file: '../escape.html', content: 'x' })).result.ok).toBe(false)
 
-    const written = await run('write_style_file', { file: 'ink-night/example.html', content: PAGE })
+    const written = await run('write_file', { file: 'ink-night/example.html', content: PAGE })
     expect(written.result.ok, JSON.stringify(written.result)).toBe(true)
     expect(readFileSync(join(stylesDir, 'ink-night/example.html'), 'utf8')).toBe(PAGE)
 
-    // 预置一张比页面新的预览图:定稿时不重新起浏览器渲染(真实渲染另走 render_style_preview)
+    // 预置一张比页面新的预览图:定稿时不重新起浏览器渲染(真实渲染另走 render_stills)
     const preview = join(stylesDir, 'ink-night/preview.png')
     writeFileSync(preview, 'png')
     const later = new Date(Date.now() + 5000)
@@ -88,7 +88,7 @@ describe('风格库层的工具', () => {
     expect(JSON.parse(readFileSync(join(stylesDir, 'ink-night/credits.json'), 'utf8'))).toEqual([])
 
     // 落盘即注册:别的片子检索得到、读得到
-    const refs = await run('list_references', { query: '墨夜' })
+    const refs = await run('read_reference', { query: '墨夜' })
     expect((refs.result.references as Array<{ id: string }>).map((ref) => ref.id)).toEqual(['guide:style-ink-night', 'example:style-ink-night'])
     expect((await run('read_reference', { ref: 'guide:style-ink-night' })).result.text).toContain('近黑底')
     const read = await run('read_style', { id: 'ink-night' })
@@ -107,7 +107,7 @@ describe('风格库层的工具', () => {
     })
     expect(second.result.ok, JSON.stringify(second.result)).toBe(true)
     expect(second.result).toMatchObject({ id: 'ink-night', version: 2, previous: 1, rendered: false })
-    const listed = await run('list_styles')
+    const listed = await run('read_style')
     expect((listed.result.styles as Array<Record<string, unknown>>)[0]).toMatchObject({ id: 'ink-night', version: 2, draft: false })
     const first = JSON.parse(readFileSync(join(stylesDir, 'ink-night/history/1/style.json'), 'utf8')) as Record<string, any>
     expect(first.version).toBe(1)
@@ -117,13 +117,13 @@ describe('风格库层的工具', () => {
     expect(latest.revisions[1].note).toBe('调暗了一点')
   })
 
-  it('render_style_preview 真实渲染条目里的 example.html 并写回 preview.png', async () => {
+  it('风格层 render_stills 真实渲染条目里的 example.html 并写回 preview.png', async () => {
     const html = `<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;background:#0b0d12}</style></head><body><canvas id="c"></canvas><script>
 var c=document.getElementById('c'),x=c.getContext('2d')
 window.film={duration:4,ready:Promise.resolve(),frame:function(t){c.width=innerWidth;c.height=innerHeight;x.fillStyle='#0b0d12';x.fillRect(0,0,c.width,c.height);x.fillStyle='#e8e2d4';x.fillRect(60+t*20,80,300,40);x.font='48px serif';x.fillText('墨夜',60,180)}}
 </script></body></html>`
-    expect((await run('write_style_file', { file: 'board/example.html', content: html })).result.ok).toBe(true)
-    const rendered = await run('render_style_preview', { id: 'board', ts: [1] })
+    expect((await run('write_file', { file: 'board/example.html', content: html })).result.ok).toBe(true)
+    const rendered = await run('render_stills', { id: 'board', ts: [1] })
     expect(rendered.result.ok, JSON.stringify(rendered.result)).toBe(true)
     expect(rendered.result.preview).toBe('board/preview.png')
     expect(rendered.images).toHaveLength(1)

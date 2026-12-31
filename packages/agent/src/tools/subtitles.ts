@@ -4,7 +4,8 @@
 import { existsSync, readFileSync } from 'node:fs'
 import type { Clip } from '@motionshot/protocol'
 import { readVoiceIndex } from '../context.js'
-import { done, fail, guardedOut, num, schema, str, tryRead, type ToolDefinition } from './shared.js'
+import type { FilmWorkspace } from '../film-workspace.js'
+import { done, fail, guardedOut, tryRead, type ToolRun } from './shared.js'
 
 export interface Word {
   start: number
@@ -135,71 +136,71 @@ function cuesFromText(clip: Clip, words: Word[], original: string, maxChars: num
   return cues
 }
 
-export const subtitleTools: ToolDefinition[] = [
-  {
-    name: 'export_subtitles',
-    description:
-      '把各句旁白的逐词时间按成片时间轴汇总成一份 .srt 字幕文件(交付物之一;只有文案驱动、有旁白的片子才需要,画面驱动无旁白片跳过)。文字用旁白原文(带标点,行尾的逗号句号按字幕规范去掉),时间取自逐词对齐:画面里的字幕照着这份文案写,两边标点才一致。每句旁白一条;给了 maxChars 就把长句按字数拆成几条。旁白没有逐词时间(.vtt)的片段会报出来。',
-    parameters: schema({ out: str('输出文件名,缺省 <片名>.srt'), maxChars: num('每条最多字数;不给就每句一条') }),
-    async run(args, ctx) {
-      const { workspace } = ctx
-      const read = tryRead(workspace)
-      if (!read) return fail('还没有剪辑单(先 put_film)')
-      const maxChars = typeof args.maxChars === 'number' && args.maxChars > 0 ? args.maxChars : null
-      const voice = read.project.film.tracks
-        .flatMap((track) => track.clips)
-        .filter((clip) => clip.kind === 'audio' && clip.shot)
-        .sort((a, b) => a.at - b.at)
-      if (voice.length === 0) return fail('剪辑单里没有旁白,没有字幕可导(画面驱动无旁白片不用导字幕,跳过即可)')
-      const index = readVoiceIndex(workspace)
-      const cues: Cue[] = []
-      const skipped: Array<Record<string, unknown>> = []
-      const fallback: string[] = []
-      for (const clip of voice) {
-        const vtt = clip.src.replace(/\.mp3$/, '.vtt')
-        const path = workspace.path(vtt)
-        if (vtt === clip.src || !existsSync(path)) {
-          skipped.push({ clip: clip.id, reason: `没有逐词时间:${vtt}` })
-          continue
-        }
-        const words = parseVtt(readFileSync(path, 'utf8'))
-        if (words.length === 0) {
-          skipped.push({ clip: clip.id, reason: `${vtt} 里没有可读的 cue` })
-          continue
-        }
-        const original = index.find((entry) => entry.ref === clip.src)?.text
-        const fromText = original ? cuesFromText(clip, words, original, maxChars) : null
-        if (fromText) cues.push(...fromText)
-        else {
-          // 没有原文记录,或原文与逐词时间对不上:退回逐词拼字,但要说出来
-          fallback.push(clip.id)
-          cues.push(...cuesOf(clip, words, maxChars))
-        }
-      }
-      cues.sort((a, b) => a.start - b.start)
-      // 字幕不重叠:前一条的结束不晚于后一条的开始
-      for (let index = 0; index < cues.length - 1; index++) {
-        const cue = cues[index]!
-        const next = cues[index + 1]!
-        if (cue.end > next.start) cue.end = next.start
-      }
-      const usable = cues.filter((cue) => cue.end > cue.start)
-      if (usable.length === 0) return fail(`没有可导出的字幕:旁白片段的时间都对不上\n${skipped.map((item) => `- ${String(item.clip)}:${String(item.reason)}`).join('\n')}`)
-      const out = typeof args.out === 'string' && args.out.trim() ? args.out.trim() : workspace.outName().replace(/\.mp4$/, '') + '.srt'
-      // 字幕不能写到剪辑单或锚点表上去:那两份只能由 put_film / voice_cues 维护
-      const guarded = guardedOut(workspace, out)
-      if (guarded) return fail(guarded)
-      const body = usable.map((cue, index) => `${index + 1}\n${srtStamp(cue.start)} --> ${srtStamp(cue.end)}\n${cue.text}\n`).join('\n')
-      workspace.write(out, body)
-      return done({
-        file: out,
-        cues: usable.length,
-        seconds: [srtStamp(usable[0]!.start), srtStamp(usable.at(-1)!.end)],
-        ...(skipped.length > 0 ? { skipped } : {}),
-        ...(fallback.length > 0
-          ? { fallback, note: `这些片段没有旁白原文记录(或原文与逐词时间对不上),字幕是按逐词时间拼出来的,可能缺标点:${fallback.join('、')}` }
-          : {}),
-      })
-    },
-  },
-]
+/** 剪辑单里有没有旁白片段:deliver_assets(kind="all") 据此在无旁白片自动跳过字幕不报错 */
+export function hasVoiceClips(workspace: FilmWorkspace): boolean {
+  const read = tryRead(workspace)
+  if (!read) return false
+  return read.project.film.tracks.flatMap((track) => track.clips).some((clip) => clip.kind === 'audio' && clip.shot)
+}
+
+/** deliver_assets(kind="subtitles"|"all"):汇总旁白逐词时间导出 .srt 字幕 */
+export async function runExportSubtitles(args: { out?: unknown; maxChars?: unknown }, ctx: { workspace: FilmWorkspace }): Promise<ToolRun> {
+  const { workspace } = ctx
+  const read = tryRead(workspace)
+  if (!read) return fail('还没有剪辑单(先 put_film)')
+  const maxChars = typeof args.maxChars === 'number' && args.maxChars > 0 ? args.maxChars : null
+  const voice = read.project.film.tracks
+    .flatMap((track) => track.clips)
+    .filter((clip) => clip.kind === 'audio' && clip.shot)
+    .sort((a, b) => a.at - b.at)
+  if (voice.length === 0) return fail('剪辑单里没有旁白,没有字幕可导(画面驱动无旁白片不用导字幕,跳过即可)')
+  const index = readVoiceIndex(workspace)
+  const cues: Cue[] = []
+  const skipped: Array<Record<string, unknown>> = []
+  const fallback: string[] = []
+  for (const clip of voice) {
+    const vtt = clip.src.replace(/\.mp3$/, '.vtt')
+    const path = workspace.path(vtt)
+    if (vtt === clip.src || !existsSync(path)) {
+      skipped.push({ clip: clip.id, reason: `没有逐词时间:${vtt}` })
+      continue
+    }
+    const words = parseVtt(readFileSync(path, 'utf8'))
+    if (words.length === 0) {
+      skipped.push({ clip: clip.id, reason: `${vtt} 里没有可读的 cue` })
+      continue
+    }
+    const original = index.find((entry) => entry.ref === clip.src)?.text
+    const fromText = original ? cuesFromText(clip, words, original, maxChars) : null
+    if (fromText) cues.push(...fromText)
+    else {
+      // 没有原文记录,或原文与逐词时间对不上:退回逐词拼字,但要说出来
+      fallback.push(clip.id)
+      cues.push(...cuesOf(clip, words, maxChars))
+    }
+  }
+  cues.sort((a, b) => a.start - b.start)
+  // 字幕不重叠:前一条的结束不晚于后一条的开始
+  for (let index = 0; index < cues.length - 1; index++) {
+    const cue = cues[index]!
+    const next = cues[index + 1]!
+    if (cue.end > next.start) cue.end = next.start
+  }
+  const usable = cues.filter((cue) => cue.end > cue.start)
+  if (usable.length === 0) return fail(`没有可导出的字幕:旁白片段的时间都对不上\n${skipped.map((item) => `- ${String(item.clip)}:${String(item.reason)}`).join('\n')}`)
+  const out = typeof args.out === 'string' && args.out.trim() ? args.out.trim() : workspace.outName().replace(/\.mp4$/, '') + '.srt'
+  // 字幕不能写到剪辑单或锚点表上去:那两份只能由 put_film / voice_cues 维护
+  const guarded = guardedOut(workspace, out)
+  if (guarded) return fail(guarded)
+  const body = usable.map((cue, index) => `${index + 1}\n${srtStamp(cue.start)} --> ${srtStamp(cue.end)}\n${cue.text}\n`).join('\n')
+  workspace.write(out, body)
+  return done({
+    file: out,
+    cues: usable.length,
+    seconds: [srtStamp(usable[0]!.start), srtStamp(usable.at(-1)!.end)],
+    ...(skipped.length > 0 ? { skipped } : {}),
+    ...(fallback.length > 0
+      ? { fallback, note: `这些片段没有旁白原文记录(或原文与逐词时间对不上),字幕是按逐词时间拼出来的,可能缺标点:${fallback.join('、')}` }
+      : {}),
+  })
+}

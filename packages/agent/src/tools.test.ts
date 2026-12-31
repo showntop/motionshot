@@ -568,7 +568,7 @@ describe('片子文件', () => {
     expect(clip.overrides[0]!.volume!.some(([, gain]) => Math.abs(gain - ducked[0]!.depth) < 0.001)).toBe(true)
   })
 
-  it('check_script:逐拍核对口播字数与秒数、合计与目标、上限与拆段提示', async () => {
+  it('check_film(aspect=script):逐拍核对口播字数与秒数、合计与目标、上限与拆段提示', async () => {
     writeFileSync(join(dir, 'script.md'), [
       '## 01 · 钩子 · 5s',
       `口播:${'字'.repeat(20)}`,
@@ -579,7 +579,7 @@ describe('片子文件', () => {
       '## 03 · 落版 · 5s',
       `口播:${'字'.repeat(20)}`,
     ].join('\n'))
-    const clean = await run('check_script', { target: 20 })
+    const clean = await run('check_film', { aspect: 'script', options: { target: 20 } })
     expect(clean.result).toMatchObject({
       file: 'script.md',
       mode: 'script',
@@ -596,28 +596,39 @@ describe('片子文件', () => {
     })
     // 口播超出这一拍的长度:报 over 与 bad，但不拦
     writeFileSync(join(dir, 'script.md'), `## 01 · 钩子 · 5s\n口播:${'字'.repeat(40)}\n`)
-    const over = await run('check_script', { target: 30 })
+    const over = await run('check_film', { aspect: 'script', options: { target: 30 } })
     expect(over.result).toMatchObject({ total: 5, diff: -25, onTarget: false, overBeats: ['01'], badBeats: ['01'], passes: false })
     expect(String(over.result.note)).toContain('口播 40 字')
     // 文案驱动缺口播
     writeFileSync(join(dir, 'script.md'), '## 01 · 钩子 · 5s\n画面:黑底\n')
-    const missing = await run('check_script', {})
+    const missing = await run('check_film', { aspect: 'script' })
     expect(missing.result).toMatchObject({ badBeats: ['01'], passes: false })
     expect(String(missing.result.note)).toContain('缺口播')
     // 超过 30 分钟上限与 5 分钟拆段
-    const tooLong = await run('check_script', { target: 2000 })
+    const tooLong = await run('check_film', { aspect: 'script', options: { target: 2000 } })
     expect(String(tooLong.result.note)).toContain('30 分钟')
     expect(String(tooLong.result.note)).toContain('拆段')
-    expect((await run('check_script', { target: 0 })).result.ok).toBe(false)
+    expect((await run('check_film', { aspect: 'script', options: { target: 0 } })).result.ok).toBe(false)
+    // 非法 options 键返回 invalid_args 并列出合法键
+    const badOpt = await run('check_film', { aspect: 'script', options: { bogus: 1 } })
+    expect(badOpt.result).toMatchObject({ ok: false, code: 'invalid_args' })
+    expect(String(badOpt.result.error)).toContain('target')
+    expect(String(badOpt.result.error)).toContain('rate')
+    // 不收 options 的 aspect 传了 options 明确拒掉
+    const badSyncOpt = await run('check_film', { aspect: 'sync', options: { target: 10 } })
+    expect(badSyncOpt.result).toMatchObject({ ok: false, code: 'invalid_args' })
     // 还没有执行文档:直接说清楚
     rmSync(join(dir, 'script.md'))
-    expect((await run('check_script', {})).result.error).toContain('还没有')
+    expect((await run('check_film', { aspect: 'script' })).result.error).toContain('还没有')
   })
 
-  it('check_subtitles:每行字数与停留时长', async () => {
-    const checked = await run('check_subtitles', {
-      lines: [{ text: '短句', seconds: 1.2 }, { text: '字'.repeat(12), seconds: 2 }],
-      maxChars: 10,
+  it('check_film(aspect=subtitles):每行字数与停留时长', async () => {
+    const checked = await run('check_film', {
+      aspect: 'subtitles',
+      options: {
+        lines: [{ text: '短句', seconds: 1.2 }, { text: '字'.repeat(12), seconds: 2 }],
+        maxChars: 10,
+      },
     })
     expect(checked.result.badLines).toEqual([2])
     const rows = checked.result.lines as Array<{ line: number; chars: number; needSeconds: number; ok: boolean; problems?: string[] }>
@@ -628,13 +639,13 @@ describe('片子文件', () => {
     // ok 只表示调用成功;达不达标看 passes,有坏行时 note 点名是哪几行
     expect(checked.result.passes).toBe(false)
     expect(String(checked.result.note)).toContain('第 2 行')
-    const clean = await run('check_subtitles', { lines: [{ text: '短句', seconds: 3 }] })
+    const clean = await run('check_film', { aspect: 'subtitles', options: { lines: [{ text: '短句', seconds: 3 }] } })
     expect(clean.result.passes).toBe(true)
     expect(clean.result.note).toBeUndefined()
-    expect((await run('check_subtitles', { lines: [{ text: '', seconds: 1 }] })).result.ok).toBe(false)
+    expect((await run('check_film', { aspect: 'subtitles', options: { lines: [{ text: '', seconds: 1 }] } })).result.ok).toBe(false)
   })
 
-  it('check_cues:切点离最近拍点差多少毫秒', async () => {
+  it('check_film(aspect=cues):切点离最近拍点差多少毫秒', async () => {
     await run('write_file', { file: 'shots/one.html', content: PAGE })
     await run('write_file', { file: 'shots/two.html', content: PAGE })
     const two: FilmDoc = {
@@ -650,7 +661,7 @@ describe('片子文件', () => {
       ],
     }
     expect((await run('put_film', { film: two })).result.ok).toBe(true)
-    const cues = await run('check_cues', { beats: [0, 4.1, 8] })
+    const cues = await run('check_film', { aspect: 'cues', options: { beats: [0, 4.1, 8] } })
     expect(cues.result.cuts).toEqual([
       { at: 0, beat: 0, offsetMs: 0, ok: true },
       { at: 4, beat: 4.1, offsetMs: -100, ok: false },
@@ -660,15 +671,15 @@ describe('片子文件', () => {
     expect(cues.result.passes).toBe(false)
     expect(String(cues.result.note)).toContain('1 个切点')
     expect(String(cues.result.note)).toContain('100 毫秒')
-    const onBeat = await run('check_cues', { beats: [0, 4, 8] })
+    const onBeat = await run('check_film', { aspect: 'cues', options: { beats: [0, 4, 8] } })
     expect(onBeat.result.passes).toBe(true)
     // 剪辑单里没有配乐:没法核对速度,note 里如实说,不能把"没核对"读成"核对过没问题"
     expect(String(onBeat.result.note)).toContain('没法核对速度')
     expect(onBeat.result.audio).toBeUndefined()
-    expect((await run('check_cues', { beats: [] })).result.ok).toBe(false)
+    expect((await run('check_film', { aspect: 'cues', options: { beats: [] } })).result.ok).toBe(false)
   })
 
-  it('check_cues:拍点与速度缺省从 timeline.js 读,不用手抄', async () => {
+  it('check_film(aspect=cues):拍点与速度缺省从 timeline.js 读,不用手抄', async () => {
     await run('write_file', { file: 'shots/one.html', content: PAGE })
     await run('write_file', { file: 'shots/two.html', content: PAGE })
     const two: FilmDoc = {
@@ -685,15 +696,15 @@ describe('片子文件', () => {
     }
     expect((await run('put_film', { film: two })).result.ok).toBe(true)
     // 没有 timeline.js、也没给 beats:说清缺什么
-    expect((await run('check_cues', {})).result.ok).toBe(false)
+    expect((await run('check_film', { aspect: 'cues' })).result.ok).toBe(false)
     await run('write_file', { file: 'timeline.js', content: 'window.TIMELINE = { bpm: 120, beats: [0, 4, 8] };' })
-    const cues = await run('check_cues', {})
+    const cues = await run('check_film', { aspect: 'cues' })
     expect(cues.result.ok).toBe(true)
     expect(cues.result.beatsFrom).toBe('timeline.js')
     expect(cues.result).toMatchObject({ offCues: 0, passes: true })
     // 时间线声明散板:不用传 free 也跳过比对
     await run('write_file', { file: 'timeline.js', content: 'window.TIMELINE = { free: true };' })
-    expect((await run('check_cues', {})).result).toMatchObject({ skipped: true, free: true })
+    expect((await run('check_film', { aspect: 'cues' })).result).toMatchObject({ skipped: true, free: true })
   })
 
   it('画面密度:同一页面上首尾相接的时间窗算一个镜头(一镜到底)', async () => {
@@ -717,10 +728,10 @@ describe('片子文件', () => {
     expect((report.result.shots as Array<{ id: string }>).map((row) => row.id)).toEqual(['w1'])
   })
 
-  it('check_cues:按配乐的生成记录核对速度,和声明的拍点对不上就报出来;自由速度声明后跳过', async () => {
+  it('check_film(aspect=cues):按配乐的生成记录核对速度,和声明的拍点对不上就报出来;自由速度声明后跳过', async () => {
     await run('write_file', { file: 'shots/one.html', content: PAGE })
-    // 配乐:bright 的固定速度是 108 BPM,make_music 会把实际速度记进 .state/music.json
-    const music = await run('make_music', { mood: 'bright', seconds: 8 })
+    // 配乐:bright 的固定速度是 108 BPM,make_audio 会把实际速度记进 .state/music.json
+    const music = await run('make_audio', { kind: 'music', mood: 'bright', seconds: 8 })
     expect(music.result.bpm).toBe(108)
     const withMusic: FilmDoc = {
       ...film(4),
@@ -731,32 +742,32 @@ describe('片子文件', () => {
     }
     expect((await run('put_film', { film: withMusic })).result.ok).toBe(true)
     // 时间线声明 120 BPM、拍点是 120 的十六分网格:配乐实际 108,对不上
-    const wrong = await run('check_cues', { beats: Array.from({ length: 65 }, (_, index) => index * 0.125), bpm: 120 })
+    const wrong = await run('check_film', { aspect: 'cues', options: { beats: Array.from({ length: 65 }, (_, index) => index * 0.125), bpm: 120 } })
     expect(wrong.result.audio).toMatchObject({ clip: 'music', bpm: 108, consistent: false })
     expect(wrong.result.passes).toBe(false)
     expect(String(wrong.result.note)).toContain('对不上')
     // 按配乐实际速度声明:通过
-    const right = await run('check_cues', { beats: Array.from({ length: 57 }, (_, index) => Math.round(index * (60 / 108 / 4) * 1000) / 1000), bpm: 108 })
+    const right = await run('check_film', { aspect: 'cues', options: { beats: Array.from({ length: 57 }, (_, index) => Math.round(index * (60 / 108 / 4) * 1000) / 1000), bpm: 108 } })
     expect(right.result.audio).toMatchObject({ bpm: 108, consistent: true })
     expect(right.result.passes).toBe(true)
     // 不给 bpm:按拍点间隔推,120 的十六分网格与 108 的拍长对不上
-    const guessed = await run('check_cues', { beats: Array.from({ length: 65 }, (_, index) => index * 0.125) })
+    const guessed = await run('check_film', { aspect: 'cues', options: { beats: Array.from({ length: 65 }, (_, index) => index * 0.125) } })
     expect((guessed.result.audio as { consistent: boolean }).consistent).toBe(false)
-    // 不是 make_music 生成的音频:没有速度记录,如实说没法核对,不给结论
-    const sfx = await run('make_sfx', { kind: 'whoosh' })
+    // 不是 make_audio(kind=music) 生成的音频:没有速度记录,如实说没法核对,不给结论
+    const sfx = await run('make_audio', { kind: 'sfx', variant: 'whoosh' })
     const foreign: FilmDoc = {
       ...withMusic,
       tracks: [withMusic.tracks[0]!, { id: 'sound', clips: [{ id: 'music', kind: 'audio', src: sfx.result.ref as string, at: 0, start: 0, end: null, overrides: [], extra: {} }] }],
     }
     expect((await run('put_film', { film: foreign })).result.ok).toBe(true)
-    const unknown = await run('check_cues', { beats: [0, 4, 8], bpm: 120, clip: 'music' })
+    const unknown = await run('check_film', { aspect: 'cues', options: { beats: [0, 4, 8], bpm: 120, clip: 'music' } })
     expect(unknown.result.audio).toMatchObject({ bpm: null })
     expect(unknown.result.passes).toBe(true)
     expect(String(unknown.result.note)).toContain('没有速度记录')
     // 自由速度:不比对,标成 skipped,别让 passes:true 被读成"对上了拍"
-    const free = await run('check_cues', { free: true })
+    const free = await run('check_film', { aspect: 'cues', options: { free: true } })
     expect(free.result).toMatchObject({ skipped: true, passes: null, free: true })
-    expect((await run('check_cues', {})).result.ok).toBe(false)
+    expect((await run('check_film', { aspect: 'cues' })).result.ok).toBe(false)
   })
 
   it('check_film(aspect=density):镜头太长、每分钟镜头太少会报出来;放宽门槛后通过', async () => {
@@ -790,7 +801,7 @@ describe('片子文件', () => {
     const detailed = await run('check_film', { aspect: 'density', detail: true })
     expect((detailed.result.shots as Array<{ id: string }>).map((row) => row.id)).toEqual(['shot-one', 'shot-two'])
     // 讲解型长镜头:放宽两个门槛
-    const relaxed = await run('check_film', { aspect: 'density', maxShotSeconds: 40, minShotsPerMinute: 2 })
+    const relaxed = await run('check_film', { aspect: 'density', options: { maxShotSeconds: 40, minShotsPerMinute: 2 } })
     expect(relaxed.result.passes).toBe(true)
     expect(relaxed.result.problems).toEqual([])
     // 达标的剪辑单
@@ -819,7 +830,7 @@ describe('片子文件', () => {
     expect(ok.result).toMatchObject({ shotCount: 6, filmSeconds: 30, shotsPerMinute: 12 })
   })
 
-  it('export_subtitles:按成片时间轴汇总旁白的逐词时间', async () => {
+  it('deliver_assets(kind=subtitles|all):按成片时间轴汇总旁白的逐词时间;无旁白片 all 自动跳过字幕不报错', async () => {
     // 片名按文件夹取,文件夹必须全小写,所以这一条用独立的 lowercase 片名
     const root = mkdtempSync(join(tmpdir(), 'motionshot-agent-sub-'))
     const home = join(root, 'main')
@@ -836,27 +847,27 @@ describe('片子文件', () => {
       const picture = film(4).tracks[0]!
       const voice = { id: 'voice', clips: [{ id: 'vo-one', kind: 'audio' as const, src: 'assets/vo.mp3', at: 1, start: 0, end: 2, shot: 'one', overrides: [], extra: {} }] }
       expect((await inFilm('put_film', { film: { ...film(4), tracks: [picture, voice] } })).result.ok).toBe(true)
-      const exported = await inFilm('export_subtitles')
+      const exported = await inFilm('deliver_assets', { kind: 'subtitles' })
       expect(exported.result).toMatchObject({ file: 'main.srt', cues: 1 })
       const srt = readFileSync(join(home, 'main.srt'), 'utf8')
       expect(srt).toContain('00:00:01,000 --> 00:00:02,200')
       expect(srt).toContain('你好世界')
       // 按字数拆条
-      expect((await inFilm('export_subtitles', { maxChars: 2 })).result.cues).toBe(2)
+      expect((await inFilm('deliver_assets', { kind: 'subtitles', maxChars: 2 })).result.cues).toBe(2)
       // 没有逐词时间的旁白报出来
       writeFileSync(join(home, 'assets/vo2.mp3'), 'x')
       const second = { ...voice, clips: [...voice.clips, { id: 'vo-two', kind: 'audio' as const, src: 'assets/vo2.mp3', at: 2.5, start: 0, end: 1, shot: 'one', overrides: [], extra: {} }] }
       expect((await inFilm('put_film', { film: { ...film(4), tracks: [picture, second] } })).result.ok).toBe(true)
-      const partial = await inFilm('export_subtitles')
+      const partial = await inFilm('deliver_assets', { kind: 'subtitles' })
       expect(partial.result.cues).toBe(1)
       expect(partial.result.skipped).toEqual([expect.objectContaining({ clip: 'vo-two' })])
       // 有旁白原文记录时,字幕文字用原文(带标点),时间仍取逐词对齐;行尾的逗号句号去掉
       rememberVoice(filmWorkspace, { ref: 'assets/vo.mp3', text: '你好,世界。', duration: 2 })
-      const withText = await inFilm('export_subtitles')
+      const withText = await inFilm('deliver_assets', { kind: 'subtitles' })
       expect(withText.result.fallback).toBeUndefined()
       expect(readFileSync(join(home, 'main.srt'), 'utf8')).toContain('你好,世界')
       // 按字数拆条时,每条的时间跟着原文的字走;行尾的逗号按字幕规范去掉,句中的标点保留
-      const split = await inFilm('export_subtitles', { maxChars: 2 })
+      const split = await inFilm('deliver_assets', { kind: 'subtitles', maxChars: 2 })
       expect(split.result.cues).toBe(2)
       const body = readFileSync(join(home, 'main.srt'), 'utf8')
       expect(body).toContain('00:00:01,000 --> 00:00:01,500\n你好\n')
@@ -864,9 +875,23 @@ describe('片子文件', () => {
       expect(body).not.toContain('你好,')
       // 原文与逐词时间对不上:退回逐词拼字,并如实报出来
       rememberVoice(filmWorkspace, { ref: 'assets/vo.mp3', text: '完全对不上的一段话', duration: 2 })
-      const mismatch = await inFilm('export_subtitles')
+      const mismatch = await inFilm('deliver_assets', { kind: 'subtitles' })
       expect(mismatch.result.fallback).toEqual(['vo-one'])
       expect(readFileSync(join(home, 'main.srt'), 'utf8')).toContain('你好世界')
+      // guardedOut 仍拦截把交付物写到 film.html 或 voice.js
+      expect((await inFilm('deliver_assets', { kind: 'subtitles', subtitlesOut: 'film.html' })).result.ok).toBe(false)
+      expect((await inFilm('deliver_assets', { kind: 'poster', posterOut: 'voice.js' })).result.ok).toBe(false)
+      // 参数不匹配 kind 时报 invalid_args
+      expect((await inFilm('deliver_assets', { kind: 'credits', at: 1 })).result).toMatchObject({ ok: false, code: 'invalid_args' })
+      // 无旁白片 + 成片存在时,kind="all" 自动跳过字幕不报错并生成 poster + credits.md
+      expect((await inFilm('put_film', { film: { ...film(4), tracks: [picture, { id: 'sound', clips: [] }] } })).result.ok).toBe(true)
+      const mp4 = filmWorkspace.outName()
+      execFileSync(ffmpegPath(), ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'color=c=black:s=64x36:d=1', '-t', '1', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', join(home, mp4)], { stdio: 'ignore' })
+      const all = await inFilm('deliver_assets', { kind: 'all' })
+      expect(all.result.ok, JSON.stringify(all.result)).toBe(true)
+      expect(all.result.poster).toMatchObject({ poster: 'poster.png' })
+      expect(all.result.credits).toMatchObject({ file: 'credits.md' })
+      expect(all.result.skipped).toEqual([expect.objectContaining({ kind: 'subtitles' })])
     } finally {
       rmSync(root, { recursive: true, force: true })
     }
@@ -1251,13 +1276,13 @@ describe('片子文件', () => {
     expect((await run('add_research', { claim: 'x', supersedes: 'r9' })).result.ok).toBe(false)
   })
 
-  it('check_facts:稿子里的数字与日期在台账里找不到时列出来,制作数字不算事实', async () => {
+  it('check_film(aspect=facts):稿子里的数字与日期在台账里找不到时列出来,制作数字不算事实', async () => {
     // 没有 treatment.md 也没给 text:不知道核对哪份稿子
-    expect((await run('check_facts')).result.ok).toBe(false)
+    expect((await run('check_film', { aspect: 'facts' })).result.ok).toBe(false)
 
     const script = '第一段 12 秒,讲三家模型同一天发布。\n推理成本降到 1.2 美元一次,日活超过 3000 万,报告发布于 2026-12-05,今天 2026-12-09。\n结尾 8 秒。'
     // 台账是空的:全部数字都没有出处
-    const empty = await run('check_facts', { text: script })
+    const empty = await run('check_film', { aspect: 'facts', options: { text: script } })
     expect(empty.result).toMatchObject({ source: 'text', ledger: 0, total: 4, matched: 0 })
     expect(empty.result.note).toContain('台账是空的')
     const tokens = (empty.result.unmatched as Array<{ token: string; context: string }>).map((item) => item.token)
@@ -1269,17 +1294,17 @@ describe('片子文件', () => {
     // 补上两条台账:结论里的数与来源日期都算对应,剩下没记的仍然报出来
     await run('add_research', { claim: '推理成本 1.2 美元一次', source: 'https://example.com/a' })
     await run('add_research', { claim: '日活超过 3000 万', source: 'https://example.com/b', publishedAt: '2026-12-05' })
-    const partial = await run('check_facts', { text: script })
+    const partial = await run('check_film', { aspect: 'facts', options: { text: script } })
     expect(partial.result).toMatchObject({ total: 4, matched: 3, ledger: 2 })
     expect((partial.result.unmatched as Array<{ token: string }>).map((item) => item.token)).toEqual(['2026-12-09'])
     expect(partial.result.note).toContain('找不到对应条目')
 
     // 缺省读 treatment.md
     writeFileSync(join(dir, 'treatment.md'), '全片 30 秒,装机量 500 台。')
-    const fromFile = await run('check_facts')
+    const fromFile = await run('check_film', { aspect: 'facts' })
     expect(fromFile.result).toMatchObject({ source: 'treatment.md', total: 1, matched: 0 })
     await run('add_research', { claim: '装机量 500 台', source: 'https://example.com/c' })
-    const covered = await run('check_facts')
+    const covered = await run('check_film', { aspect: 'facts' })
     expect(covered.result).toMatchObject({ total: 1, matched: 1, unmatched: [] })
     expect(covered.result.note).toContain('核实过')
 
@@ -1287,29 +1312,32 @@ describe('片子文件', () => {
     expect(covered.result.asOf).toBe(false)
     expect(covered.result.note).toContain('没有「截至')
     // 写了就不提醒
-    const dated = await run('check_facts', { text: '装机量 500 台,数据截至 2026-12-09。' })
+    const dated = await run('check_film', { aspect: 'facts', options: { text: '装机量 500 台,数据截至 2026-12-09。' } })
     expect(dated.result.asOf).toBe(true)
     expect(dated.result.note ?? '').not.toContain('没有「截至')
     // 口径日期不是事实:交付说明里的「截至 2026-12-11」不该被当成没出处的数
-    const asOf = await run('check_facts', { text: '装机量 500 台。交付说明标注「截至 2026-12-11」,口径以简报为准。' })
+    const asOf = await run('check_film', { aspect: 'facts', options: { text: '装机量 500 台。交付说明标注「截至 2026-12-11」,口径以简报为准。' } })
     expect((asOf.result.unmatched as Array<{ token: string }>).map((item) => item.token)).not.toContain('2026-12-11')
     expect(asOf.result.asOf).toBe(true)
   })
 
-  it('plan_parts / mark_part:内部拆段、记进度;超过 30 分钟被拒绝,重新拆段保留进度', async () => {
+  it('plan_parts(parts | mark):内部拆段、记进度与互斥校验;超过 30 分钟被拒绝,重新拆段保留进度', async () => {
+    // parts 与 mark 互斥:都不给或同时给报 invalid_args
+    expect((await run('plan_parts', {})).result).toMatchObject({ ok: false, code: 'invalid_args' })
+    expect((await run('plan_parts', { parts: [{ id: 'p-01', title: '一', seconds: 150 }], mark: { id: 'p-01', status: 'making' } })).result).toMatchObject({ ok: false, code: 'invalid_args' })
     const planned = await run('plan_parts', { parts: [{ id: 'p-01', title: '开头', seconds: 150 }, { id: 'p-02', title: '正文', seconds: 300 }, { id: 'p-03', title: '结尾', seconds: 60 }] })
     expect(planned.result).toMatchObject({ total: 510 })
     expect((planned.result.notes as string[]).join()).toContain('p-03')
     expect(workspace.parts().map((part) => part.status)).toEqual(['todo', 'todo', 'todo'])
-    expect((await run('mark_part', { id: 'p-01', status: 'making' })).result.part).toMatchObject({ id: 'p-01', status: 'making' })
+    expect((await run('plan_parts', { mark: { id: 'p-01', status: 'making' } })).result.part).toMatchObject({ id: 'p-01', status: 'making' })
     // 进度只有 making / rendered:approved 只能由用户给
-    expect((await run('mark_part', { id: 'p-01', status: 'approved' })).result.ok).toBe(false)
-    expect((await run('mark_part', { id: 'nope', status: 'making' })).result.ok).toBe(false)
+    expect((await run('plan_parts', { mark: { id: 'p-01', status: 'approved' } })).result.ok).toBe(false)
+    expect((await run('plan_parts', { mark: { id: 'nope', status: 'making' } })).result.ok).toBe(false)
     expect((await run('plan_parts', { parts: [{ id: 'a', seconds: 1000 }, { id: 'b', seconds: 1000 }] })).result.ok).toBe(false)
     expect((await run('plan_parts', { parts: [{ id: 'Bad Id', seconds: 100 }] })).result.ok).toBe(false)
     expect((await run('plan_parts', { parts: [{ id: 'a', seconds: 100 }, { id: 'a', seconds: 100 }] })).result.ok).toBe(false)
     // 已渲过的一段:重新拆段时它的进度留着
-    await run('mark_part', { id: 'p-02', status: 'rendered' })
+    await run('plan_parts', { mark: { id: 'p-02', status: 'rendered' } })
     await run('plan_parts', { parts: [{ id: 'p-01', title: '开头', seconds: 150 }, { id: 'p-02', title: '正文', seconds: 300 }] })
     expect(workspace.parts().map((part) => [part.id, part.status])).toEqual([['p-01', 'making'], ['p-02', 'rendered']])
   })
@@ -1419,11 +1447,11 @@ describe('片子文件', () => {
 
   it('只读名单:读文件、查清单、算一算在里面;会写片子的一个都不在', () => {
     const readOnly = readOnlyToolNames()
-    for (const name of ['get_workspace', 'read_file', 'list_files', 'list_references', 'read_reference', 'read_video', 'read_research', 'check_facts', 'read_memory', 'recall', 'check_script', 'check_film', 'check_subtitles', 'check_cues', 'list_voices', 'find_audio']) {
+    for (const name of ['get_workspace', 'read_file', 'list_files', 'read_reference', 'list_materials', 'read_research', 'read_memory', 'recall', 'check_film', 'list_voices', 'find_audio']) {
       expect(readOnly.has(name), name).toBe(true)
     }
     // 落盘、生成、渲染、合成、申请门禁:重发同一个调用有副作用,必须按次数熔断
-    for (const name of ['write_file', 'edit_file', 'delete_file', 'patch_script', 'put_film', 'patch_film', 'generate_voice', 'voice_cues', 'get_media', 'make_music', 'make_sfx', 'use_audio', 'use_lib', 'use_font', 'mix_audio', 'render_stills', 'render_film', 'review_film', 'make_poster', 'export_subtitles', 'add_memory', 'add_research', 'log_decision', 'request_approval']) {
+    for (const name of ['write_file', 'edit_file', 'delete_file', 'patch_script', 'put_film', 'patch_film', 'generate_voice', 'voice_cues', 'get_media', 'make_audio', 'use_lib', 'use_font', 'mix_audio', 'render_stills', 'render_film', 'review_film', 'deliver_assets', 'add_memory', 'add_research', 'log_decision', 'request_approval']) {
       expect(readOnly.has(name), name).toBe(false)
     }
   })
@@ -1446,30 +1474,31 @@ describe('用户附件', () => {
     execFileSync(ffmpegPath(), ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'color=c=red:s=64x36:d=1', '-t', '1', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', file], { stdio: 'ignore' })
     attach('assets/spot.mp4', 'video', { duration: 1 }, null)
     resetVideoReads(workspace)
-    const seen = await run('read_video', { ts: [0.2] })
+    const seen = await run('list_materials', { ts: [0.2] })
     expect(seen.result.ok, JSON.stringify(seen.result)).toBe(true)
     expect(seen.images).toHaveLength(1)
     expect(existsSync(seen.images[0]!)).toBe(true)
     expect(videoReadsUsed(workspace)).toBe(1)
-    // 指定 file 也认;清单里没有的路径说清楚
-    expect((await run('read_video', { ts: [0.2], file: 'assets/spot.mp4' })).result.ok).toBe(true)
-    expect((await run('read_video', { ts: [0.2], file: 'assets/nope.mp4' })).result.ok).toBe(false)
+    // 指定 file 也认;清单里没有的路径说清楚;只传 file 没传 ts 报 invalid_args
+    expect((await run('list_materials', { ts: [0.2], file: 'assets/spot.mp4' })).result.ok).toBe(true)
+    expect((await run('list_materials', { ts: [0.2], file: 'assets/nope.mp4' })).result.ok).toBe(false)
+    expect((await run('list_materials', { file: 'assets/spot.mp4' })).result).toMatchObject({ ok: false, code: 'invalid_args' })
     for (let i = videoReadsUsed(workspace); i < 6; i += 1) recordVideoRead(workspace)
-    const blocked = await run('read_video', { ts: [0.2] })
+    const blocked = await run('list_materials', { ts: [0.2] })
     expect(blocked.result.ok).toBe(false)
     expect(String(blocked.result.error)).toContain('6')
   })
 
-  it('视频损坏取帧失败时，不白扣 read_video 次数', async () => {
+  it('视频损坏取帧失败时，不白扣视频取帧次数', async () => {
     attach('assets/broken.mp4', 'video')
     resetVideoReads(workspace)
-    const failed = await run('read_video', { ts: [0.2] })
+    const failed = await run('list_materials', { ts: [0.2] })
     expect(failed.result.ok).toBe(false)
     expect(videoReadsUsed(workspace)).toBe(0)
   })
 
   it('没有视频附件时让模型去看消息里的图片', async () => {
-    const result = await run('read_video', { ts: [0.5] })
+    const result = await run('list_materials', { ts: [0.5] })
     expect(result.result.ok).toBe(false)
     expect(String(result.result.error)).toContain('图片')
   })
@@ -1479,7 +1508,7 @@ describe('用户附件', () => {
     attach('assets/shot.png', 'image')
     const read = await run('read_file', { file: 'assets/spot.mp4' })
     expect(read.result.ok).toBe(false)
-    expect(String(read.result.error)).toContain('read_video')
+    expect(String(read.result.error)).toContain('list_materials')
     expect(String((await run('read_file', { file: 'assets/shot.png' })).result.error)).toContain('缩图')
     const written = await run('write_file', { file: 'assets/shot.png', content: 'x', credit: { source: '自制', license: '自制' } })
     expect(written.result.ok).toBe(false)
@@ -1534,7 +1563,7 @@ describe('用户附件', () => {
     expect((await run('list_materials')).result.warnings).toBeUndefined()
   })
 
-  it('check_film(aspect=materials) 报出用途与入片情况;write_credits 把没进片的附件单列一节', async () => {
+  it('check_film(aspect=materials) 报出用途与入片情况;deliver_assets(kind=credits) 把没进片的附件单列一节', async () => {
     // 没有附件:说清没有可核对的
     expect((await run('check_film', { aspect: 'materials' })).result).toMatchObject({ skipped: true, passes: null })
 
@@ -1550,7 +1579,7 @@ describe('用户附件', () => {
     expect(blocked.result).toMatchObject({ passes: false, errors: 1 })
 
     // credits.md 由登记生成:没进片的附件单列一节;手写被拒
-    const credits = await run('write_credits')
+    const credits = await run('deliver_assets', { kind: 'credits' })
     expect(credits.result).toMatchObject({ ok: true, file: 'credits.md', unused: 1 })
     const text = readFileSync(join(dir, 'credits.md'), 'utf8')
     expect(text).toContain('## 未入片的附件')
@@ -1818,7 +1847,7 @@ describe('剪辑单与门禁', () => {
 
   it('声音片段的 #t= 超过素材自身长度,写剪辑单时就被拦下', async () => {
     await run('write_file', { file: 'shots/one.html', content: PAGE })
-    const sfx = await run('make_sfx', { kind: 'whoosh' })
+    const sfx = await run('make_audio', { kind: 'sfx', variant: 'whoosh' })
     const tooLong = film()
     tooLong.tracks[1]!.clips = [{ id: 'sfx-1', kind: 'audio', src: sfx.result.ref as string, at: 0.3, start: 0, end: 1.5, overrides: [], extra: {} }]
     const blocked = await run('put_film', { film: tooLong })
@@ -1830,7 +1859,7 @@ describe('剪辑单与门禁', () => {
 
   it('render_film:绕过 put_film 写进来的越界片段,渲染前预检就拦下', async () => {
     await run('write_file', { file: 'shots/one.html', content: PAGE })
-    const sfx = await run('make_sfx', { kind: 'whoosh' })
+    const sfx = await run('make_audio', { kind: 'sfx', variant: 'whoosh' })
     // 存量或手改的剪辑单:直接落盘,没走 put_film 的校验
     const hand: FilmDoc = film()
     hand.tracks[1]!.clips = [{ id: 'sfx-1', kind: 'audio', src: sfx.result.ref as string, at: 0.3, start: 0, end: 30, overrides: [], extra: {} }]
@@ -1949,7 +1978,7 @@ describe('剪辑单与门禁', () => {
   })
 
   it('没有成片时做海报明确报错', async () => {
-    const result = await run('make_poster', { at: 1 })
+    const result = await run('deliver_assets', { kind: 'poster', at: 1 })
     expect(result.result.ok).toBe(false)
     expect(result.result.error).toContain('先 render_film')
   })
@@ -2074,7 +2103,7 @@ describe('剪辑单与门禁', () => {
   it('撤销一轮:这一轮新建的文件与出的成片一并撤掉;之前就有的素材留着', async () => {
     openRound()
     await run('write_file', { file: 'shots/one.html', content: PAGE })
-    await run('make_sfx', { kind: 'whoosh' })
+    await run('make_audio', { kind: 'sfx', variant: 'whoosh' })
     closeRound()
     openRound()
     await run('write_file', { file: 'shots/two.html', content: PAGE })
@@ -2214,59 +2243,63 @@ describe('剪辑单与门禁', () => {
     expect(result.result.error).toContain('先 render_film')
   })
 
-  it('make_sfx 落盘并可命中缓存', async () => {
-    const first = await run('make_sfx', { kind: 'whoosh' })
-    const second = await run('make_sfx', { kind: 'whoosh' })
+  it('make_audio(kind=sfx) 落盘并可命中缓存;跨 kind 混传参数报 invalid_args', async () => {
+    const first = await run('make_audio', { kind: 'sfx', variant: 'whoosh' })
+    const second = await run('make_audio', { kind: 'sfx', variant: 'whoosh' })
     expect(first.result.ref).toMatch(/^assets\/[0-9a-f]{16}\.wav$/)
     expect(second.result.ref).toBe(first.result.ref)
+    expect((await run('make_audio', { kind: 'sfx', mood: 'calm', seconds: 2 })).result).toMatchObject({ ok: false, code: 'invalid_args' })
+    expect((await run('make_audio', { kind: 'music', variant: 'whoosh' })).result).toMatchObject({ ok: false, code: 'invalid_args' })
+    expect((await run('make_audio', { kind: 'fetch', prompt: 'rain' })).result).toMatchObject({ ok: false, code: 'invalid_args' })
   })
 
-  it('make_music 走音频注册表落盘,并带回乐谱信息', async () => {
-    const result = await run('make_music', { mood: 'calm', seconds: 2 })
+  it('make_audio(kind=music) 走音频注册表落盘,并带回乐谱信息', async () => {
+    const result = await run('make_audio', { kind: 'music', mood: 'calm', seconds: 2 })
     expect(result.result).toMatchObject({ ok: true, provider: 'synth' })
     expect(result.result.bpm).toBeGreaterThan(30)
     expect(result.result.key).toMatch(/^[A-G]#? (major|minor)$/)
     expect(result.result.ref).toMatch(/^assets\/[0-9a-f]{16}\.wav$/)
   })
 
-  it('make_music 显式给 bpm 就按它生成,越界或非法值明确报错', async () => {
+  it('make_audio(kind=music) 显式给 bpm 就按它生成,越界或非法值明确报错', async () => {
     // 缺省:情绪自带的固定速度(calm 是 66)
-    expect((await run('make_music', { mood: 'calm', seconds: 2 })).result.bpm).toBe(66)
+    expect((await run('make_audio', { kind: 'music', mood: 'calm', seconds: 2 })).result.bpm).toBe(66)
     // 显式给:按给的速度生成,时间线的拍点才和它对得上
-    const fast = await run('make_music', { mood: 'calm', seconds: 2, bpm: 120 })
+    const fast = await run('make_audio', { kind: 'music', mood: 'calm', seconds: 2, bpm: 120 })
     expect(fast.result).toMatchObject({ ok: true, bpm: 120 })
     // 缓存键带上 bpm:同样的参数命中同一份,换个速度就是另一份
-    expect((await run('make_music', { mood: 'calm', seconds: 2, bpm: 120 })).result.ref).toBe(fast.result.ref)
-    expect((await run('make_music', { mood: 'calm', seconds: 2, bpm: 90 })).result.ref).not.toBe(fast.result.ref)
+    expect((await run('make_audio', { kind: 'music', mood: 'calm', seconds: 2, bpm: 120 })).result.ref).toBe(fast.result.ref)
+    expect((await run('make_audio', { kind: 'music', mood: 'calm', seconds: 2, bpm: 90 })).result.ref).not.toBe(fast.result.ref)
     for (const bpm of [0, -60, 500, Number.NaN, 'fast']) {
-      const bad = await run('make_music', { mood: 'calm', seconds: 2, bpm })
+      const bad = await run('make_audio', { kind: 'music', mood: 'calm', seconds: 2, bpm })
       expect(bad.result.ok).toBe(false)
       expect(String(bad.result.error)).toContain('bpm')
     }
   })
 
-  it('make_music 点名没配好的来源就明确报错', async () => {
-    const result = await run('make_music', { mood: 'calm', seconds: 2, provider: 'service' })
+  it('make_audio(kind=music) 点名没配好的来源就明确报错', async () => {
+    const result = await run('make_audio', { kind: 'music', mood: 'calm', seconds: 2, provider: 'service' })
     expect(result.result.ok).toBe(false)
     expect(result.result.error).toContain('MOTIONSHOT_MUSIC_URL')
   })
 
-  it('make_music 定制编制、摇摆量与人性化;不合法的值明确报错', async () => {
-    const thin = await run('make_music', { mood: 'tech', seconds: 4, parts: ['pad', 'bass'], humanize: 0 })
+  it('make_audio(kind=music) 定制编制、摇摆量与人性化;不合法的值明确报错', async () => {
+    const thin = await run('make_audio', { kind: 'music', mood: 'tech', seconds: 4, parts: ['pad', 'bass'], humanize: 0 })
     expect(thin.result).toMatchObject({ ok: true, parts: ['pad', 'bass'] })
-    const swung = await run('make_music', { mood: 'tech', seconds: 4, swing: 0.5 })
+    const swung = await run('make_audio', { kind: 'music', mood: 'tech', seconds: 4, swing: 0.5 })
     expect(swung.result).toMatchObject({ ok: true, swing: 0.5 })
     // 摇摆量进缓存键:换个摇摆量就是另一份音频
-    expect((await run('make_music', { mood: 'tech', seconds: 4, swing: 0.2 })).result.ref).not.toBe(swung.result.ref)
-    expect((await run('make_music', { mood: 'tech', seconds: 4, parts: ['pad'] })).result.parts).toEqual(['pad'])
+    expect((await run('make_audio', { kind: 'music', mood: 'tech', seconds: 4, swing: 0.2 })).result.ref).not.toBe(swung.result.ref)
+    expect((await run('make_audio', { kind: 'music', mood: 'tech', seconds: 4, parts: ['pad'] })).result.parts).toEqual(['pad'])
     for (const bad of [{ parts: ['piano'] }, { swing: 2 }, { swing: -1 }, { humanize: 5 }]) {
-      const failed = await run('make_music', { mood: 'tech', seconds: 4, ...bad })
+      const failed = await run('make_audio', { kind: 'music', mood: 'tech', seconds: 4, ...bad })
       expect(failed.result.ok).toBe(false)
     }
   })
 
-  it('make_music 直接写乐谱:按给的时间与力度演奏,不合规的音符逐条报出来', async () => {
-    const written = await run('make_music', {
+  it('make_audio(kind=music) 直接写乐谱:按给的时间与力度演奏,不合规的音符逐条报出来', async () => {
+    const written = await run('make_audio', {
+      kind: 'music',
       mood: 'calm',
       seconds: 4,
       bpm: 120,
@@ -2277,16 +2310,16 @@ describe('剪辑单与门禁', () => {
     })
     expect(written.result).toMatchObject({ ok: true, notes: 2, bpm: 120 })
     expect(written.result.parts).toEqual(['lead', 'bell'])
-    const bad = await run('make_music', { mood: 'calm', seconds: 4, notes: [{ t: 0, dur: 0.5, pitch: 60, instrument: 'piano' }, { t: 9, dur: 0.5, pitch: 60, instrument: 'lead' }] })
+    const bad = await run('make_audio', { kind: 'music', mood: 'calm', seconds: 4, notes: [{ t: 0, dur: 0.5, pitch: 60, instrument: 'piano' }, { t: 9, dur: 0.5, pitch: 60, instrument: 'lead' }] })
     expect(bad.result.ok).toBe(false)
     // 首行自带第一条问题;全部问题在 details 里
     expect(String(bad.result.error)).toContain('instrument 只能是')
     expect(String(bad.result.details)).toContain('超出片长')
   })
 
-  it('check_cues:配乐带摇摆时说明弱拍要往后挪多少毫秒,正拍不受影响', async () => {
+  it('check_film(aspect=cues):配乐带摇摆时说明弱拍要往后挪多少毫秒,正拍不受影响', async () => {
     await run('write_file', { file: 'shots/one.html', content: PAGE })
-    const music = await run('make_music', { mood: 'bright', seconds: 8, bpm: 120, swing: 0.6 })
+    const music = await run('make_audio', { kind: 'music', mood: 'bright', seconds: 8, bpm: 120, swing: 0.6 })
     expect(music.result).toMatchObject({ ok: true, bpm: 120, swing: 0.6 })
     const withMusic: FilmDoc = {
       ...film(4),
@@ -2296,10 +2329,41 @@ describe('剪辑单与门禁', () => {
       ],
     }
     expect((await run('put_film', { film: withMusic })).result.ok).toBe(true)
-    const cues = await run('check_cues', { beats: [0, 2, 4, 6], bpm: 120 })
+    const cues = await run('check_film', { aspect: 'cues', options: { beats: [0, 2, 4, 6], bpm: 120 } })
     // 速度照样对得上:摇摆不动正拍
     expect(cues.result.audio).toMatchObject({ bpm: 120, consistent: true, swing: 0.6, swingShiftMs: 50 })
     expect(String(cues.result.note)).toContain('弱拍')
+  })
+
+  it('check_film(aspect=beats) 与 cues 缺拍点自动触发测拍并缓存到 .state/beats.json', async () => {
+    await run('write_file', { file: 'shots/one.html', content: PAGE })
+    const music = await run('make_audio', { kind: 'music', mood: 'tech', seconds: 8, bpm: 120 })
+    expect(music.result.ok).toBe(true)
+    const withMusic: FilmDoc = {
+      ...film(4),
+      tracks: [
+        { clips: [{ id: 'shot-one', kind: 'page', src: 'shots/one.html', at: 0, start: 0, end: 4, shot: 'one', overrides: [], extra: {} }] },
+        { id: 'sound', clips: [{ id: 'music', kind: 'audio', src: music.result.ref as string, at: 0, start: 0, end: 7.5, overrides: [], extra: {} }] },
+      ],
+    }
+    expect((await run('put_film', { film: withMusic })).result.ok).toBe(true)
+    // 第一次直接调 aspect=beats:解码并缓存
+    const measured = await run('check_film', { aspect: 'beats', options: { bpmHint: 120 } })
+    expect(measured.result.ok, JSON.stringify(measured.result)).toBe(true)
+    expect(measured.result.cached).toBe(false)
+    expect(typeof measured.result.bpm).toBe('number')
+    // 第二次命中缓存
+    const cached = await run('check_film', { aspect: 'beats' })
+    expect(cached.result.cached).toBe(true)
+    // 清空 beats.json 后直接调 aspect=cues(既没给 beats 也没 timeline.js):自动触发测拍并写缓存
+    workspace.writeJson('beats.json', { items: {} })
+    const autoCues = await run('check_film', { aspect: 'cues', options: { bpm: 120 } })
+    const afterCache = workspace.readJson<{ items?: Record<string, unknown> }>('beats.json', { items: {} })
+    expect(Object.keys(afterCache.items ?? {}).length).toBe(1)
+    if (measured.result.usable) {
+      expect(autoCues.result.ok).toBe(true)
+      expect(autoCues.result.beatsFrom).toBe('beats')
+    }
   })
 
   it('音频来源从 get_workspace 的 capabilities 里读得到:自动顺序、可用性与每项能做什么', async () => {
@@ -2315,7 +2379,7 @@ describe('剪辑单与门禁', () => {
     expect(toolDefinitions.map((tool) => tool.function.name)).not.toContain('list_audio_sources')
   })
 
-  it('find_audio / use_audio:检索候选并按 id 取回', async () => {
+  it('find_audio / make_audio(kind=fetch):检索候选并按 id 取回', async () => {
     const library: AudioSource = {
       id: 'lib',
       name: '素材库',
@@ -2345,7 +2409,7 @@ describe('剪辑单与门禁', () => {
     const candidates = found.result.candidates as Array<{ id: string }>
     expect(candidates[0]?.id).toBe('a1')
 
-    const used = await custom('use_audio', { provider: 'lib', id: 'a1' })
+    const used = await custom('make_audio', { kind: 'fetch', provider: 'lib', id: 'a1' })
     expect(used.result).toMatchObject({ ok: true, provider: 'lib', seconds: 2 })
     expect(used.result.ref).toMatch(/^assets\/[0-9a-f]{16}\.mp3$/)
   })
@@ -2430,14 +2494,15 @@ describe('实拍素材检索', () => {
 })
 
 describe('参考', () => {
-  it('检索并读取内置参考;不存在的 id 给出明确错误', async () => {
-    const list = await run('list_references')
+  it('检索并读取内置参考;不存在的 id 给出明确错误;只传 file 不给 ref 报 invalid_args', async () => {
+    const list = await run('read_reference')
     expect((list.result.references as Array<{ id: string }>).map((ref) => ref.id)).toEqual(
       expect.arrayContaining(['guide:director', 'guide:technique', 'guide:style-keynote']),
     )
     const guide = await run('read_reference', { ref: 'guide:technique' })
     expect(guide.result.text).toContain('window.film')
     expect((await run('read_reference', { ref: 'guide:nope' })).result.ok).toBe(false)
+    expect((await run('read_reference', { file: 'main.js' })).result).toMatchObject({ ok: false, code: 'invalid_args' })
   })
 
   it('范例源码不设门禁:没写策划也读得到,只提一句;读到了带契约说明,并留痕', async () => {
@@ -2708,8 +2773,11 @@ describe('工作区层的对话', () => {
   })
 
   it('只给工作区层的工具', async () => {
-    expect(workspaceScopeTools.map((tool) => tool.name).sort()).toEqual(['ask_user', 'create_film', 'get_workspace', 'list_references', 'log_decision', 'read_reference', 'update_plan', 'update_workspace'])
+    expect(workspaceScopeTools.map((tool) => tool.name).sort()).toEqual(['ask_user', 'create_film', 'get_workspace', 'log_decision', 'read_reference', 'update_workspace'])
     expect((await wsRun('render_film')).result.ok).toBe(false)
+    // 主对话 TOOLS 的 update_workspace 不暴露 plan 字段(保持零增量)
+    const filmUpdate = toolDefinitions.find((tool) => tool.function.name === 'update_workspace')
+    expect((filmUpdate?.function.parameters as { properties?: Record<string, unknown> })?.properties).not.toHaveProperty('plan')
   })
 
   it('get_workspace 只回工作区层与已有的片子,不碰片子里的文件', async () => {
@@ -2737,25 +2805,25 @@ describe('工作区层的对话', () => {
     expect(readWorkspaceInfo(wsDir)?.humanLocks).toBeUndefined()
   })
 
-  it('update_plan 写回整体规划:手改过的行不覆盖也删不掉,force 才覆盖;片子层不能改', async () => {
-    const wrote = await wsRun('update_plan', { note: '先做前三部', films: [{ id: 'p-01', title: '开场', say: '为什么做这件事', seconds: 60 }, { id: 'p-02', title: '核心概念', say: '代码即画面' }] })
+  it('update_workspace(plan) 写回整体规划:手改过的行不覆盖也删不掉,force 才覆盖;片子层不能改', async () => {
+    const wrote = await wsRun('update_workspace', { plan: { note: '先做前三部', films: [{ id: 'p-01', title: '开场', say: '为什么做这件事', seconds: 60 }, { id: 'p-02', title: '核心概念', say: '代码即画面' }] } })
     expect(wrote.result.plan).toMatchObject({ note: '先做前三部', films: [{ id: 'p-01', title: '开场', say: '为什么做这件事', seconds: 60 }, { id: 'p-02', title: '核心概念', say: '代码即画面' }] })
     expect((await wsRun('get_workspace')).result.workspace).toMatchObject({ plan: { films: [{ id: 'p-01' }, { id: 'p-02' }] } })
     // 用户在工作台改过第二行:agent 改不动(锁在 series.json 的 human_locks 里)
     writePlan(wsDir, { ...readPlan(wsDir), humanLocks: ['row:p-02'] })
-    const blocked = await wsRun('update_plan', { films: [{ id: 'p-01', title: '开场', say: '换个说法' }, { id: 'p-02', title: '核心概念', say: 'agent 想改' }] })
+    const blocked = await wsRun('update_workspace', { plan: { films: [{ id: 'p-01', title: '开场', say: '换个说法' }, { id: 'p-02', title: '核心概念', say: 'agent 想改' }] } })
     expect(blocked.result.skipped).toEqual([{ row: 'p-02', reason: '用户在工作台改过这一行' }])
     expect(readPlan(wsDir).films).toMatchObject([{ say: '换个说法' }, { say: '代码即画面' }])
     // 漏掉手改过的行:它还在,位置跟着原来的前一行
-    const dropped = await wsRun('update_plan', { films: [{ id: 'p-03', title: '结尾' }] })
+    const dropped = await wsRun('update_workspace', { plan: { films: [{ id: 'p-03', title: '结尾' }] } })
     expect(dropped.result.kept).toEqual(['p-02'])
     expect(readPlan(wsDir).films.map((row) => row.id)).toEqual(['p-02', 'p-03'])
     // force 才覆盖;覆盖之后那一行的锁摘掉
-    await wsRun('update_plan', { films: [{ id: 'p-02', title: '核心概念', say: '按我说的改' }], force: true })
+    await wsRun('update_workspace', { plan: { films: [{ id: 'p-02', title: '核心概念', say: '按我说的改' }] }, force: true })
     expect(readPlan(wsDir).films[0]).toMatchObject({ say: '按我说的改' })
     expect(readPlan(wsDir).humanLocks).toBeUndefined()
     // 规划只在工作区层改
-    const asFilm = await executeTool('update_plan', { films: [] }, { ...wsCtx(), scope: 'film' }, workspaceScopeTools)
+    const asFilm = await executeTool('update_workspace', { plan: { films: [] } }, { ...wsCtx(), scope: 'film' }, workspaceScopeTools)
     expect(asFilm.result.ok).toBe(false)
   })
 

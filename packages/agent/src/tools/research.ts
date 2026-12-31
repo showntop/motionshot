@@ -1,8 +1,9 @@
 // @motionshot/agent — 事实台账:这部片子要讲的事实从哪来、截至什么时候。
 // 台账只存「结论 + 来源 + 日期」,不存网页正文:正文会把长片上下文撑爆,渲染也不需要它。
 // 它是提示不是门禁:有没有出处由 agent 与用户判断,工具只负责记下来、读得到、查得动。
+import type { FilmWorkspace } from '../film-workspace.js'
 import { modeOf, scriptFileFor } from '../script.js'
-import { done, fail, readText, schema, str, text, type ToolDefinition } from './shared.js'
+import { done, fail, readText, schema, str, text, type ToolDefinition, type ToolRun } from './shared.js'
 
 const RESEARCH_STATE = 'research.json'
 
@@ -161,46 +162,41 @@ export const researchTools: ToolDefinition[] = [
       })
     },
   },
-  {
-    name: 'check_facts',
-    readOnly: true,
-    description:
-      '核对稿子里的数字、金额与日期有没有台账条目对应:把文稿(缺省读执行文档——文案驱动读 script.md,画面驱动读 storyboard.md;两份都没有就读 treatment.md)里的百分比、金额、日期与带单位的量抽出来,看台账里有没有提到同一个数(结论、备注或来源日期里出现都算);也报出文稿里有没有写「截至某天」。这是提示不是门禁:台账里有不代表核实过,没有也不一定是错的——要么 add_research 补一条,要么改稿,要么在交付说明里写明。',
-    parameters: schema({ text: str('要核对的文稿;可空,缺省读执行文档(script.md / storyboard.md)') }),
-    async run(args, ctx) {
-      const given = typeof args.text === 'string' && args.text.trim() ? args.text : null
-      const preferred = scriptFileFor(modeOf(ctx.workspace))
-      const defaultValue = readText(ctx.workspace.path(preferred)) ?? readText(ctx.workspace.path('treatment.md'))
-      const defaultFile = readText(ctx.workspace.path(preferred)) !== null ? preferred : 'treatment.md'
-      const source = given ?? defaultValue
-      if (source === null) return fail('没有执行文档也没有 treatment.md,而且没给 text:不知道要核对哪份稿子')
-      const entries = activeEntries(ledgerOf(ctx))
-      // 台账里出现同一个数就算有对应条目:结论、备注或来源日期里出现都算;空白先去掉,「1.2 美元」与「1.2美元」是同一个数
-      const haystack = entries.map((entry) => `${entry.claim} ${entry.note ?? ''} ${entry.publishedAt ?? ''}`).join('\n').replace(/\s+/g, '')
-      const tokens = claimTokens(source)
-      const unmatched = tokens.filter((item) => !haystack.includes(item.token))
-      const unsourced = entries.filter((entry) => entry.status === 'unsourced').length
-      const notes: string[] = []
-      if (entries.length === 0) {
-        notes.push('台账是空的:这些数字都没有出处。要么 add_research 补来源,要么改稿,要么在交付说明里写明来源与截至日期。')
-      } else if (unmatched.length > 0) {
-        notes.push(`有 ${unmatched.length} 个数在台账里找不到对应条目:补一条 add_research,或改稿,或在交付说明里写明出处。`)
-      } else if (tokens.length > 0) {
-        notes.push('稿子里的数字都能在台账里找到对应条目;台账里有来源的才算核实过。')
-      }
-      // 交付说明要带「截至某天」:缺了就提醒(只报告,不拦)
-      const asOf = AS_OF.test(source)
-      if (!asOf) notes.push('这份文稿里没有「截至 YYYY-MM-DD」:交付说明要带上截至日期(用【当前状态】里给的今天,或台账里来源的截至日期),不要凭印象写年份。')
-      return done({
-        source: given ? 'text' : defaultFile,
-        total: tokens.length,
-        matched: tokens.length - unmatched.length,
-        unmatched: unmatched.slice(0, 20),
-        ledger: entries.length,
-        unsourced,
-        asOf,
-        ...(notes.length > 0 ? { note: notes.join(' ') } : {}),
-      })
-    },
-  },
 ]
+
+/** check_film(aspect="facts"):核对稿子里的数字、金额与日期在事实台账里有没有对应条目 */
+export async function runCheckFacts(args: Record<string, unknown>, ctx: { workspace: FilmWorkspace }): Promise<ToolRun> {
+  const given = typeof args.text === 'string' && args.text.trim() ? args.text : null
+  const preferred = scriptFileFor(modeOf(ctx.workspace))
+  const defaultValue = readText(ctx.workspace.path(preferred)) ?? readText(ctx.workspace.path('treatment.md'))
+  const defaultFile = readText(ctx.workspace.path(preferred)) !== null ? preferred : 'treatment.md'
+  const source = given ?? defaultValue
+  if (source === null) return fail('没有执行文档也没有 treatment.md,而且没给 text:不知道要核对哪份稿子')
+  const entries = activeEntries(ledgerOf(ctx))
+  // 台账里出现同一个数就算有对应条目:结论、备注或来源日期里出现都算;空白先去掉,「1.2 美元」与「1.2美元」是同一个数
+  const haystack = entries.map((entry) => `${entry.claim} ${entry.note ?? ''} ${entry.publishedAt ?? ''}`).join('\n').replace(/\s+/g, '')
+  const tokens = claimTokens(source)
+  const unmatched = tokens.filter((item) => !haystack.includes(item.token))
+  const unsourced = entries.filter((entry) => entry.status === 'unsourced').length
+  const notes: string[] = []
+  if (entries.length === 0) {
+    notes.push('台账是空的:这些数字都没有出处。要么 add_research 补来源,要么改稿,要么在交付说明里写明来源与截至日期。')
+  } else if (unmatched.length > 0) {
+    notes.push(`有 ${unmatched.length} 个数在台账里找不到对应条目:补一条 add_research,或改稿,或在交付说明里写明出处。`)
+  } else if (tokens.length > 0) {
+    notes.push('稿子里的数字都能在台账里找到对应条目;台账里有来源的才算核实过。')
+  }
+  // 交付说明要带「截至某天」:缺了就提醒(只报告,不拦)
+  const asOf = AS_OF.test(source)
+  if (!asOf) notes.push('这份文稿里没有「截至 YYYY-MM-DD」:交付说明要带上截至日期(用【当前状态】里给的今天,或台账里来源的截至日期),不要凭印象写年份。')
+  return done({
+    source: given ? 'text' : defaultFile,
+    total: tokens.length,
+    matched: tokens.length - unmatched.length,
+    unmatched: unmatched.slice(0, 20),
+    ledger: entries.length,
+    unsourced,
+    asOf,
+    ...(notes.length > 0 ? { note: notes.join(' ') } : {}),
+  })
+}

@@ -16,7 +16,7 @@ import { reviewLlmFromEnv } from '../providers.js'
 import { LLMTimeoutError } from '../llm.js'
 import { partSpan } from './parts.js'
 import { densityOf, localScripts } from './checks.js'
-import { POSTER, clipProblems, commitFilm, done, fail, fileHash, fillOpenClips, filmProblems, guardedOut, mediaIssues, num, numbers, qualityProfile, schema, str, text, tryRead, type ToolDefinition } from './shared.js'
+import { POSTER, clipProblems, commitFilm, done, fail, fileHash, fillOpenClips, filmProblems, guardedOut, mediaIssues, num, numbers, qualityProfile, schema, str, text, tryRead, type ToolDefinition, type ToolRun } from './shared.js'
 import type { FilmWorkspace } from '../film-workspace.js'
 import { lookStatus, modeOf, scriptStatus } from '../script.js'
 
@@ -913,29 +913,26 @@ export const filmTools: ToolDefinition[] = [
       )
     },
   },
-  {
-    name: 'make_poster',
-    description: `从最近渲染的成片取一帧做成海报,写成 ${POSTER}(交付物之一)。成片与时刻都没变时直接用缓存。`,
-    parameters: schema({ at: num('取成片第几秒的画面'), out: str(`输出文件名,缺省 ${POSTER}`) }),
-    async run(args, ctx) {
-      const { workspace } = ctx
-      const out = args.out && typeof args.out === 'string' ? args.out : POSTER
-      // 海报不能盖掉剪辑单或锚点表:那两份只能由 put_film / voice_cues 维护
-      const guarded = guardedOut(workspace, out)
-      if (guarded) return fail(guarded)
-      const source = workspace.rendered()?.out ?? workspace.outName()
-      if (!existsSync(workspace.path(source))) return fail(`成片不存在:${source}(先 render_film)`)
-      const info = statSync(workspace.path(source))
-      const at = typeof args.at === 'number' && args.at >= 0 ? args.at : Math.round((((await probe(workspace.path(source))).duration || 1) / 2) * 100) / 100
-      const key = shortHash('poster', out, String(at), String(info.size), String(info.mtimeMs))
-      if (workspace.cached(key) && existsSync(workspace.path(out))) return done({ poster: out, at, cached: true })
-      // 取帧是外部写手:先落到缓存目录,再按内容记账搬进片子;暂存名带随机后缀,并行时不共用一个路径
-      const staged = `${STATE_DIR}/cache/staged/poster-${randomUUID().slice(0, 8)}${extname(out) || '.png'}`
-      mkdirSync(dirname(workspace.path(staged)), { recursive: true })
-      await grabFrame(workspace.path(source), at, workspace.path(staged))
-      workspace.adopt(out, workspace.path(staged))
-      workspace.remember(key, out)
-      return done({ poster: out, at, cached: false })
-    },
-  },
 ]
+
+/** deliver_assets(kind="poster"|"all"):从最近渲染的成片取一帧做成海报 */
+export async function runMakePoster(args: { at?: unknown; out?: unknown }, ctx: { workspace: FilmWorkspace }): Promise<ToolRun> {
+  const { workspace } = ctx
+  const out = args.out && typeof args.out === 'string' && args.out.trim() ? args.out.trim() : POSTER
+  // 海报不能盖掉剪辑单或锚点表:那两份只能由 put_film / voice_cues 维护
+  const guarded = guardedOut(workspace, out)
+  if (guarded) return fail(guarded)
+  const source = workspace.rendered()?.out ?? workspace.outName()
+  if (!existsSync(workspace.path(source))) return fail(`成片不存在:${source}(先 render_film)`)
+  const info = statSync(workspace.path(source))
+  const at = typeof args.at === 'number' && args.at >= 0 ? args.at : Math.round((((await probe(workspace.path(source))).duration || 1) / 2) * 100) / 100
+  const key = shortHash('poster', out, String(at), String(info.size), String(info.mtimeMs))
+  if (workspace.cached(key) && existsSync(workspace.path(out))) return done({ poster: out, at, cached: true })
+  // 取帧是外部写手:先落到缓存目录,再按内容记账搬进片子;暂存名带随机后缀,并行时不共用一个路径
+  const staged = `${STATE_DIR}/cache/staged/poster-${randomUUID().slice(0, 8)}${extname(out) || '.png'}`
+  mkdirSync(dirname(workspace.path(staged)), { recursive: true })
+  await grabFrame(workspace.path(source), at, workspace.path(staged))
+  workspace.adopt(out, workspace.path(staged))
+  workspace.remember(key, out)
+  return done({ poster: out, at, cached: false })
+}

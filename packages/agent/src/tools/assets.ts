@@ -14,14 +14,14 @@ import { done, fail, num, schema, stamp, str, text, tryRead, type ToolDefinition
 const MUSIC_BPM_MIN = 30
 const MUSIC_BPM_MAX = 240
 
-/** 配乐的生成记录:check_cues 靠它核对时间线声明的速度,不用从音频里猜 */
+/** 配乐的生成记录:check_film(aspect="cues") 靠它核对时间线声明的速度,不用从音频里猜 */
 export interface MusicRecord {
   mood: string
   seconds: number
   provider: string
   bpm?: number
   key?: string
-  /** 摇摆量 0–1:弱拍八分音符被推迟,正拍不动;check_cues 靠它解释弱拍上的切点 */
+  /** 摇摆量 0–1:弱拍八分音符被推迟,正拍不动;check_film(aspect="cues") 靠它解释弱拍上的切点 */
   swing?: number
   at: string
 }
@@ -230,30 +230,102 @@ export const assetTools: ToolDefinition[] = [
     },
   },
   {
-    name: 'make_music',
-    description: `渲染一段背景音乐。mood:${MUSIC_MOODS.map((mood) => mood.id).join(' / ')}。provider 不填就走自动来源(本地采样或代码合成);外部与付费来源必须点名,可用来源看 get_workspace 的 capabilities.audio.providers(每项带 kinds / cost / available)。prompt 给生成式服务用,本地乐谱忽略。sections 给段落能量(0–1),配乐会在高点推上去、收尾收回来。bpm 决定速度:画面要卡拍时先定 bpm,时间线的拍点按它排,再用 check_cues 核对(它会实测音频里的速度)。parts 定制编制(不填按情绪的缺省编制)。swing 是摇摆量:只推迟弱拍八分音符,正拍不动,卡拍不受影响。humanize 是人性化强度,缺省 0.5;要完全机械就传 0。notes 直接写乐谱(给了就不再生成音符,时间用秒)。一段最多 ${MUSIC_MAX_SECONDS} 秒:长片按制作段落生成,每段一段;超过 2 分钟自动压成 flac。`,
+    name: 'make_audio',
+    description:
+      `生成或取回音频并写进 assets/(自动登记许可):` +
+      `kind=music 渲染配乐(必填 mood/seconds,最长 ${MUSIC_MAX_SECONDS}s,超 2 分钟压 flac;可用 bpm/sections/parts/swing/humanize/notes/prompt/provider/seed;外部来源需点名 provider);` +
+      `kind=sfx 合成或生成音效(代码合成给 variant:${SFX_KINDS.map((k) => `${k}(${SFX_SECONDS[k]}s)`).join('/')},外部来源给 prompt,可带 provider/seed;选型细则见 guide:audio);` +
+      `kind=fetch 按 find_audio 的候选取回现成音频(必填 provider/id)。按 kind 严格校验参数,混传会报 invalid_args。`,
     parameters: schema(
       {
-        mood: str('情绪', { enum: MUSIC_MOODS.map((mood) => mood.id) }),
-        seconds: num('时长(秒)'),
-        bpm: num(`速度(每分钟拍数),可空;缺省按情绪的固定速度(${MUSIC_MOODS.map((mood) => `${mood.id} ${mood.bpm}`).join('、')})。要卡拍就显式给,范围 ${MUSIC_BPM_MIN}–${MUSIC_BPM_MAX}`),
-        provider: str('音频来源 ID,可空;可用值见 get_workspace 的 capabilities.audio.providers'),
-        prompt: str('给生成式服务的提示词,可空;本地来源忽略'),
-        sections: { type: 'array', items: { type: 'object' }, description: '段落 [{ at, energy }],energy 0–1;缺省:轻起、推上、高点、收尾' },
-        parts: { type: 'array', items: { type: 'string' }, description: `编制:只让这些声部发声,可空;可用:${MUSIC_INSTRUMENTS.join(' / ')}` },
-        swing: num('摇摆量 0–1,可空;0 是平直的八分音符,1 把弱拍推到三连音位置;正拍不动,卡拍不受影响'),
-        humanize: num('人性化强度 0–1,可空;缺省 0.5(起音、力度、时值随机浮动),0 是完全机械'),
-        notes: { type: 'array', items: { type: 'object' }, description: `直接写乐谱,可空;给了就不再生成音符。每个音符 { t(起音秒), dur(时值秒), pitch(MIDI 0–127,60 是中央 C), vel?(力度 0–1), pan?(-1 到 1), instrument };instrument 只能是:${MUSIC_INSTRUMENTS.join(' / ')}。要按拍写就先换算成秒(60 / bpm × 拍数)` },
-        seed: num('随机种子:换一个种子就是另一版编曲'),
+        kind: str('music / sfx / fetch', { enum: ['music', 'sfx', 'fetch'] }),
+        provider: str('音频来源 ID(fetch 必填,用 find_audio 的 source;music/sfx 可空,外部来源需点名)'),
+        id: str('fetch 必填:find_audio 的候选 id'),
+        mood: str('music 必填:情绪', { enum: MUSIC_MOODS.map((mood) => mood.id) }),
+        seconds: num('music 必填:时长(秒)'),
+        bpm: num(`music:速度(${MUSIC_BPM_MIN}–${MUSIC_BPM_MAX} BPM),卡拍时显式给`),
+        sections: { type: 'array', items: { type: 'object' }, description: 'music:段落能量 [{ at, energy }],energy 0–1' },
+        parts: { type: 'array', items: { type: 'string' }, description: `music:编制声部(${MUSIC_INSTRUMENTS.join('/')})` },
+        swing: num('music:摇摆量 0–1(仅推迟弱拍八分音符,正拍不动)'),
+        humanize: num('music:人性化强度 0–1(缺省 0.5,0 为机械)'),
+        notes: { type: 'array', items: { type: 'object' }, description: 'music:直接写乐谱 [{ t, dur, pitch, vel?, pan?, instrument }]' },
+        variant: str('sfx:代码合成音效种类', { enum: SFX_KINDS }),
+        prompt: str('music/sfx:给外部生成式服务的提示词,本地合成忽略'),
+        seed: num('music/sfx:随机种子(换种子得另一版变体)'),
       },
-      ['mood', 'seconds'],
+      ['kind'],
     ),
     async run(args, ctx) {
+      const kind = typeof args.kind === 'string' ? args.kind : ''
+      const ALLOWED: Record<string, readonly string[]> = {
+        music: ['kind', 'mood', 'seconds', 'bpm', 'provider', 'prompt', 'sections', 'parts', 'swing', 'humanize', 'notes', 'seed'],
+        sfx: ['kind', 'variant', 'prompt', 'provider', 'seed'],
+        fetch: ['kind', 'provider', 'id'],
+      }
+      const allowed = ALLOWED[kind]
+      if (!allowed) return fail('kind 只能是:music / sfx / fetch', undefined, { code: 'invalid_args' })
+      const wrongKeys = Object.keys(args).filter((key) => args[key] !== undefined && args[key] !== null && !allowed.includes(key))
+      if (wrongKeys.length > 0) {
+        return fail(`make_audio(kind=${kind}) 不接受这些参数:${wrongKeys.join('、')}。可用参数:${allowed.join(' / ')}`, undefined, {
+          code: 'invalid_args',
+          retry_hint: `kind=${kind} 可用参数:${allowed.join(', ')}`,
+        })
+      }
+
       const audio = ctx.capabilities.audio
+      if (kind === 'fetch') {
+        const provider = typeof args.provider === 'string' ? args.provider.trim() : ''
+        const id = typeof args.id === 'string' ? args.id.trim() : ''
+        if (!provider || !id) return fail('make_audio(kind=fetch) 必须同时给 provider(find_audio 的 source) 与 id', undefined, { code: 'invalid_args' })
+        let rendered: AudioRender
+        try {
+          rendered = await audio.fetch(id, provider)
+        } catch (error) {
+          return fail(error)
+        }
+        const key = shortHash('audio', provider, id, rendered.provider)
+        const { ref } = ctx.workspace.writeAsset(rendered.bytes, rendered.ext, key)
+        for (const credit of rendered.credits) ctx.workspace.addCredit({ file: ref, source: credit.source, license: credit.license, ...(credit.url ? { url: credit.url } : {}) })
+        return done({ ref, provider: rendered.provider, ...(rendered.seconds !== undefined ? { seconds: rendered.seconds } : {}) })
+      }
+
+      if (kind === 'sfx') {
+        if (!audio.available) return fail(`音效不可用:${audio.reason ?? '没有可用来源'}(继续用代码画面出片)`)
+        const variant = typeof args.variant === 'string' ? args.variant : ''
+        const prompt = typeof args.prompt === 'string' ? args.prompt.trim() : ''
+        if (variant && !isSfxKind(variant)) return fail(`variant 只能是:${SFX_KINDS.join(' / ')}`, undefined, { code: 'invalid_args' })
+        if (!variant && !prompt) return fail('make_audio(kind=sfx) 需要给 variant(代码合成)或 prompt(外部来源)', undefined, { code: 'invalid_args' })
+        const provider = typeof args.provider === 'string' ? args.provider.trim() : ''
+        const seed = typeof args.seed === 'number' ? args.seed : 0
+        let rendered: AudioRender
+        try {
+          rendered = await audio.generate({
+            kind: 'sfx',
+            ...(variant ? { variant } : {}),
+            ...(prompt ? { prompt } : {}),
+            seed,
+          }, provider || undefined)
+        } catch (error) {
+          return fail(error)
+        }
+        const key = shortHash('sfx', variant || prompt, String(seed), rendered.provider)
+        const { ref } = ctx.workspace.writeAsset(rendered.bytes, rendered.ext, key)
+        for (const credit of rendered.credits) ctx.workspace.addCredit({ file: ref, source: credit.source, license: credit.license, ...(credit.url ? { url: credit.url } : {}) })
+        const seconds = rendered.seconds ?? (variant && isSfxKind(variant) ? SFX_SECONDS[variant] : undefined)
+        return done({
+          ref,
+          ...(seconds !== undefined ? { seconds } : {}),
+          ...(rendered.fallback ? { fallback: rendered.fallback } : {}),
+        })
+      }
+
+      // kind === 'music'
       if (!audio.available) return fail(`配乐不可用:${audio.reason ?? '没有可用来源'}(继续用代码画面出片,不要向用户要密钥)`)
-      const mood = text(args, 'mood')
+      const mood = typeof args.mood === 'string' ? args.mood : ''
+      if (!mood) return fail('make_audio(kind=music) 缺必填参数 mood', undefined, { code: 'invalid_args' })
+      if (!isMusicMood(mood)) return fail(`mood 只能是:${MUSIC_MOODS.map((item) => item.id).join(' / ')}`, undefined, { code: 'invalid_args' })
+      if (args.seconds === undefined || args.seconds === null) return fail('make_audio(kind=music) 缺必填参数 seconds', undefined, { code: 'invalid_args' })
       const seconds = Number(args.seconds)
-      if (!isMusicMood(mood)) return fail(`mood 只能是:${MUSIC_MOODS.map((item) => item.id).join(' / ')}`)
       if (!(seconds > 0)) return fail('seconds 必须大于 0')
       if (seconds > MUSIC_MAX_SECONDS) return fail(`一段配乐最多 ${MUSIC_MAX_SECONDS} 秒:长片按制作段落生成,每段一段`)
       // 速度显式给才生效:给了就校验范围,不给就用情绪的固定速度
@@ -296,7 +368,7 @@ export const assetTools: ToolDefinition[] = [
       const key = shortHash('music', JSON.stringify(request), rendered.provider)
       const { ref } = ctx.workspace.writeAsset(rendered.bytes, rendered.ext, key)
       for (const credit of rendered.credits) ctx.workspace.addCredit({ file: ref, source: credit.source, license: credit.license, ...(credit.url ? { url: credit.url } : {}) })
-      // 记下这段配乐实际的速度:check_cues 用它核对时间线的拍点
+      // 记下这段配乐实际的速度:check_film(aspect="cues") 用它核对时间线的拍点
       rememberMusic(ctx.workspace, ref, {
         mood,
         seconds,
@@ -320,51 +392,10 @@ export const assetTools: ToolDefinition[] = [
     },
   },
   {
-    name: 'make_sfx',
-    description: `做一个音效。kind:${SFX_KINDS.map((kind) => `${kind} ${SFX_SECONDS[kind]}s`).join(' / ')}(代码合成用,后面是时长);provider 不填默认代码合成,换外部来源时给 prompt(可用来源看 get_workspace 的 capabilities.audio.providers)。seed 换一个就是同一类的另一个声音。
-选型:转场、章节切换、落版这类"要听见一声"的地方,用有起音和尾音的 riser / impact / thud / ding / whoosh;click / tick 只有几十毫秒,是个裸脉冲,适合界面细节点一下,拿它做转场听感就是突兀的"咔哒"。同一个音效不要原样复用三次以上:换 seed 做成两三种变体交替,或换别的 kind,否则听感机械。音效别和旁白起音放在同一刻,让路曲线会把配乐压到谷底,那一声会裸露出来(review_film 会报)。`,
-    parameters: schema({
-      kind: str('音效种类(代码合成用)', { enum: SFX_KINDS }),
-      prompt: str('给外部来源的声音描述,如 "rain on a tin roof";代码合成忽略'),
-      provider: str('音频来源 ID,可空;缺省 synth'),
-      seed: num('随机种子,可空'),
-    }),
-    async run(args, ctx) {
-      const audio = ctx.capabilities.audio
-      if (!audio.available) return fail(`音效不可用:${audio.reason ?? '没有可用来源'}(继续用代码画面出片)`)
-      const kind = typeof args.kind === 'string' ? args.kind : ''
-      const prompt = typeof args.prompt === 'string' ? args.prompt.trim() : ''
-      if (kind && !isSfxKind(kind)) return fail(`kind 只能是:${SFX_KINDS.join(' / ')}`)
-      if (!kind && !prompt) return fail('给 kind(代码合成)或 prompt(外部来源)')
-      const provider = typeof args.provider === 'string' ? args.provider.trim() : ''
-      const seed = typeof args.seed === 'number' ? args.seed : 0
-      let rendered: AudioRender
-      try {
-        rendered = await audio.generate({
-          kind: 'sfx',
-          ...(kind ? { variant: kind } : {}),
-          ...(prompt ? { prompt } : {}),
-          seed,
-        }, provider || undefined)
-      } catch (error) {
-        return fail(error)
-      }
-      const key = shortHash('sfx', kind || prompt, String(seed), rendered.provider)
-      const { ref } = ctx.workspace.writeAsset(rendered.bytes, rendered.ext, key)
-      for (const credit of rendered.credits) ctx.workspace.addCredit({ file: ref, source: credit.source, license: credit.license, ...(credit.url ? { url: credit.url } : {}) })
-      const seconds = rendered.seconds ?? (kind && isSfxKind(kind) ? SFX_SECONDS[kind] : undefined)
-      return done({
-        ref,
-        ...(seconds !== undefined ? { seconds } : {}),
-        ...(rendered.fallback ? { fallback: rendered.fallback } : {}),
-      })
-    },
-  },
-  {
     name: 'find_audio',
     readOnly: true,
     description:
-      '检索现成的音乐/音效(Freesound、Jamendo 等):返回时长、标签、许可与试听地址。选定后用 use_audio 按 id 取回。生成式来源不在这里,直接用 make_music / make_sfx。',
+      '检索现成的音乐/音效(Freesound、Jamendo 等):返回时长、标签、许可与试听地址。选定后用 make_audio(kind="fetch", provider, id) 取回。生成式来源不在这里,直接用 make_audio(kind="music"|"sfx")。',
     parameters: schema({
       query: str('关键词:情绪、乐器、场景,如 "rain ambience"、"lofi piano"'),
       kind: str('music / sfx,缺省 sfx', { enum: ['music', 'sfx'] }),
@@ -386,29 +417,6 @@ export const assetTools: ToolDefinition[] = [
         return fail(error)
       }
       return done({ kind, source: candidates[0]?.source ?? provider, candidates })
-    },
-  },
-  {
-    name: 'use_audio',
-    description: '按 find_audio 的候选 id 取回音频并写进 assets/;provider 用候选里的 source。',
-    parameters: schema({
-      provider: str('来源 ID(find_audio 结果里的 source)'),
-      id: str('候选 id'),
-    }, ['provider', 'id']),
-    async run(args, ctx) {
-      const audio = ctx.capabilities.audio
-      const provider = text(args, 'provider').trim()
-      const id = text(args, 'id').trim()
-      let rendered: AudioRender
-      try {
-        rendered = await audio.fetch(id, provider)
-      } catch (error) {
-        return fail(error)
-      }
-      const key = shortHash('audio', provider, id, rendered.provider)
-      const { ref } = ctx.workspace.writeAsset(rendered.bytes, rendered.ext, key)
-      for (const credit of rendered.credits) ctx.workspace.addCredit({ file: ref, source: credit.source, license: credit.license, ...(credit.url ? { url: credit.url } : {}) })
-      return done({ ref, provider: rendered.provider, ...(rendered.seconds !== undefined ? { seconds: rendered.seconds } : {}) })
     },
   },
 ]
