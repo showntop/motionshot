@@ -31,28 +31,28 @@ describe('设置:.env 的改写、校验与脱敏', () => {
     expect(formatEnvValue('K', ' plain ')).toBe('plain')
     expect(formatEnvValue('K', 'a#b')).toBe('"a#b"')
     expect(formatEnvValue('K', '')).toBe('')
-    for (const bad of ['a"b', "a'b", 'a\\b', 'a\nb']) expect(() => formatEnvValue('K', bad)).toThrow('不能有引号')
+    for (const bad of ['a"b', "a'b", 'a\\b', 'a\nb']) expect(() => formatEnvValue('K', bad)).toThrow('cannot contain quotes')
   })
 
   it('校验:只认设置里的键;地址必须是 http(s);模型的密钥与模型名按现值合起来看', () => {
     expect(validateSettings({ MOTIONSHOT_TTS_MODEL: ' tts-1 ' })).toEqual({ MOTIONSHOT_TTS_MODEL: 'tts-1' })
     expect(() => validateSettings({ MOTIONSHOT_LLM_KEY: 'k', MOTIONSHOT_LLM_MODEL: 'm', MOTIONSHOT_TTS_KEY: undefined, junk: 'x' }, {})).toThrow(
-      '不认识的设置项:junk',
+      'Unknown setting: junk',
     )
-    expect(() => validateSettings({ MOTIONSHOT_LLM_BASE_URL: 'ftp://x' })).toThrow('http(s) 地址')
-    expect(() => validateSettings({ MOTIONSHOT_LLM_BASE_URL: 'not a url' })).toThrow('http(s) 地址')
+    expect(() => validateSettings({ MOTIONSHOT_LLM_BASE_URL: 'ftp://x' })).toThrow('http(s) URL')
+    expect(() => validateSettings({ MOTIONSHOT_LLM_BASE_URL: 'not a url' })).toThrow('http(s) URL')
     // 只提交模型名:现有的没有密钥,合起来还是缺一半
-    expect(() => validateSettings({ MOTIONSHOT_LLM_MODEL: 'm' }, {})).toThrow('一起填')
+    expect(() => validateSettings({ MOTIONSHOT_LLM_MODEL: 'm' }, {})).toThrow('set together')
     // 密钥来自别的入口时,模型名可以单独存在(多家入口共用一套设置页)
     expect(validateSettings({ MOTIONSHOT_LLM_MODEL: 'glm-5.4' }, {}, { MOTIONSHOT_LLM_PROVIDER_GLM_KEY: 'k' })).toEqual({ MOTIONSHOT_LLM_MODEL: 'glm-5.4' })
     // 现有的已经有密钥:只换模型名可以;把模型名清掉不行
     expect(validateSettings({ MOTIONSHOT_LLM_MODEL: 'm2' }, { MOTIONSHOT_LLM_KEY: 'k', MOTIONSHOT_LLM_MODEL: 'm1' })).toEqual({ MOTIONSHOT_LLM_MODEL: 'm2' })
-    expect(() => validateSettings({ MOTIONSHOT_LLM_MODEL: '' }, { MOTIONSHOT_LLM_KEY: 'k', MOTIONSHOT_LLM_MODEL: 'm1' })).toThrow('一起填')
+    expect(() => validateSettings({ MOTIONSHOT_LLM_MODEL: '' }, { MOTIONSHOT_LLM_KEY: 'k', MOTIONSHOT_LLM_MODEL: 'm1' })).toThrow('set together')
     // 两个都清掉是"不配模型",可以
     expect(validateSettings({ MOTIONSHOT_LLM_KEY: '', MOTIONSHOT_LLM_MODEL: '' }, { MOTIONSHOT_LLM_KEY: 'k', MOTIONSHOT_LLM_MODEL: 'm1' })).toEqual({ MOTIONSHOT_LLM_KEY: '', MOTIONSHOT_LLM_MODEL: '' })
-    expect(() => validateSettings({ MOTIONSHOT_LLM_KEY: 'sk"1' })).toThrow('不能有引号')
-    expect(() => validateSettings(null)).toThrow('需要 values 对象')
-    expect(() => validateSettings([])).toThrow('需要 values 对象')
+    expect(() => validateSettings({ MOTIONSHOT_LLM_KEY: 'sk"1' })).toThrow('cannot contain quotes')
+    expect(() => validateSettings(null)).toThrow('Expected a values object')
+    expect(() => validateSettings([])).toThrow('Expected a values object')
   })
 
   it('视图:普通项给原文,密钥只给配了没有;来自启动环境的键单列', () => {

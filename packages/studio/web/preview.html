@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><title>实时预览</title>
+<html lang="en"><head><meta charset="utf-8"><title>Live preview</title>
 <style>
 html,body{margin:0;height:100%;background:#0b0f14;overflow:hidden}
 #stage{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);overflow:hidden;background:#0b0f14}
@@ -103,7 +103,7 @@ addEventListener('message', (event) => {
 })
 
 fetch(`/api/workspaces/${encodeURIComponent(workspace)}/films/${encodeURIComponent(film)}`).then((res) => res.json()).then(build, (error) => {
-  stage.textContent = `预览读不到剪辑单:${error.message}`
+  stage.textContent = `Preview could not load the cut: ${error.message}`
   stage.style.color = '#c9d3dc'
   stage.style.padding = '24px'
   stage.style.width = '360px'
