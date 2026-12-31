@@ -14,7 +14,7 @@ import { lemoPackInfo, listReferences, styleLibInfo, type ReferenceOptions } fro
 import { type CheckpointDecision, type PlanOption, type StyleOption } from '@motionshot/protocol'
 import type { HumanDecisions, LibraryRecord } from '@motionshot/store'
 import { capabilitySummary, createCapabilities, type Capabilities } from '@motionshot/capabilities'
-import { executeTool, qualityProfile, readOnlyToolNames, toolDefinitionsOf, toolNote, autoReply, tryRead, type Pause, type ToolContext, type ToolDefinition, type ToolRun, type WriteGuard } from './tools/index.js'
+import { executeTool, filmStageOf, maxFilmStage, qualityProfile, readOnlyToolNames, resolveFilmTools, toolDefinitionsOf, toolNote, autoReply, tryRead, type FilmStage, type Pause, type ToolContext, type ToolDefinition, type ToolRun, type WriteGuard } from './tools/index.js'
 import { systemPrompt } from './prompt.js'
 import { audioSources } from './audio.js'
 import { budgetVerdict, costBudgetFromEnv, currencyFromEnv, estimateCost, formatCost, paidToolThresholdFromEnv, pricesFromEnv, toolCostsFromEnv, type CostBudget } from './cost.js'
@@ -249,6 +249,47 @@ function streamAttributes(stream: LLMStreamStats | undefined, outcome?: LLMStrea
   }
 }
 
+/**
+ * 拼入主对话系统提示末尾的能力简表:保留已配置/可用供应商的要点,未配置供应商压缩为紧凑 ID 列表,
+ * 避免每步重发 ~2.6K 字未配置项的许可与原因说明(全量详情仍由 get_workspace 返回)。
+ */
+export function compactCapabilitySummary(capabilities: Capabilities): Record<string, unknown> {
+  const full = capabilitySummary(capabilities)
+  const ttsReady = full.tts.providers
+    .filter((provider) => provider.available)
+    .map((provider) => (provider.label && provider.label !== provider.id ? { id: provider.id, label: provider.label } : provider.id))
+  const ttsUnconfigured = full.tts.providers.filter((provider) => !provider.available).map((provider) => provider.id)
+  const audioReady = full.audio.providers
+    .filter((provider) => provider.available)
+    .map((provider) => ({
+      id: provider.id,
+      kinds: provider.kinds,
+      modes: provider.modes,
+      cost: provider.cost,
+      ...(provider.maxSeconds ? { maxSeconds: provider.maxSeconds } : {}),
+    }))
+  const audioUnconfigured = full.audio.providers.filter((provider) => !provider.available).map((provider) => provider.id)
+  return {
+    stock: full.stock.available,
+    image: full.image.available,
+    stt: full.stt.available,
+    tts: {
+      available: full.tts.available,
+      default: full.tts.default,
+      ...(full.tts.reason ? { reason: full.tts.reason } : {}),
+      ready: ttsReady,
+      ...(ttsUnconfigured.length > 0 ? { unconfigured: ttsUnconfigured } : {}),
+    },
+    audio: {
+      available: full.audio.available,
+      ...(full.audio.reason ? { reason: full.audio.reason } : {}),
+      auto: full.audio.auto,
+      ready: audioReady,
+      ...(audioUnconfigured.length > 0 ? { unconfigured: audioUnconfigured } : {}),
+    },
+  }
+}
+
 export class Agent {
   readonly options: AgentOptions
   readonly workspace: FilmWorkspace
@@ -270,6 +311,8 @@ export class Agent {
   private signatures = new Map<string, { seen: number; lastResult?: string; same: number; settled?: string; lastOk?: boolean }>()
   /** 折叠边界按批推进:两次折叠之间前缀不变,网关的自动前缀缓存才命中 */
   private foldState: FoldState = {}
+  /** 本轮的粗粒度阶段:每次 send() 新轮重算,同一轮内只允许单调前进(plan → produce → deliver) */
+  private roundStage: FilmStage | null = null
   /** 这一轮的用量累计:每轮开头清零,收尾前由 emitUsage 发出一次 */
   private roundUsage = { requests: 0, promptTokens: 0, completionTokens: 0, cachedTokens: 0, totalTokens: 0 }
   private roundStartedAt = 0
@@ -347,8 +390,9 @@ export class Agent {
     const restored = rebuild(events)
     // 恢复出来的图片消息只记着路径:读得出来的换成 data URL,读不到的整条丢掉
     this.messages = hydrateImages(restored.messages, readImageDataUrl)
-    // 重读对话:上一段没贴完的图片不再属于这份对话
+    // 重读对话:上一段没贴完的图片与阶段缓存不再属于这份对话
     this.deferredImages = []
+    this.roundStage = null
     this.pending = restored.pending ? { id: restored.pending.id, pause: restored.pending.pause as unknown as Pause } : null
     // 工具调用 id → 事件序号:折叠占位符要给出取回地址,重启后也得有
     this.toolSeqs = new Map()
@@ -479,9 +523,26 @@ export class Agent {
       const pack = lemoPackInfo(this.references)
       const externalStyles = pack ? { count: pack.styles, indexId: pack.indexId } : null
       const libraryStyles = styleLibInfo(this.references)
-      this.systemCache = { round: this.round, text: systemPrompt({ references, externalStyles, libraryStyles })+`\n\n可用能力:${JSON.stringify(capabilitySummary(this.options.capabilities))}` }
+      this.systemCache = {
+        round: this.round,
+        text: `${systemPrompt({ references, externalStyles, libraryStyles })}\n\n可用能力(简表,全量原因与许可见 get_workspace):${JSON.stringify(compactCapabilitySummary(this.options.capabilities))}`,
+      }
     }
     return this.systemCache.text
+  }
+
+  /**
+   * 这一步实际暴露给模型的工具列表:
+   * - 调用方显式传入 options.tools(写手/工作区/风格库/单测 mock)时完全透传,不做动态裁剪;
+   * - 做片主对话按三层策略动态暴露,且同一轮内阶段只单调前进(plan → produce → deliver),守护前缀缓存。
+   */
+  private activeTools(): ToolDefinition[] | undefined {
+    if (this.options.tools) return this.options.tools
+    if ((this.options.scope ?? 'film') !== 'film') return undefined
+    const detected = filmStageOf(this.workspace)
+    const stage = this.roundStage ? maxFilmStage(this.roundStage, detected) : detected
+    this.roundStage = stage
+    return resolveFilmTools(this.workspace, this.options.capabilities, stage)
   }
 
   /**
@@ -494,6 +555,8 @@ export class Agent {
     const imageUrls = imageDataUrls(imagePaths)
     this.messages.push(imageUrls.length > 0 ? visionMessage(userText, imageUrls) : { role: 'user', content: userText })
     this.workspace.appendDecision({ category: 'user', subject: '用户消息', choice: (options.displayText ?? userText).slice(0, 200) })
+    // 新一轮按磁盘现状重算阶段(返修轮可反映最新状态;同一轮内后续步骤只单调前进)
+    this.roundStage = null
     this.begin()
     const shown = options.displayText ?? plainUserText(userText)
     this.record(
@@ -749,8 +812,6 @@ export class Agent {
     this.blockedTools = new Set()
     this.toolCalls = 0
     this.foldState = {}
-    // 只读工具不参与重复拦截:这一轮实际给的是哪批工具就按哪批算(工作区层的对话只给工作区层的)
-    const readOnlyTools = readOnlyToolNames(this.options.tools)
     let lastFingerprint = this.fingerprint()
     let stalled = 0
     let fixes = 0
@@ -764,8 +825,11 @@ export class Agent {
       if (signal.aborted) return this.stopped()
       if (this.toolCalls >= maxToolCalls) return this.exhausted('tool_calls', `这一轮已经调了 ${this.toolCalls} 次工具(上限 ${maxToolCalls})`, roundSpan)
       if (countImageMessages(this.messages) > IMAGE_PRUNE_AT) this.messages = pruneImages(this.messages, IMAGE_KEEP_LOW)
+      const activeTools = this.activeTools()
+      // 只读工具不参与重复拦截:这一步实际给的是哪批工具就按哪批算(工作区/写手/动态阶段各自对齐)
+      const readOnlyTools = readOnlyToolNames(activeTools)
       const system = this.system()
-      const tools = toolDefinitionsOf(this.options.tools)
+      const tools = toolDefinitionsOf(activeTools)
       // 固定开销:系统提示 + 工具定义每一步都原样重发,预算必须先扣掉它们,否则视图看着没超、整次请求早就超了
       const overheadChars = system.length + JSON.stringify(tools).length
       const startedAt = Date.now()
@@ -946,7 +1010,7 @@ export class Agent {
               const startedAt = Date.now()
               const parsed = parseArguments(call.function.arguments)
               if (parsed.ok) this.emit({ type: 'tool_start', name: call.function.name })
-              const run = parsed.ok ? await executeTool(call.function.name, parsed.value, this.contextWith(call.function.name), this.options.tools) : null
+              const run = parsed.ok ? await executeTool(call.function.name, parsed.value, this.contextWith(call.function.name), activeTools) : null
               return { run, ms: Date.now() - startedAt }
             }),
           )
@@ -996,7 +1060,7 @@ export class Agent {
           if (parsed.ok && !precomputed) this.emit({ type: 'tool_start', name: call.function.name })
           const gate = this.paidGate(call.function.name)
           run = gate ?? precomputed?.[index]?.run ?? (parsed.ok
-            ? await executeTool(call.function.name, parsed.value, this.contextWith(call.function.name), this.options.tools)
+            ? await executeTool(call.function.name, parsed.value, this.contextWith(call.function.name), activeTools)
             : { result: { ok: false, code: 'invalid_args', error: parsed.error, retry_hint: '参数要写成合法 JSON。' }, images: [] })
           resultSig = digestOf(projectForModel(call.function.name, run.result, run.images).content)
           const same = history.lastResult === resultSig ? history.same + 1 : 0

@@ -219,3 +219,35 @@ voice.js                      voice.js
 | 2026-12-10 | 缺陷 A 已修:`authoredAssetStats()`(`film-workspace.ts:622`)纳入 `fingerprint()`(`agent.ts:870`),`assets/` 下模型自己写的文本文件算「片子往前走」,工具落的素材与 `assets/lib`、`assets/fonts` 不算。验证:400 passed / 8 skipped |
 | 2026-12-10 | 本文档初稿 |
 | 2026-12-10 | 加 D5:从 `films/.motionshot/usage.jsonl` 实测真实 token 用量 —— film-7 那 68 步单步输入峰值 50189 token、合计 237 万;全量 1941 次请求 p90 133162 / p99 249127。结论:预算确实小(只占 1M 窗口 5%),但加大预算解决不了 film-7 的重读问题,应排在批 1、批 2 之后 |
+| 2026-12-31 | 追加批 5:记录工具数静态收敛(Batch 1:59→43)与三层单调动态暴露 + 能力简表瘦身(Batch 2)的实测前后对比数据 |
+
+## 批 5：工具数收敛与动态分阶段暴露
+
+批 4 之后新特性（文案阶段 `patch_script`/`check_script`、用户附件、`edit_file`、`write_shots`、`save_engine`、`write_credits`、`analyze_music`、风格库与工作区专属工具）持续合入，全局去重工具数反弹至 **59**（做片主对话 `TOOLS` **53** 具，`tools` JSON **37,508** 字，含系统提示与能力摘要的单步总固定开销 **52,958** 字），再次越过 Anthropic 30–50 具与 10K token 警戒线。批 5 分两个独立 PR 落地收敛：
+
+- **PR 批次 1（静态注册表收敛，commit `962a137`）**：落地 M1–M7 / M9 / M10（暂缓 M8 `use_lib`/`use_font` 合并），全局去重工具数 **59 → 43**（`TOOLS` **53 → 41**、`styleScopeTools` **9 → 7**、`workspaceScopeTools` **8 → 6**、`shotWorkerTools` **10 → 9**），`TOOLS` JSON 降至 **32,444 字**（-13.5%），并锁定 `scripts/tool-count.baseline.json = 43`。
+- **PR 批次 2（三层单调动态暴露 + 系统提示能力简表瘦身）**：不改静态注册表基线（保持 `43`），在 `tools/index.ts` 与 `agent.ts` 新增 `FilmStage = 'plan' | 'produce' | 'deliver'`、`filmStageOf(workspace)` 与 `resolveFilmTools(workspace, capabilities, floorStage?)`：
+  1. **第 1 层（会话静态·能力裁剪）**：`!stock && !image` 隐藏 `get_media`；无可用音频检索源隐藏 `find_audio`；`!tts.available` 隐藏 `list_voices`/`generate_voice`/`voice_cues`；`!audio.available` 隐藏 `make_audio`。
+  2. **第 2 层（轮内不变·上下文裁剪）**：无用户附件隐藏 `list_materials`/`set_material_usage`；`parts === 0 && memory === 0` 隐藏 `add_memory`/`read_memory`；`mode === 'visual' && voices === 0` 隐藏 `voice_cues`。写手 `shotWorkerTools(workspace?)` 同步在无附件时隐藏 `list_materials`（**9 → 8 具**）。
+  3. **第 3 层（粗粒度·单调三阶段跃迁）**：`Agent` 维护 `roundStage`，每次 `send()` 新轮重算、同一轮内仅单调前进（`plan → produce → deliver`），守护前缀缓存命中率；`deliver` 保留 `patch_script`/`generate_voice`/`use_lib`/`use_font`/`create_film` 确保返修顺畅；显式传入 `options.tools` 时完全透传；`executeTool` 对未解锁但存在于 `TOOLS` 的工具返回 `code: 'stage_unavailable'` 及清晰解锁指引；`ask_user`/`request_approval` 恒常暴露。
+  4. **系统提示能力简表瘦身**：`compactCapabilitySummary` 保留已配置/可用供应商要点、未配置供应商压缩为紧凑 ID 列表（全量原因与许可仍保留在 `get_workspace` 返回中），单步再省 **2,755 字**（含拼装头净省 **2,728 字/步**）。
+
+### 实测前后数据对比（`pnpm guard:tools -- --verbose`）
+
+| 指标 / 场景 | 收敛前基线（`0d59eea`） | Batch 1 后（`962a137`） | Batch 2 后（实测） | 相对收敛前变化 |
+|---|---:|---:|---:|---|
+| 全量去重工具数（`guard:tools`） | 59（53+5+1） | **43**（41+2+0） | **43**（基线不变） | **-16（-27.1%）** |
+| 做片主对话全量 `TOOLS` | 53 具 / 37,508 字 | 41 具 / 32,444 字 | 41 具 / 32,444 字（动态暴露） | -12 具 / -5,064 字（-13.5%） |
+| 典型短片 · `plan`（策划期） | 53 具 / 37,508 字 | 41 具 / 32,444 字 | **20 具 / 16,031 字** | **-33 具 / -21,477 字（-57.3%）** |
+| 典型短片 · `produce`（制作期·文案驱动） | 53 具 / 37,508 字 | 41 具 / 32,444 字 | **25 具 / 19,363 字** | **-28 具 / -18,145 字（-48.4%）** |
+| 典型短片 · `produce`（制作期·画面驱动） | 53 具 / 37,508 字 | 41 具 / 32,444 字 | **24 具 / 19,009 字** | **-29 具 / -18,499 字（-49.3%）** |
+| 典型短片 · `deliver`（交付期·文案驱动） | 53 具 / 37,508 字 | 41 具 / 32,444 字 | **27 具 / 21,376 字** | **-26 具 / -16,132 字（-43.0%）** |
+| 典型短片 · `deliver`（交付期·画面驱动） | 53 具 / 37,508 字 | 41 具 / 32,444 字 | **26 具 / 21,022 字** | **-27 具 / -16,486 字（-44.0%）** |
+| 满载（全能力+附件+分段/记忆+台账）三阶段 | 53 具 / 37,508 字 | 41 具 / 32,444 字 | **24 / 34 / 36 具**（18,333 / 24,584 / 26,597 字） | **-29.1% ~ -51.1%** |
+| 系统提示 `capabilitySummary` 尾巴 | 3,221 字 | 3,221 字 | **466 字** | **-2,755 字（-85.5%）** |
+| 主对话总 `system`（含内置参考 + 能力摘要） | 15,450 字 | 15,341 字 | **12,665 字** | **-2,785 字（-18.0%）** |
+| 主对话单步总固定开销（典型 `plan` / `produce` / `deliver`） | 52,958 字（~19.7K tok*） | 47,785 字（~17.8K tok*） | **28,696 / 32,028 / 34,041 字**（~10.7K–12.7K tok*） | **-35.7% ~ -45.8%** |
+| 主对话 `tools` JSON 估算 Token（@2.69 字/tok） | ~13.9K tok | ~12.1K tok | **~6.0K / ~7.2K / ~7.9K tok** | 回归 **10K token 警戒线以内** |
+| 写手 `shotWorkerTools`（无附件 / 有附件） | 10 具 | 9 具（5,939 字） | **8 具（5,459 字） / 9 具（5,939 字）** | 无附件再省 1 具 / 480 字 |
+
+> \* Token 估算按 `DEFAULT_CHARS_PER_TOKEN = 2.69`（`film-7` 实测中位数）计算；画面驱动典型短片 `produce` / `deliver` 总固定开销分别为 **31,674 / 33,687 字**（-40.2% / -36.4%）。
